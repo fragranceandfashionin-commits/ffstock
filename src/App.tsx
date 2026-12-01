@@ -22,6 +22,9 @@ const OutwardView = lazy(() =>
 const OrdersView = lazy(() =>
   import('@/views/OrdersView').then((m) => ({ default: m.OrdersView }))
 );
+const FollowUpView = lazy(() =>
+  import('@/views/FollowUpView').then((m) => ({ default: m.FollowUpView }))
+);
 const VendorPendingView = lazy(() =>
   import('@/views/VendorPendingView').then((m) => ({ default: m.VendorPendingView }))
 );
@@ -92,10 +95,12 @@ function App() {
   const { loading, isAuthenticated, canAccessView } = useAuth();
   const [view, setView] = useState<View>('dashboard');
   const [navContext, setNavContext] = useState<NavigationContext | undefined>(undefined);
+  const [navSeq, setNavSeq] = useState(0);
 
   const handleViewChange = useCallback((next: View, context?: NavigationContext) => {
     setView(next);
     setNavContext(context);
+    setNavSeq((seq) => seq + 1);
   }, []);
 
   if (loading) {
@@ -127,6 +132,14 @@ function App() {
               <OrdersView
                 initialOrderId={navContext?.orderId}
                 initialClientId={navContext?.clientId}
+                onViewChange={handleViewChange}
+              />
+            )}
+            {view === 'follow-up' && (
+              <FollowUpView
+                initialOrderId={navContext?.orderId}
+                initialClientId={navContext?.clientId}
+                navKey={navSeq}
                 onViewChange={handleViewChange}
               />
             )}

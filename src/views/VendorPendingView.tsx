@@ -47,7 +47,6 @@ import type {
   Supplier,
   Client,
   Item,
-  ProductionOrder,
 } from '@/lib/supabase';
 import type { View } from '@/lib/types';
 import type { NavigationContext } from '@/components/AppShell';

@@ -1,4 +1,13 @@
-export type View = 'dashboard' | 'orders' | 'vendor-pending' | 'clients' | 'items' | 'suppliers' | 'outward' | 'order-history';
+export type View =
+  | 'dashboard'
+  | 'orders'
+  | 'follow-up'
+  | 'vendor-pending'
+  | 'clients'
+  | 'items'
+  | 'suppliers'
+  | 'outward'
+  | 'order-history';
 
 export type StageStock = {
   stage_id: string;

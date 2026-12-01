@@ -52,7 +52,8 @@ const TABLES = [
   { name: 'clients', sortKey: 'id', optional: true },
   { name: 'bom_categories', sortKey: 'sort_order', optional: true },
   { name: 'production_orders', sortKey: 'created_at', optional: true },
-  { name: 'material_allocations', sortKey: 'created_at', optional: true }
+  { name: 'material_allocations', sortKey: 'created_at', optional: true },
+  { name: 'user_profiles', sortKey: 'id', optional: true }
 ];
 
 // All database views
@@ -225,6 +226,15 @@ CREATE TABLE IF NOT EXISTS material_allocations (
   received_at timestamptz,
   remarks text,
   created_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS user_profiles (
+  id uuid PRIMARY KEY,
+  email text,
+  display_name text NOT NULL,
+  role text NOT NULL,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- VIEWS DEFINITIONS

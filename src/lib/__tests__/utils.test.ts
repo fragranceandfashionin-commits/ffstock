@@ -57,6 +57,24 @@ describe('utils.ts', () => {
       expect(getErrorMessage(err)).toContain('The database tables are not set up yet');
     });
 
+    it('translates PGRST205 Follow Up migration errors', () => {
+      const stepsErr = {
+        code: 'PGRST205',
+        message: "Could not find the table 'public.order_follow_up_steps' in the schema cache",
+      };
+      const stagesErr = {
+        code: 'PGRST205',
+        message: "Could not find the table 'public.follow_up_stages' in the schema cache",
+      };
+      expect(getErrorMessage(stepsErr)).toContain('20261130000000_add_order_follow_ups.sql');
+      expect(getErrorMessage(stagesErr)).toContain('20261130000000_add_order_follow_ups.sql');
+    });
+
+    it('translates both numeric 42501 and string 42501 permission errors', () => {
+      expect(getErrorMessage({ code: 42501, message: 'insufficient_privilege' })).toContain('Permission denied');
+      expect(getErrorMessage({ code: '42501', message: 'insufficient_privilege' })).toContain('Permission denied');
+    });
+
     it('translates PGRST204 cap/atomizer migration error', () => {
       const err = { code: 'PGRST204', message: "Could not find the 'cap_name' column" };
       expect(getErrorMessage(err)).toContain('Cap & Atomizer tracking');

@@ -16,6 +16,7 @@ import {
   RefreshCw,
   X,
   Copy,
+  ListChecks,
 } from 'lucide-react';
 import {
   Card,
@@ -1211,6 +1212,18 @@ export function OrdersView({ initialOrderId, initialClientId, onViewChange }: Or
 
                   {/* Actions */}
                   <div className="flex flex-wrap items-center gap-3 lg:justify-end">
+                    {canAccessView('follow-up') && onViewChange && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onViewChange('follow-up', { orderId: order.id })}
+                        title="Open 15-step Order Follow Up checklist"
+                      >
+                        <ListChecks className="h-4 w-4" />
+                        Follow Up
+                      </Button>
+                    )}
+
                     {/* Print Job Card Button */}
                     <Button
                       variant="secondary"

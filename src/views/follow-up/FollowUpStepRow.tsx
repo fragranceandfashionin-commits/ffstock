@@ -1,0 +1,278 @@
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, XCircle, Clock, Save, Check } from 'lucide-react';
+import { classNames, formatDate } from '@/lib/utils';
+import type { FollowUpPartyType, FollowUpStatus, OrderFollowUpStep } from '@/lib/types/database';
+
+export type FollowUpStepRowProps = {
+  step: OrderFollowUpStep;
+  isReadOnly: boolean;
+  onStatusChange: (stepId: string, nextStatus: FollowUpStatus) => void;
+  onMessageSave: (stepId: string, nextMessage: string) => Promise<boolean>;
+};
+
+const PARTY_BADGES: Record<FollowUpPartyType, { label: string; cls: string }> = {
+  client: {
+    label: 'Party',
+    cls: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  },
+  vendor: {
+    label: 'Vendor',
+    cls: 'bg-orange-50 text-orange-700 border-orange-200',
+  },
+  internal: {
+    label: 'Internal',
+    cls: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+};
+
+const STATUS_OPTIONS: Array<{
+  value: FollowUpStatus;
+  label: string;
+  activeCls: string;
+  inactiveCls: string;
+  Icon: typeof CheckCircle2;
+}> = [
+  {
+    value: 'yes',
+    label: 'Yes',
+    activeCls: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
+    inactiveCls:
+      'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700',
+    Icon: CheckCircle2,
+  },
+  {
+    value: 'no',
+    label: 'No',
+    activeCls: 'bg-rose-600 text-white border-rose-600 shadow-sm',
+    inactiveCls:
+      'bg-white text-slate-600 border-slate-200 hover:border-rose-300 hover:text-rose-700',
+    Icon: XCircle,
+  },
+  {
+    value: 'pending',
+    label: 'Pending',
+    activeCls: 'bg-amber-600 text-white border-amber-600 shadow-sm',
+    inactiveCls:
+      'bg-white text-slate-600 border-slate-200 hover:border-amber-300 hover:text-amber-700',
+    Icon: Clock,
+  },
+];
+
+export function FollowUpStepRow({
+  step,
+  isReadOnly,
+  onStatusChange,
+  onMessageSave,
+}: FollowUpStepRowProps) {
+  const savedMessage = step.custom_message ?? '';
+  const [draftMessage, setDraftMessage] = useState(savedMessage);
+  const [isFocused, setIsFocused] = useState(false);
+  const [savingMessage, setSavingMessage] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+
+  const lastSyncedSavedRef = useRef(savedMessage);
+  const skipNextBlurSaveRef = useRef(false);
+  const savedBadgeTimerRef = useRef<number | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const isDirty = draftMessage !== lastSyncedSavedRef.current;
+
+  useEffect(() => {
+    if (!isFocused && !isDirty && savedMessage !== lastSyncedSavedRef.current) {
+      lastSyncedSavedRef.current = savedMessage;
+      setDraftMessage(savedMessage);
+    }
+  }, [savedMessage, isFocused, isDirty]);
+
+  useEffect(() => {
+    return () => {
+      if (savedBadgeTimerRef.current !== null) {
+        window.clearTimeout(savedBadgeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const commitMessage = async () => {
+    if (isReadOnly || savingMessage) return;
+
+    const trimmed = draftMessage.trim();
+    if (trimmed === savedMessage) {
+      if (draftMessage !== savedMessage) {
+        setDraftMessage(savedMessage);
+      }
+      lastSyncedSavedRef.current = savedMessage;
+      return;
+    }
+
+    setSavingMessage(true);
+    const ok = await onMessageSave(step.id, trimmed);
+    setSavingMessage(false);
+
+    if (ok) {
+      lastSyncedSavedRef.current = trimmed;
+      setDraftMessage(trimmed);
+      setJustSaved(true);
+      if (savedBadgeTimerRef.current !== null) {
+        window.clearTimeout(savedBadgeTimerRef.current);
+      }
+      savedBadgeTimerRef.current = window.setTimeout(() => {
+        setJustSaved(false);
+      }, 1800);
+    }
+  };
+
+  const handleStatusClick = (nextStatus: FollowUpStatus) => {
+    if (isReadOnly || step.status === nextStatus) return;
+    onStatusChange(step.id, nextStatus);
+  };
+
+  const partyBadge = PARTY_BADGES[step.party_type] ?? PARTY_BADGES.internal;
+  const hasAudit = Boolean(step.updated_by || step.updated_by_user_id);
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start lg:items-center rounded-xl border border-slate-200/80 bg-white px-3.5 py-3 shadow-sm">
+      {/* Step Number, Label & Counterparty */}
+      <div className="lg:col-span-4 flex items-center justify-between lg:justify-start gap-2.5 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[11px] font-bold text-slate-700 border border-slate-200">
+            {step.sort_order}
+          </span>
+          <span className="text-sm font-semibold text-slate-800 leading-snug break-words">
+            {step.label}
+          </span>
+        </div>
+        <span
+          className={classNames(
+            'inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-bold shrink-0',
+            partyBadge.cls
+          )}
+        >
+          {partyBadge.label}
+        </span>
+      </div>
+
+      {/* 3-State Segmented Status Control */}
+      <div
+        role="radiogroup"
+        aria-label={`${step.label} status`}
+        className="lg:col-span-3 grid grid-cols-3 gap-1.5 w-full"
+      >
+        {STATUS_OPTIONS.map((opt) => {
+          const isSelected = step.status === opt.value;
+          const Icon = opt.Icon;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              disabled={isReadOnly}
+              onClick={() => handleStatusClick(opt.value)}
+              className={classNames(
+                'inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-bold transition min-h-[40px] sm:min-h-[34px] focus:outline-none focus:ring-2 focus:ring-slate-900/20',
+                isSelected ? opt.activeCls : opt.inactiveCls,
+                isReadOnly ? 'opacity-75 cursor-default' : 'cursor-pointer'
+              )}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span>{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Inline Custom Message & Audit Meta */}
+      <div className="lg:col-span-5 space-y-1 w-full">
+        <div className="flex items-center gap-1.5">
+          <input
+            ref={inputRef}
+            type="text"
+            maxLength={1000}
+            disabled={isReadOnly || savingMessage}
+            value={draftMessage}
+            aria-label={`Custom message for ${step.label}`}
+            placeholder={
+              isReadOnly ? 'No custom message' : 'Add custom message / note…'
+            }
+            onFocus={() => setIsFocused(true)}
+            onBlur={() => {
+              setIsFocused(false);
+              if (skipNextBlurSaveRef.current) {
+                skipNextBlurSaveRef.current = false;
+                return;
+              }
+              void commitMessage();
+            }}
+            onChange={(e) => {
+              setJustSaved(false);
+              setDraftMessage(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void commitMessage();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                skipNextBlurSaveRef.current = true;
+                lastSyncedSavedRef.current = savedMessage;
+                setDraftMessage(savedMessage);
+                inputRef.current?.blur();
+              }
+            }}
+            className={classNames(
+              'w-full rounded-xl border bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 transition focus:outline-none focus:ring-2 focus:ring-slate-900/10 min-h-[36px]',
+              isReadOnly
+                ? 'border-slate-200 bg-slate-50 text-slate-600 opacity-75 cursor-default'
+                : isDirty
+                  ? 'border-indigo-400 focus:border-indigo-600'
+                  : 'border-slate-300 focus:border-slate-800'
+            )}
+          />
+
+          {!isReadOnly && isDirty && (
+            <button
+              type="button"
+              disabled={savingMessage}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void commitMessage()}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 transition shrink-0 min-h-[36px] cursor-pointer disabled:opacity-50"
+            >
+              <Save className="h-3 w-3" />
+              <span>{savingMessage ? 'Saving…' : 'Save'}</span>
+            </button>
+          )}
+        </div>
+
+        {(hasAudit || draftMessage.length > 850 || justSaved || savingMessage) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-[11px] text-slate-500">
+            <div className="flex items-center gap-2 min-w-0">
+              {hasAudit && (
+                <span className="truncate">
+                  Updated by <strong className="font-semibold text-slate-700">{step.updated_by || 'Operator'}</strong>{' '}
+                  &bull; {formatDate(step.updated_at)}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {savingMessage && <span className="text-indigo-600 font-semibold">Saving…</span>}
+              {!savingMessage && justSaved && (
+                <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold">
+                  <Check className="h-3 w-3" /> Saved
+                </span>
+              )}
+              {draftMessage.length > 850 && (
+                <span
+                  className={
+                    draftMessage.length >= 980 ? 'text-rose-600 font-semibold' : 'text-slate-500'
+                  }
+                >
+                  {draftMessage.length}/1000
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

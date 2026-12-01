@@ -1,7 +1,14 @@
 import { createContext, useContext, useEffect, useState, useMemo, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import type { User, Session } from '@supabase/supabase-js';
-import { supabase, type UserRole, type UserProfile, type AuthAction, ROLE_DEFINITIONS } from '@/lib/supabase';
+import {
+  supabase,
+  type UserRole,
+  type UserProfile,
+  type AuthAction,
+  ROLE_DEFINITIONS,
+  resolveEffectiveUserProfile,
+} from '@/lib/supabase';
 import type { View } from '@/lib/types';
 
 export type AuthContextType = {
@@ -70,9 +77,9 @@ export function canAccessView(role: UserRole, view: View): boolean {
     case 'stock_manager':
       return ['dashboard', 'items', 'outward', 'order-history'].includes(view);
     case 'dispatch_manager':
-      return ['dashboard', 'outward', 'orders', 'order-history'].includes(view);
+      return ['dashboard', 'outward', 'orders', 'follow-up', 'order-history'].includes(view);
     case 'vendor_manager':
-      return ['dashboard', 'orders', 'vendor-pending', 'suppliers', 'clients', 'order-history'].includes(view);
+      return ['dashboard', 'orders', 'follow-up', 'vendor-pending', 'suppliers', 'clients', 'order-history'].includes(view);
     default:
       return false;
   }
@@ -90,6 +97,8 @@ export function canPerformAction(role: UserRole, action: AuthAction): boolean {
     case 'dispatch':
       return ['admin', 'dispatch_manager'].includes(role);
     case 'manage_orders':
+      return ['admin', 'vendor_manager'].includes(role);
+    case 'manage_follow_ups':
       return ['admin', 'vendor_manager'].includes(role);
     case 'manage_items':
       return ['admin', 'stock_manager'].includes(role);
@@ -147,7 +156,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
 
         if (data && data.role) {
-          return data as UserProfile;
+          return resolveEffectiveUserProfile(data as UserProfile);
         }
 
         // Determine fallback role from user metadata or known email patterns
@@ -190,7 +199,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             })
         )
           .then(({ error: upsertErr }) => {
-            if (upsertErr) console.warn('Auto-repair profile upsert notice:', upsertErr);
+            if (upsertErr && String(upsertErr.code) !== '42501') {
+              console.warn('Auto-repair profile upsert notice:', upsertErr);
+            }
           })
           .catch(() => {});
 

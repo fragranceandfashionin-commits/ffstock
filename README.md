@@ -57,7 +57,8 @@ If `.env` is missing or misconfigured, the app shows a readable error screen exp
 | `npm run preview` | Serve the production build locally |
 | `npm run typecheck` | TypeScript strict type checking (no emit) |
 | `npm run lint` | ESLint over the whole project |
-| `npm run check` | Everything: typecheck + lint + build (run before deploy) |
+| `npm run test` | Run Vitest unit & query tests (`environment: 'node'`) |
+| `npm run check` | Everything: typecheck + lint + test + build (run before deploy) |
 
 ## Security model
 
@@ -95,9 +96,11 @@ src/
     queries.ts      Data access (stages, batches, stock calculations)
     types.ts        App-level types
     utils.ts        Formatting helpers
-  views/            One view per screen (dashboard, inward, movement, ...)
+  views/            One view per screen (dashboard, orders, follow-up, vendor-pending, ...)
 supabase/migrations/  Database schema + security hardening (apply in order)
 ```
+
+See [IMPLEMENTATION_PLAN_FINAL.md](IMPLEMENTATION_PLAN_FINAL.md), [DEPLOYMENT.md](DEPLOYMENT.md), [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md), [TESTING.md](TESTING.md), and [CHANGELOG.md](CHANGELOG.md) for operational details.
 
 ## FAQ
 

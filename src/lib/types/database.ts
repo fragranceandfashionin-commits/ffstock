@@ -253,3 +253,39 @@ export type ComponentStockSummary = {
   orderUsageList: ComponentOrderUsage[];
   batchUsageList: ComponentBatchUsage[];
 };
+
+export type FollowUpStatus = 'yes' | 'no' | 'pending';
+
+export type FollowUpPartyType = 'client' | 'vendor' | 'internal';
+
+export type FollowUpStage = {
+  id: string;
+  step_key: string;
+  label: string;
+  group_name: string;
+  sort_order: number;
+  party_type: FollowUpPartyType;
+  is_active: boolean;
+  created_at: string;
+};
+
+export type OrderFollowUpStep = {
+  id: string;
+  order_id: string;
+  step_key: string;
+  label: string;
+  group_name: string;
+  sort_order: number;
+  party_type: FollowUpPartyType;
+  status: FollowUpStatus;
+  custom_message: string | null;
+  updated_by: string | null;
+  updated_by_user_id: string | null;
+  updated_at: string;
+  created_at: string;
+};
+
+export type ProductionOrderWithFollowUp = ProductionOrder & {
+  client: Client | null;
+  follow_up_steps?: OrderFollowUpStep[];
+};

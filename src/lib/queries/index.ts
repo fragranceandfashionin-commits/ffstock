@@ -8,3 +8,4 @@ export * from './dispatches';
 export * from './allocations';
 export * from './components';
 export * from './vendor-portal';
+export * from './follow-up';

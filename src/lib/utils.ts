@@ -43,6 +43,9 @@ export function getErrorMessage(err: unknown, fallback = 'Something went wrong')
     return "Database schema update required: Please run migration 'supabase/migrations/20260817100000_add_cap_and_atomizer_to_stage_movements.sql' in your Supabase SQL Editor to enable Cap & Atomizer tracking.";
   }
   if (code === 'PGRST205') {
+    if (message.includes('order_follow_up_steps') || message.includes('follow_up_stages')) {
+      return "Follow Up database schema update required: Please run 'supabase/migrations/20261130000000_add_order_follow_ups.sql' (or 'supabase/setup.sql') in your Supabase SQL Editor.";
+    }
     if (message.includes('production_orders') || message.includes('clients') || message.includes('material_allocations') || message.includes('bom_categories')) {
       return "Vendor Portal database schema update required: Please run 'supabase/migrations/20260920000000_add_vendor_portal_schema.sql' (or 'supabase/setup.sql') in your Supabase SQL Editor.";
     }
@@ -51,7 +54,7 @@ export function getErrorMessage(err: unknown, fallback = 'Something went wrong')
   if (code === 401 || code === 'PGRST301' || code === 'PGRST302') {
     return 'Authentication failed. Your Supabase anon key in .env (VITE_SUPABASE_ANON_KEY) may be invalid or from another project.';
   }
-  if (code === 42501 || code === 'PGRST104') {
+  if (code === 42501 || code === '42501' || code === 'PGRST104') {
     return 'Permission denied. Make sure the RLS migrations were applied and the anon key is correct — see README.md.';
   }
   if (code === '23503') {

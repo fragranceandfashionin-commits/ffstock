@@ -16,6 +16,7 @@ import {
   MoreHorizontal,
   UserCheck,
   LogIn,
+  ListChecks,
 } from 'lucide-react';
 import type { View } from '@/lib/types';
 import { classNames } from '@/lib/utils';
@@ -31,6 +32,7 @@ type NavItem = { id: View; label: string; icon: typeof LayoutDashboard; shortLab
 const ALL_NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, shortLabel: 'Dash' },
   { id: 'orders', label: 'Orders', icon: ClipboardList, shortLabel: 'Orders' },
+  { id: 'follow-up', label: 'Follow Up', icon: ListChecks, shortLabel: 'Follow' },
   { id: 'vendor-pending', label: 'Vendor Pending', icon: Clock, shortLabel: 'Pending' },
   { id: 'clients', label: 'Clients', icon: Users, shortLabel: 'Clients' },
   { id: 'items', label: 'Items & Stock', icon: Tag, shortLabel: 'Items' },
@@ -129,12 +131,12 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
     <ToastProvider>
       <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col antialiased">
         {!isOnline && (
-          <div className="bg-amber-600 text-white text-xs font-bold px-4 py-2 text-center sticky top-0 z-50 shadow-md">
+          <div className="bg-amber-600 text-white text-xs font-bold px-4 py-2 text-center sticky top-0 z-50 shadow-md print:hidden">
             ⚠️ Factory Workstation Offline. Network disconnected. Please reconnect before logging movements.
           </div>
         )}
         <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
-          <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-3 sm:px-6 gap-2 sm:gap-3">
+          <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-3 sm:px-6 gap-2 sm:gap-3 lg:gap-2">
             {/* Left: Brand & Mobile Menu Button */}
             <div className="flex items-center gap-2.5 shrink-0">
               <button
@@ -158,11 +160,11 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
                 <div className="leading-tight">
                   <div className="flex items-center gap-1.5">
                     <p className="text-base font-bold tracking-tight text-slate-900">ffstock</p>
-                    <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200 shadow-2xs">
+                    <span className="hidden sm:inline-flex lg:hidden items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200 shadow-2xs">
                       <CheckCircle2 className="h-3 w-3" /> Live Ledger
                     </span>
                   </div>
-                  <p className="text-[10px] font-medium text-slate-500 hidden sm:block">
+                  <p className="text-[10px] font-medium text-slate-500 hidden sm:block lg:hidden">
                     Factory Inventory &amp; Production Portal
                   </p>
                 </div>
@@ -170,34 +172,34 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
             </div>
 
             {/* Center: Global Omni-Search Quick Bar (compact width to avoid overflow) */}
-            <div className="w-36 lg:w-44 xl:w-60 hidden md:block shrink-0">
+            <div className="w-36 lg:w-24 xl:w-44 2xl:w-48 hidden md:block shrink-0">
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
                 className="w-full flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-slate-50/90 px-3 py-1.5 text-xs font-medium text-slate-500 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 transition shadow-2xs cursor-pointer group"
               >
-                <div className="flex items-center gap-1.5 truncate">
-                  <Search className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-600 transition" />
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-indigo-600 transition" />
                   <span className="truncate">Search...</span>
                 </div>
-                <kbd className="inline-flex items-center gap-0.5 rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-500 border border-slate-200 shadow-2xs">
+                <kbd className="hidden xl:inline-flex items-center gap-0.5 rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-500 border border-slate-200 shadow-2xs whitespace-nowrap shrink-0">
                   Ctrl K
                 </kbd>
               </button>
             </div>
 
             {/* Right: Desktop Navigation Tabs & Mobile Search Icon */}
-            <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 justify-end">
               {/* Workstation Shift / Role Badge */}
               {isAuthenticated ? (
                 <button
                   type="button"
                   onClick={() => setLoginOpen(true)}
-                  className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition shadow-2xs cursor-pointer ${roleDefinition.color}`}
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 lg:px-2 py-1.5 rounded-xl border text-xs font-bold transition shadow-2xs cursor-pointer shrink-0 ${roleDefinition.color}`}
                   title={`Active Station: ${roleDefinition.label} (${roleDefinition.department})${profile?.display_name ? ` • ${profile.display_name}` : ''}. Click to manage shift.`}
                 >
                   <UserCheck className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate max-w-[120px] xl:max-w-[150px]">
+                  <span className="truncate max-w-[120px] lg:max-w-[76px] xl:max-w-[115px] 2xl:max-w-[120px]">
                     {profile?.display_name || roleDefinition.label}
                   </span>
                 </button>
@@ -205,7 +207,7 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
                 <button
                   type="button"
                   onClick={() => setLoginOpen(true)}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition shadow-xs cursor-pointer"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 lg:px-2 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition shadow-xs cursor-pointer shrink-0"
                   title="Sign In to Factory Workstation"
                 >
                   <LogIn className="h-3.5 w-3.5" />
@@ -223,7 +225,7 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
               </button>
 
               {/* Desktop Tabs (Compact, fits seamlessly without wrapping) */}
-              <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 bg-slate-100/80 p-1 rounded-2xl border border-slate-200/70 shadow-2xs">
+              <nav className="hidden lg:flex items-center gap-0.5 lg:gap-1 bg-slate-100/80 p-1 rounded-2xl border border-slate-200/70 shadow-2xs min-w-0 overflow-x-auto scrollbar-none">
                 {visibleNavItems.map((item) => {
                   const Icon = item.icon;
                   const active = view === item.id;
@@ -233,14 +235,14 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
                       type="button"
                       onClick={() => handleSelect(item.id)}
                       className={classNames(
-                        'flex items-center gap-1.5 rounded-xl px-2 xl:px-2.5 py-1.5 text-xs font-bold transition-all duration-150 cursor-pointer whitespace-nowrap',
+                        'flex items-center gap-1.5 rounded-xl px-2 lg:px-1.5 xl:px-2 py-1.5 text-xs font-bold transition-all duration-150 cursor-pointer whitespace-nowrap',
                         active
                           ? 'bg-slate-900 text-white shadow-xs'
                           : 'text-slate-600 hover:text-slate-900 hover:bg-white/80',
                       )}
                       title={item.label}
                     >
-                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <Icon className="h-3.5 w-3.5 shrink-0 hidden" />
                       <span className="hidden xl:inline">{item.label}</span>
                       <span className="xl:hidden">{item.shortLabel || item.label}</span>
                     </button>

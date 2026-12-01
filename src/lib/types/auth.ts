@@ -100,8 +100,24 @@ export type AuthAction =
   | 'stage_move'
   | 'dispatch'
   | 'manage_orders'
+  | 'manage_follow_ups'
   | 'manage_items'
   | 'manage_suppliers'
   | 'manage_clients'
   | 'reverse_allocation';
+
+/**
+ * Normalizes a database UserProfile for UI RBAC evaluation.
+ * Inactive user accounts (is_active === false) are downgraded to read-only 'viewer'
+ * so the UI mirrors database RLS fail-closed behavior.
+ */
+export function resolveEffectiveUserProfile(profile: UserProfile): UserProfile {
+  if (profile.is_active === false) {
+    return {
+      ...profile,
+      role: 'viewer',
+    };
+  }
+  return profile;
+}
 
