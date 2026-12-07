@@ -44,6 +44,8 @@ export type BomCategory = {
   created_at: string;
 };
 
+export type InwardBatchSummary = Pick<InwardBatch, 'id' | 'batch_no' | 'location'>;
+
 export type MaterialAllocation = {
   id: string;
   order_id: string;
@@ -64,6 +66,9 @@ export type MaterialAllocation = {
   inward_batch_id?: string | null;
   receipt_id?: string | null;
   location?: string | null;
+  inward_batch?: InwardBatchSummary | null;
+  stock_item?: Item | null;
+  vendor?: Supplier | null;
 };
 
 export type Item = {
@@ -86,7 +91,7 @@ export type MaterialAllocationWithVendorRelations = MaterialAllocation & {
   client?: Client | null;
   vendor?: Supplier | null;
   stock_item?: Item | null;
-  inward_batch?: InwardBatch | null;
+  inward_batch?: InwardBatchSummary | null;
   receipt?: ItemStockReceipt | null;
 };
 
@@ -288,4 +293,36 @@ export type OrderFollowUpStep = {
 export type ProductionOrderWithFollowUp = ProductionOrder & {
   client: Client | null;
   follow_up_steps?: OrderFollowUpStep[];
+};
+
+export type OrderReservedStockRow = {
+  item_id: string;
+  order_reserved_qty: number;
+  reserved_order_count: number;
+};
+
+export type OrderBatchDetailVariant = {
+  variant: string;
+  qty: number;
+};
+
+export type OrderBatchDetail = {
+  id: string;
+  order_id: string;
+  sort_order: number;
+  fragrance_name: string;
+  party_name: string | null;
+  variants: OrderBatchDetailVariant[];
+  total_qty: number;
+  updated_by: string | null;
+  updated_by_user_id: string | null;
+  updated_at: string;
+  created_at: string;
+};
+
+export type UnifiedProductionOrder = ProductionOrder & {
+  client: Client | null;
+  material_allocations: MaterialAllocation[];
+  follow_up_steps: OrderFollowUpStep[];
+  batch_details?: OrderBatchDetail[];
 };

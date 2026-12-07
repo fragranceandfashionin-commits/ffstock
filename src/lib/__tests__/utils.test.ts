@@ -57,7 +57,7 @@ describe('utils.ts', () => {
       expect(getErrorMessage(err)).toContain('The database tables are not set up yet');
     });
 
-    it('translates PGRST205 Follow Up migration errors', () => {
+    it('translates PGRST205 Follow Up and Batch Details migration errors', () => {
       const stepsErr = {
         code: 'PGRST205',
         message: "Could not find the table 'public.order_follow_up_steps' in the schema cache",
@@ -66,8 +66,13 @@ describe('utils.ts', () => {
         code: 'PGRST205',
         message: "Could not find the table 'public.follow_up_stages' in the schema cache",
       };
+      const batchErr = {
+        code: 'PGRST205',
+        message: "Could not find the table 'public.order_batch_details' in the schema cache",
+      };
       expect(getErrorMessage(stepsErr)).toContain('20261130000000_add_order_follow_ups.sql');
       expect(getErrorMessage(stagesErr)).toContain('20261130000000_add_order_follow_ups.sql');
+      expect(getErrorMessage(batchErr)).toContain('20261208000000_update_order_sections_and_batch_details.sql');
     });
 
     it('translates both numeric 42501 and string 42501 permission errors', () => {

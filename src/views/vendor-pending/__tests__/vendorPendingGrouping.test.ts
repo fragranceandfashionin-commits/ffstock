@@ -289,4 +289,49 @@ describe('vendorPendingGrouping', () => {
     const key = getVendorOrderGroupKey('v-1', 'ord-1');
     expect(key).toBe('v-1_ord-1');
   });
+
+  it('prioritizes vendors with overdue items ahead of vendors with higher non-overdue counts', () => {
+    const allocations: MaterialAllocationWithVendorRelations[] = [
+      ...['a', 'b', 'c'].map((suffix, idx) => ({
+        id: `non-overdue-${idx}`,
+        order_id: 'ord-10',
+        component_name: `Cap ${suffix}`,
+        sort_order: idx + 1,
+        description: null,
+        source: 'vendor' as const,
+        vendor_id: 'v-many',
+        stock_item_id: null,
+        qty: 100,
+        timeline: '2026-12-10',
+        status: 'pending' as const,
+        received_at: null,
+        remarks: null,
+        created_at: '2026-11-01',
+        vendor: { id: 'v-many', name: 'Many Non-Overdue', contact: null, created_at: '2026-11-01' },
+      })),
+      {
+        id: 'overdue-1',
+        order_id: 'ord-11',
+        component_name: 'Bottle',
+        sort_order: 1,
+        description: null,
+        source: 'vendor',
+        vendor_id: 'v-overdue',
+        stock_item_id: null,
+        qty: 100,
+        timeline: '2026-11-10',
+        status: 'pending',
+        received_at: null,
+        remarks: null,
+        created_at: '2026-11-01',
+        vendor: { id: 'v-overdue', name: 'Urgent Glass', contact: null, created_at: '2026-11-01' },
+      },
+    ];
+
+    const groups = groupVendorPendingAllocations(allocations, today);
+    expect(groups.map((g) => g.vendor.id)).toEqual(['v-overdue', 'v-many']);
+    expect(groups[0].hasOverdue).toBe(true);
+    expect(groups[0].overdueCount).toBe(1);
+    expect(groups[1].hasOverdue).toBe(false);
+  });
 });

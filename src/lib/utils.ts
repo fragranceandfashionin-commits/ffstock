@@ -43,6 +43,9 @@ export function getErrorMessage(err: unknown, fallback = 'Something went wrong')
     return "Database schema update required: Please run migration 'supabase/migrations/20260817100000_add_cap_and_atomizer_to_stage_movements.sql' in your Supabase SQL Editor to enable Cap & Atomizer tracking.";
   }
   if (code === 'PGRST205') {
+    if (message.includes('order_batch_details')) {
+      return "Batch Details database schema update required: Please run 'supabase/migrations/20261208000000_update_order_sections_and_batch_details.sql' (or 'supabase/setup.sql') in your Supabase SQL Editor.";
+    }
     if (message.includes('order_follow_up_steps') || message.includes('follow_up_stages')) {
       return "Follow Up database schema update required: Please run 'supabase/migrations/20261130000000_add_order_follow_ups.sql' (or 'supabase/setup.sql') in your Supabase SQL Editor.";
     }

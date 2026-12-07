@@ -18,6 +18,8 @@ export type VendorPendingGroup = {
   vendor: Supplier;
   items: MaterialAllocationWithVendorRelations[];
   orderGroups: VendorOrderGroup[];
+  overdueCount: number;
+  hasOverdue: boolean;
 };
 
 export function getVendorOrderGroupKey(vendorId: string, orderId: string): string {
@@ -69,7 +71,6 @@ export function groupVendorPendingAllocations(
   });
 
   return Object.values(groups)
-    .sort((a, b) => b.items.length - a.items.length)
     .map((g) => {
       const orderGroups: VendorOrderGroup[] = Object.values(g.orderGroupsMap).map((og) => {
         const overdueCount = og.items.filter((i) => i.timeline && i.timeline < today).length;
@@ -93,10 +94,20 @@ export function groupVendorPendingAllocations(
         return aNo.localeCompare(bNo);
       });
 
+      const overdueCount = g.items.filter((i) => i.timeline && i.timeline < today).length;
       return {
         vendor: g.vendor,
         items: g.items,
         orderGroups,
+        overdueCount,
+        hasOverdue: overdueCount > 0,
       };
+    })
+    .sort((a, b) => {
+      // Overdue vendors surface first, then higher overdue count, then total pending count, then name
+      if (a.hasOverdue !== b.hasOverdue) return a.hasOverdue ? -1 : 1;
+      if (a.overdueCount !== b.overdueCount) return b.overdueCount - a.overdueCount;
+      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+      return a.vendor.name.localeCompare(b.vendor.name);
     });
 }

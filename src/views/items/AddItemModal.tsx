@@ -18,6 +18,7 @@ export type AddItemModalProps = {
   title?: string;
   submitButtonText?: string;
   hideAddAnother?: boolean;
+  zIndexClass?: string;
 };
 
 export type MultiItemRow = {
@@ -49,6 +50,7 @@ export function AddItemModal({
   title,
   submitButtonText,
   hideAddAnother = false,
+  zIndexClass,
 }: AddItemModalProps) {
   // Mode: 'single' or 'multi'
   const [entryMode, setEntryMode] = useState<'single' | 'multi'>('single');
@@ -346,6 +348,7 @@ export function AddItemModal({
       onClose={onClose}
       title={title || "Register Master Component SKUs"}
       maxWidthClass={entryMode === 'multi' ? 'max-w-4xl' : 'max-w-lg'}
+      zIndexClass={zIndexClass}
     >
       <div className="space-y-4">
         {/* MODE TOGGLE SWITCH & LIVE SESSION BADGE */}

@@ -61,6 +61,9 @@
     break-inside: avoid;
     box-shadow: none !important;
   }
+  [data-print-sheet] table {
+    break-inside: auto !important;
+  }
 
   /* Modal print normalization for Challans & Gate Passes */
   .fixed.inset-0.z-50 {

@@ -102,6 +102,9 @@ export type AuthAction =
   | 'manage_orders'
   | 'manage_follow_ups'
   | 'manage_items'
+  | 'create_inline_sku'
+  | 'allocate_stock_bom'
+  | 'revert_bom_allocation'
   | 'manage_suppliers'
   | 'manage_clients'
   | 'reverse_allocation';

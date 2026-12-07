@@ -1,6 +1,7 @@
 import { supabase } from '../supabase';
 import { fetchWithCache, CACHE_TTL } from '../cache';
 import { getErrorMessage } from '../utils';
+import { normalizeFollowUpItems, sortFollowUpSteps } from '@/views/follow-up/followUpUtils';
 import type {
   FollowUpStage,
   FollowUpStatus,
@@ -35,7 +36,10 @@ export async function fetchFollowUpStages(): Promise<FollowUpStage[]> {
         throw new Error(getErrorMessage(error, 'Failed to load follow-up stages'));
       }
 
-      return (data ?? []) as FollowUpStage[];
+      return normalizeFollowUpItems((data ?? []) as FollowUpStage[]).sort((a, b) => {
+        if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+        return a.step_key.localeCompare(b.step_key);
+      });
     },
     CACHE_TTL.STAGES
   );
@@ -147,7 +151,7 @@ export async function fetchOrdersWithFollowUps(
 
   return mergedOrders.map((order) => ({
     ...order,
-    follow_up_steps: stepsByOrder.get(order.id) ?? [],
+    follow_up_steps: sortFollowUpSteps(stepsByOrder.get(order.id) ?? []),
   }));
 }
 
@@ -160,7 +164,7 @@ export async function initOrderFollowUp(orderId: string): Promise<OrderFollowUpS
     throw new Error(getErrorMessage(error, 'Failed to initialize order follow-up steps'));
   }
 
-  return (data ?? []) as OrderFollowUpStep[];
+  return sortFollowUpSteps((data ?? []) as OrderFollowUpStep[]);
 }
 
 export async function updateFollowUpStep(

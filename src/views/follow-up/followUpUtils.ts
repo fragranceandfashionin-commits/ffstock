@@ -5,10 +5,10 @@ import type {
 } from '@/lib/types/database';
 
 export const CANONICAL_FOLLOW_UP_PHASES = [
-  'Order & Box Keyline',
-  'Box & Bottle Orders',
-  'Bottle Colour & Printing',
-  'Caps, Cards & Stickers',
+  'Order Confirmation',
+  'Box & Keyline',
+  'Bottles & Bottle Finish',
+  'Sticker & Labels',
 ] as const;
 
 export type FollowUpPhaseGroup = {
@@ -36,7 +36,13 @@ export type GlobalFollowUpKpis = {
   readyOrders: number;
 };
 
-export type FollowUpReadinessFilter = 'all' | 'unconfirmed' | 'blocked' | 'pending' | 'ready';
+export type FollowUpReadinessFilter =
+  | 'all'
+  | 'confirmed'
+  | 'unconfirmed'
+  | 'blocked'
+  | 'pending'
+  | 'ready';
 
 export type FollowUpOrderFilters = {
   searchQuery?: string;
@@ -45,9 +51,54 @@ export type FollowUpOrderFilters = {
   stepKey?: string;
 };
 
+export const REMOVED_FOLLOW_UP_STEP_KEYS: ReadonlySet<string> = new Set([
+  'box_order_status',
+  'bottle_order_status',
+  'bottle_colour_order_status',
+  'bottle_printing_status',
+  'cap_status',
+  'card_design_status',
+  'card_order_status',
+  'sticker_order_status',
+]);
+
+const LEGACY_FOLLOW_UP_SORT_ORDER_REMAP: Readonly<
+  Record<string, { from: readonly number[]; to: number }>
+> = {
+  bottle_colour_approval: { from: [7], to: 5 },
+  bottle_design_status: { from: [7, 9], to: 6 },
+  bottle_printing_positive: { from: [8, 10], to: 7 },
+};
+
+export function isActiveCanonicalStepKey(stepKey: string): boolean {
+  return !REMOVED_FOLLOW_UP_STEP_KEYS.has(stepKey);
+}
+
+/**
+ * Excludes deprecated step keys (box/bottle/colour/printing/cap/card/sticker status) and
+ * normalizes legacy pre-migration sort_order values (15-step and 13-step -> 9-step) idempotently.
+ */
+export function normalizeFollowUpItems<T extends { step_key: string; sort_order: number }>(
+  items?: T[] | null
+): T[] {
+  if (!items || items.length === 0) return [];
+  const result: T[] = [];
+  for (const item of items) {
+    if (!isActiveCanonicalStepKey(item.step_key)) continue;
+    const remap = LEGACY_FOLLOW_UP_SORT_ORDER_REMAP[item.step_key];
+    if (remap && remap.from.includes(item.sort_order)) {
+      result.push({ ...item, sort_order: remap.to });
+    } else {
+      result.push(item);
+    }
+  }
+  return result;
+}
+
 export function sortFollowUpSteps(steps?: OrderFollowUpStep[] | null): OrderFollowUpStep[] {
-  if (!steps || steps.length === 0) return [];
-  return [...steps].sort((a, b) => {
+  const normalized = normalizeFollowUpItems(steps);
+  if (normalized.length === 0) return [];
+  return normalized.sort((a, b) => {
     if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
     return a.step_key.localeCompare(b.step_key);
   });
@@ -92,7 +143,7 @@ export function groupStepsByPhase(steps?: OrderFollowUpStep[] | null): FollowUpP
 }
 
 export function computeOrderFollowUpStats(steps?: OrderFollowUpStep[] | null): OrderFollowUpStats {
-  const list = steps ?? [];
+  const list = (steps ?? []).filter((s) => isActiveCanonicalStepKey(s.step_key));
   const totalSteps = list.length;
 
   let yesCount = 0;
@@ -166,9 +217,10 @@ export function filterFollowUpOrders(
       return false;
     }
 
-    const steps = order.follow_up_steps ?? [];
+    const steps = sortFollowUpSteps(order.follow_up_steps);
     const stats = computeOrderFollowUpStats(steps);
 
+    if (readiness === 'confirmed' && !stats.isConfirmed) return false;
     if (readiness === 'unconfirmed' && stats.isConfirmed) return false;
     if (readiness === 'blocked' && !stats.isBlocked) return false;
     if (readiness === 'pending' && stats.pendingCount === 0) return false;
@@ -238,7 +290,7 @@ export function buildWhatsAppFollowUpMessage(order: ProductionOrderWithFollowUp)
 
   if (blockedSteps.length === 0 && pendingSteps.length === 0 && steps.length > 0) {
     lines.push('');
-    lines.push('All 15 follow-up milestones are marked Yes and ready.');
+    lines.push(`All ${steps.length} follow-up milestones are marked Yes and ready.`);
   }
 
   return lines.join('\n');

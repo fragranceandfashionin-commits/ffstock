@@ -1,3 +1,5 @@
+> **Archival Status:** Historical Follow Up deployment notes (`docs/01`–`docs/10`). See [`../DEPLOYMENT.md`](../DEPLOYMENT.md) and [`../ENVIRONMENT_VARIABLES.md`](../ENVIRONMENT_VARIABLES.md) for current deployment procedures.
+
 # 09. Deployment, Release and Post-Deployment Monitoring Plan
 
 ## 1. Pre-Deployment Checklist

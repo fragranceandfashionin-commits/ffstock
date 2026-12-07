@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as vendorPortal from '../queries/vendor-portal';
 import { supabase } from '../supabase';
+import { invalidateCache } from '../cache';
 
 vi.mock('../supabase', () => ({
   supabase: {
@@ -98,6 +99,10 @@ describe('vendor-portal query functions', () => {
         p_inward_batch_id: null,
       });
       expect(res).toEqual(mockResponse);
+      expect(invalidateCache).toHaveBeenCalledWith('batches');
+      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).toHaveBeenCalledWith('item_stock_receipts');
+      expect(invalidateCache).toHaveBeenCalledWith('location_stock');
     });
   });
 
@@ -112,6 +117,10 @@ describe('vendor-portal query functions', () => {
         p_allocation_id: 'alloc-1',
       });
       expect(res).toEqual(mockResponse);
+      expect(invalidateCache).toHaveBeenCalledWith('batches');
+      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).toHaveBeenCalledWith('item_stock_receipts');
+      expect(invalidateCache).toHaveBeenCalledWith('location_stock');
     });
   });
 
@@ -121,7 +130,7 @@ describe('vendor-portal query functions', () => {
       expect(res).toEqual({ success: true, received_count: 0, batch_numbers: [], allocations: [] });
     });
 
-    it('invokes batch_receive_material_allocations_rpc with parameters', async () => {
+    it('invokes batch_receive_material_allocations_rpc with parameters and skuMappings', async () => {
       const mockRpcResponse = {
         success: true,
         received_count: 2,
@@ -130,13 +139,55 @@ describe('vendor-portal query functions', () => {
       };
       (supabase.rpc as any).mockResolvedValueOnce({ data: mockRpcResponse, error: null });
 
-      const res = await vendorPortal.batchMarkAllocationsReceived(['alloc-1', 'alloc-2'], 'Raw Stock Bay B');
+      const res = await vendorPortal.batchMarkAllocationsReceived(
+        ['alloc-1', 'alloc-2'],
+        'Raw Stock Bay B',
+        { 'alloc-1': 'sku-1' }
+      );
 
       expect(supabase.rpc).toHaveBeenCalledWith('batch_receive_material_allocations_rpc', {
         p_allocation_ids: ['alloc-1', 'alloc-2'],
         p_location: 'Raw Stock Bay B',
+        p_sku_mappings: { 'alloc-1': 'sku-1' },
       });
       expect(res).toEqual(mockRpcResponse);
+      expect(invalidateCache).toHaveBeenCalledWith('batches');
+      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).toHaveBeenCalledWith('item_stock_receipts');
+      expect(invalidateCache).toHaveBeenCalledWith('location_stock');
+    });
+  });
+
+  describe('cancelProductionOrder & reopenProductionOrder', () => {
+    it('cancels an order and clears completed_at while invalidating clients cache', async () => {
+      const mockCancelled = { id: 'ord-1', status: 'cancelled', completed_at: null };
+      const chain: any = {};
+      chain.update = vi.fn().mockReturnValue(chain);
+      chain.eq = vi.fn().mockReturnValue(chain);
+      chain.select = vi.fn().mockReturnValue(chain);
+      chain.single = vi.fn().mockResolvedValue({ data: mockCancelled, error: null });
+      (supabase.from as any).mockReturnValue(chain);
+
+      const res = await vendorPortal.cancelProductionOrder('ord-1');
+
+      expect(supabase.from).toHaveBeenCalledWith('production_orders');
+      expect(chain.update).toHaveBeenCalledWith({ status: 'cancelled', completed_at: null });
+      expect(chain.eq).toHaveBeenCalledWith('id', 'ord-1');
+      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(res).toEqual(mockCancelled);
+    });
+
+    it('reopens an order via reopen_production_order_rpc and invalidates clients cache', async () => {
+      const mockReopened = { id: 'ord-1', status: 'planning', completed_at: null };
+      (supabase.rpc as any).mockResolvedValueOnce({ data: mockReopened, error: null });
+
+      const res = await vendorPortal.reopenProductionOrder('ord-1');
+
+      expect(supabase.rpc).toHaveBeenCalledWith('reopen_production_order_rpc', {
+        p_order_id: 'ord-1',
+      });
+      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(res).toEqual(mockReopened);
     });
   });
 
@@ -156,6 +207,44 @@ describe('vendor-portal query functions', () => {
         p_allocation_ids: ['alloc-1'],
       });
       expect(res).toEqual(mockRpcResponse);
+      expect(invalidateCache).toHaveBeenCalledWith('batches');
+      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).toHaveBeenCalledWith('item_stock_receipts');
+      expect(invalidateCache).toHaveBeenCalledWith('location_stock');
+    });
+  });
+
+  describe('fetchVendorPendingList', () => {
+    it('filters active parent orders via !inner join and excludes completed/cancelled rows', async () => {
+      const mockRows = [
+        {
+          id: 'alloc-active',
+          component_name: 'Box',
+          order: { id: 'ord-1', status: 'planning', client: { id: 'c1', name: 'Brand A' } },
+        },
+        {
+          id: 'alloc-completed',
+          component_name: 'Cap',
+          order: { id: 'ord-2', status: 'completed', client: { id: 'c1', name: 'Brand A' } },
+        },
+      ];
+
+      const chain: any = {};
+      chain.select = vi.fn().mockReturnValue(chain);
+      chain.eq = vi.fn().mockReturnValue(chain);
+      chain.in = vi.fn().mockReturnValue(chain);
+      chain.order = vi.fn().mockResolvedValue({ data: mockRows, error: null });
+      (supabase.from as any).mockReturnValue(chain);
+
+      const res = await vendorPortal.fetchVendorPendingList();
+
+      expect(chain.select).toHaveBeenCalledWith(expect.stringContaining('production_orders!inner'));
+      expect(chain.eq).toHaveBeenCalledWith('status', 'pending');
+      expect(chain.eq).toHaveBeenCalledWith('source', 'vendor');
+      expect(chain.in).toHaveBeenCalledWith('order.status', ['planning', 'in_progress']);
+      expect(res).toHaveLength(1);
+      expect(res[0].id).toBe('alloc-active');
+      expect(res[0].client).toEqual({ id: 'c1', name: 'Brand A' });
     });
   });
 
@@ -186,6 +275,239 @@ describe('vendor-portal query functions', () => {
       expect(chain.order).toHaveBeenCalledWith('received_at', { ascending: false });
       expect(chain.limit).toHaveBeenCalledWith(10);
       expect(res[0].client).toEqual({ name: 'Client A' });
+    });
+  });
+
+  describe('updateProductionOrder', () => {
+    it('syncs pending BOM quantities when syncPendingBomQty is enabled', async () => {
+      const updatedOrder = { id: 'ord-1', order_no: 'PO-2026-001', product_name: 'Oud', total_qty: 1200 };
+      const orderChain: any = {};
+      orderChain.update = vi.fn().mockReturnValue(orderChain);
+      orderChain.eq = vi.fn().mockReturnValue(orderChain);
+      orderChain.select = vi.fn().mockReturnValue(orderChain);
+      orderChain.single = vi.fn().mockResolvedValue({ data: updatedOrder, error: null });
+
+      const allocChain: any = {};
+      allocChain.update = vi.fn().mockReturnValue(allocChain);
+      allocChain.eq = vi.fn().mockReturnValueOnce(allocChain).mockResolvedValueOnce({ error: null });
+
+      (supabase.from as any).mockImplementation((table: string) =>
+        table === 'production_orders' ? orderChain : allocChain
+      );
+
+      const res = await vendorPortal.updateProductionOrder(
+        'ord-1',
+        { product_name: ' Oud ', total_qty: 1200 },
+        { syncPendingBomQty: true }
+      );
+
+      expect(res).toEqual(updatedOrder);
+      expect(allocChain.update).toHaveBeenCalledWith({ qty: 1200 });
+      expect(allocChain.eq).toHaveBeenNthCalledWith(1, 'order_id', 'ord-1');
+      expect(allocChain.eq).toHaveBeenNthCalledWith(2, 'status', 'pending');
+    });
+  });
+
+  describe('fetchUnassignedBottleBatches', () => {
+    it('excludes unassigned batches that already have movements, dispatches, or allocations', async () => {
+      const candidates = [
+        { id: 'b-pristine', batch_no: 'BAT-2026-001', item_id: 'item-1', qty_received: 500 },
+        { id: 'b-moved', batch_no: 'BAT-2026-002', item_id: 'item-1', qty_received: 500 },
+      ];
+      const batchChain: any = {};
+      batchChain.select = vi.fn().mockReturnValue(batchChain);
+      batchChain.eq = vi.fn().mockReturnValue(batchChain);
+      batchChain.is = vi.fn().mockReturnValue(batchChain);
+      batchChain.order = vi.fn().mockResolvedValue({ data: candidates, error: null });
+
+      const makeInChain = (rows: unknown[]) => ({
+        select: vi.fn().mockReturnValue({
+          in: vi.fn().mockResolvedValue({ data: rows, error: null }),
+        }),
+      });
+
+      (supabase.from as any).mockImplementation((table: string) => {
+        if (table === 'inward_batches') return batchChain;
+        if (table === 'stage_movements') return makeInChain([{ batch_id: 'b-moved' }]);
+        return makeInChain([]);
+      });
+
+      const res = await vendorPortal.fetchUnassignedBottleBatches('item-1');
+      expect(res).toHaveLength(1);
+      expect(res[0].id).toBe('b-pristine');
+    });
+  });
+
+  describe('fetchCompletedOrders', () => {
+    it('loads completed orders with chunked allocations, inward_batch, SKU, vendor, and follow-up steps', async () => {
+      const mockOrders = [
+        { id: 'ord-1', order_no: 'PO-2026-001', status: 'completed', client: { id: 'c1', name: 'Brand' } },
+      ];
+      const ordersChain: any = {};
+      ordersChain.select = vi.fn().mockReturnValue(ordersChain);
+      ordersChain.eq = vi.fn().mockReturnValue(ordersChain);
+      ordersChain.order = vi.fn().mockReturnValue(ordersChain);
+      ordersChain.limit = vi.fn().mockResolvedValue({ data: mockOrders, error: null });
+
+      const allocChain: any = {};
+      allocChain.select = vi.fn().mockReturnValue(allocChain);
+      allocChain.in = vi.fn().mockReturnValue(allocChain);
+      allocChain.order = vi.fn().mockReturnValueOnce(allocChain).mockResolvedValueOnce({
+        data: [
+          {
+            id: 'a1',
+            order_id: 'ord-1',
+            component_name: 'Bottles',
+            sort_order: 1,
+            created_at: '2026-12-01T00:00:00Z',
+            inward_batch: { id: 'b1', batch_no: 'BAT-2026-001', location: 'Bay A' },
+          },
+        ],
+        error: null,
+      });
+
+      const stepsChain: any = {};
+      stepsChain.select = vi.fn().mockReturnValue(stepsChain);
+      stepsChain.in = vi.fn().mockReturnValue(stepsChain);
+      stepsChain.order = vi.fn().mockResolvedValue({
+        data: [
+          { id: 's1', order_id: 'ord-1', step_key: 'order_confirmed', sort_order: 1, status: 'yes' },
+        ],
+        error: null,
+      });
+
+      const batchChain: any = {};
+      batchChain.select = vi.fn().mockReturnValue(batchChain);
+      batchChain.in = vi.fn().mockReturnValue(batchChain);
+      batchChain.order = vi.fn().mockReturnValueOnce(batchChain).mockResolvedValueOnce({
+        data: [
+          {
+            id: 'bd-1',
+            order_id: 'ord-1',
+            sort_order: 1,
+            fragrance_name: 'Royal Oud',
+            party_name: 'Brand',
+            variants: [{ variant: '100ml', qty: 500 }],
+            total_qty: 500,
+          },
+        ],
+        error: null,
+      });
+
+      (supabase.from as any).mockImplementation((table: string) => {
+        if (table === 'production_orders') return ordersChain;
+        if (table === 'material_allocations') return allocChain;
+        if (table === 'order_batch_details') return batchChain;
+        return stepsChain;
+      });
+
+      const res = await vendorPortal.fetchCompletedOrders(50);
+
+      expect(ordersChain.limit).toHaveBeenCalledWith(50);
+      expect(allocChain.select).toHaveBeenCalledWith(expect.stringContaining('inward_batches!inward_batch_id'));
+      expect(res).toHaveLength(1);
+      expect(res[0].material_allocations[0].inward_batch?.batch_no).toBe('BAT-2026-001');
+      expect(res[0].follow_up_steps).toHaveLength(1);
+      expect(res[0].batch_details).toHaveLength(1);
+      expect(res[0].batch_details?.[0].fragrance_name).toBe('Royal Oud');
+    });
+  });
+
+  describe('order_batch_details CRUD', () => {
+    it('validates and inserts batch detail with computed total_qty', async () => {
+      const created = {
+        id: 'bd-new',
+        order_id: 'ord-1',
+        sort_order: 1,
+        fragrance_name: 'Amber Musk',
+        party_name: 'Client A',
+        variants: [
+          { variant: '50ml', qty: 300 },
+          { variant: '100ml', qty: 700 },
+        ],
+        total_qty: 1000,
+      };
+      const chain: any = {};
+      let insertedPayload: Record<string, unknown> | null = null;
+      chain.insert = vi.fn((payload: Record<string, unknown>) => {
+        insertedPayload = payload;
+        return chain;
+      });
+      chain.select = vi.fn().mockReturnValue(chain);
+      chain.single = vi.fn().mockResolvedValue({ data: created, error: null });
+      (supabase.from as any).mockReturnValue(chain);
+
+      const res = await vendorPortal.addOrderBatchDetail({
+        order_id: 'ord-1',
+        fragrance_name: '  Amber Musk  ',
+        party_name: '  Client A ',
+        variants: [
+          { variant: ' 50ml ', qty: 300 },
+          { variant: '100ml', qty: 700 },
+        ],
+      });
+
+      expect(insertedPayload).toEqual({
+        order_id: 'ord-1',
+        sort_order: 1,
+        fragrance_name: 'Amber Musk',
+        party_name: 'Client A',
+        variants: [
+          { variant: '50ml', qty: 300 },
+          { variant: '100ml', qty: 700 },
+        ],
+        total_qty: 1000,
+      });
+      expect(res.total_qty).toBe(1000);
+    });
+
+    it('rejects empty fragrance_name and invalid variant quantities before hitting Supabase', async () => {
+      await expect(
+        vendorPortal.addOrderBatchDetail({
+          order_id: 'ord-1',
+          fragrance_name: '   ',
+          variants: [{ variant: '50ml', qty: 10 }],
+        })
+      ).rejects.toThrow('Fragrance name');
+
+      await expect(
+        vendorPortal.addOrderBatchDetail({
+          order_id: 'ord-1',
+          fragrance_name: 'Oud',
+          variants: [{ variant: '50ml', qty: 0 }],
+        })
+      ).rejects.toThrow('at least 1');
+    });
+
+    it('updates and deletes order_batch_details rows', async () => {
+      const updated = { id: 'bd-1', fragrance_name: 'Rose Oud', total_qty: 500 };
+      const updateChain: any = {};
+      updateChain.update = vi.fn().mockReturnValue(updateChain);
+      updateChain.eq = vi.fn().mockReturnValue(updateChain);
+      updateChain.select = vi.fn().mockReturnValue(updateChain);
+      updateChain.single = vi.fn().mockResolvedValue({ data: updated, error: null });
+
+      const deleteChain: any = {};
+      deleteChain.delete = vi.fn().mockReturnValue(deleteChain);
+      deleteChain.eq = vi.fn().mockResolvedValue({ error: null });
+
+      (supabase.from as any)
+        .mockReturnValueOnce(updateChain)
+        .mockReturnValueOnce(deleteChain);
+
+      const res = await vendorPortal.updateOrderBatchDetail('bd-1', {
+        fragrance_name: ' Rose Oud ',
+        variants: [{ variant: '100ml', qty: 500 }],
+      });
+      expect(res.fragrance_name).toBe('Rose Oud');
+      expect(updateChain.update).toHaveBeenCalledWith({
+        fragrance_name: 'Rose Oud',
+        variants: [{ variant: '100ml', qty: 500 }],
+        total_qty: 500,
+      });
+
+      await vendorPortal.deleteOrderBatchDetail('bd-1');
+      expect(deleteChain.eq).toHaveBeenCalledWith('id', 'bd-1');
     });
   });
 });

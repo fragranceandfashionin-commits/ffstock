@@ -108,7 +108,9 @@ export function useDashboardData(
       setComponentStocks(componentStocksData);
       setAllocations(allocationsData);
       setVendorPortalMetrics({
-        activeOrdersCount: (ordersData as { status: string }[]).filter((o) => o.status !== 'completed').length,
+        activeOrdersCount: (ordersData as { status: string }[]).filter(
+          (o) => o.status === 'planning' || o.status === 'in_progress'
+        ).length,
         pendingVendorAllocationsCount: (pendingVendorData as unknown[]).length,
         clientsCount: (clientsData as { status: string }[]).filter((c) => c.status === 'active').length,
       });

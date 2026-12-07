@@ -1,0 +1,215 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { BatchDetailsPanel } from '../BatchDetailsPanel';
+import type { Item, OrderBatchDetail, UnifiedProductionOrder } from '@/lib/types/database';
+
+const ITEMS: Item[] = [
+  {
+    id: 'frag-1',
+    name: 'Royal Oud Oil',
+    category: 'Fragrance',
+    unit: 'ml',
+    created_at: '2026-12-01T00:00:00Z',
+  },
+  {
+    id: 'frag-2',
+    name: 'White Ambergris',
+    category: 'Fragrance',
+    unit: 'ml',
+    created_at: '2026-12-01T00:00:00Z',
+  },
+];
+
+function makeOrder(batchDetails: OrderBatchDetail[] = []): UnifiedProductionOrder {
+  return {
+    id: 'ord-1',
+    order_no: 'PO-2026-001',
+    client_id: 'cli-1',
+    product_name: 'Signature Collection',
+    variants: ['30ml', '50ml'],
+    total_qty: 1000,
+    due_date: null,
+    status: 'planning',
+    notes: null,
+    completed_at: null,
+    created_at: '2026-12-01T00:00:00Z',
+    client: {
+      id: 'cli-1',
+      name: 'Aurora Perfumes',
+      company_name: 'Aurora',
+      email: null,
+      phone: null,
+      preferences: null,
+      status: 'active',
+      created_at: '2026-12-01T00:00:00Z',
+    },
+    material_allocations: [],
+    follow_up_steps: [],
+    batch_details: batchDetails,
+  };
+}
+
+describe('BatchDetailsPanel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('adds a multi-variant fragrance draft defaulting Party Name and submitting on Save', async () => {
+    const onAdd = vi.fn().mockResolvedValue(true);
+    const onUpdate = vi.fn().mockResolvedValue(true);
+    const onDelete = vi.fn().mockResolvedValue(true);
+
+    render(
+      <BatchDetailsPanel
+        order={makeOrder()}
+        items={ITEMS}
+        isReadOnly={false}
+        onAddBatchDetail={onAdd}
+        onUpdateBatchDetail={onUpdate}
+        onDeleteBatchDetail={onDelete}
+      />
+    );
+
+    expect(screen.getByText(/No fragrance batch details recorded yet/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Fragrance/i }));
+
+    // Party Name defaults to order.client.name
+    const partyInput = screen.getByLabelText(/Party Name/i) as HTMLInputElement;
+    expect(partyInput.value).toBe('Aurora Perfumes');
+
+    const fragInput = screen.getByPlaceholderText(/Enter fragrance name/i);
+    fireEvent.change(fragInput, { target: { value: 'Royal Oud Oil' } });
+
+    const qty1 = screen.getByLabelText('Draft variant quantity 1');
+    fireEvent.change(qty1, { target: { value: '400' } });
+
+    // Add second variant via quick preset chip
+    fireEvent.click(screen.getByRole('button', { name: '+ 50ml' }));
+    const qty2 = screen.getByLabelText('Draft variant quantity 2');
+    fireEvent.change(qty2, { target: { value: '600' } });
+
+    expect(screen.getByText('Subtotal: 1,000')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Fragrance/i }));
+
+    await waitFor(() => {
+      expect(onAdd).toHaveBeenCalledWith('ord-1', {
+        fragrance_name: 'Royal Oud Oil',
+        party_name: 'Aurora Perfumes',
+        variants: [
+          { variant: '30ml', qty: 400 },
+          { variant: '50ml', qty: 600 },
+        ],
+      });
+    });
+  });
+
+  it('validates missing fragrance name, duplicate variant labels, and invalid quantities without calling API', () => {
+    const onAdd = vi.fn().mockResolvedValue(true);
+
+    render(
+      <BatchDetailsPanel
+        order={makeOrder()}
+        items={ITEMS}
+        isReadOnly={false}
+        onAddBatchDetail={onAdd}
+        onUpdateBatchDetail={vi.fn()}
+        onDeleteBatchDetail={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Fragrance/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Fragrance/i }));
+    expect(screen.getByText('Fragrance name is required.')).toBeInTheDocument();
+    expect(onAdd).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByPlaceholderText(/Enter fragrance name/i), { target: { value: 'Ambergris' } });
+    fireEvent.change(screen.getByLabelText('Draft variant quantity 1'), { target: { value: '200' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add Variant/i }));
+    fireEvent.change(screen.getByLabelText('Draft variant label 2'), { target: { value: '30ml' } });
+    fireEvent.change(screen.getByLabelText('Draft variant quantity 2'), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Fragrance/i }));
+
+    expect(screen.getByText(/Duplicate variant "30ml"/i)).toBeInTheDocument();
+    expect(onAdd).not.toHaveBeenCalled();
+  });
+
+  it('supports editing persisted rows on blur and deleting persisted rows', async () => {
+    const existing: OrderBatchDetail = {
+      id: 'bd-1',
+      order_id: 'ord-1',
+      sort_order: 1,
+      fragrance_name: 'Royal Oud Oil',
+      party_name: 'Aurora Perfumes',
+      variants: [{ variant: '100ml', qty: 500 }],
+      total_qty: 500,
+      updated_by: 'Admin',
+      updated_by_user_id: null,
+      updated_at: '2026-12-01T12:00:00Z',
+      created_at: '2026-12-01T10:00:00Z',
+    };
+    const onUpdate = vi.fn().mockResolvedValue(true);
+    const onDelete = vi.fn().mockResolvedValue(true);
+
+    render(
+      <BatchDetailsPanel
+        order={makeOrder([existing])}
+        items={ITEMS}
+        isReadOnly={false}
+        onAddBatchDetail={vi.fn()}
+        onUpdateBatchDetail={onUpdate}
+        onDeleteBatchDetail={onDelete}
+      />
+    );
+
+    expect(screen.getByText('1 fragrance')).toBeInTheDocument();
+    expect(screen.getByText('500 / 1,000 units')).toBeInTheDocument();
+
+    const partyInput = screen.getByLabelText('Party name for Royal Oud Oil');
+    fireEvent.change(partyInput, { target: { value: 'Maison Luxe' } });
+    fireEvent.blur(partyInput);
+
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledWith('ord-1', 'bd-1', { party_name: 'Maison Luxe' });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove fragrance Royal Oud Oil' }));
+    await waitFor(() => {
+      expect(onDelete).toHaveBeenCalledWith('ord-1', 'bd-1');
+    });
+  });
+
+  it('locks inputs and hides mutation controls in read-only mode', () => {
+    const existing: OrderBatchDetail = {
+      id: 'bd-1',
+      order_id: 'ord-1',
+      sort_order: 1,
+      fragrance_name: 'Royal Oud Oil',
+      party_name: 'Aurora Perfumes',
+      variants: [{ variant: '100ml', qty: 1000 }],
+      total_qty: 1000,
+      updated_by: 'Admin',
+      updated_by_user_id: null,
+      updated_at: '2026-12-01T12:00:00Z',
+      created_at: '2026-12-01T10:00:00Z',
+    };
+
+    render(
+      <BatchDetailsPanel
+        order={makeOrder([existing])}
+        items={ITEMS}
+        isReadOnly={true}
+        onAddBatchDetail={vi.fn()}
+        onUpdateBatchDetail={vi.fn()}
+        onDeleteBatchDetail={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: /Add Fragrance/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Add Variant/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Remove fragrance/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Fragrance name #1')).toBeDisabled();
+  });
+});

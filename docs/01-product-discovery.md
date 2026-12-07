@@ -1,3 +1,5 @@
+> **Archival Status:** This Follow Up initiative specification (`docs/01`–`docs/10`) is preserved for historical context. For current production architecture and Orders Hardening specifications, see [`../ARCHITECTURE.md`](../ARCHITECTURE.md) and [`../IMPLEMENTATION_PLAN_FINAL.md`](../IMPLEMENTATION_PLAN_FINAL.md).
+
 # 01. Product Discovery and Project Audit
 
 > **Scope Note:** Previous revisions of `docs/01-product-discovery.md` through `docs/10-risks-and-open-decisions.md` documented the completed BOM component line duplication feature (commit `e4e7ff4`, preserved in git history). This document suite covers the **Order Follow Up Tracking Page (`follow-up`)** initiative grounded in the current repository baseline.

@@ -1,8 +1,6 @@
 export type View =
   | 'dashboard'
   | 'orders'
-  | 'follow-up'
-  | 'vendor-pending'
   | 'clients'
   | 'items'
   | 'suppliers'

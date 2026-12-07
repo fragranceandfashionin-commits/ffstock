@@ -1,6 +1,22 @@
 import { ITEM_CATEGORIES } from '@/lib/constants';
 import type { MaterialAllocation } from '@/lib/supabase';
 
+export const PRESET_SIZES = ['30ml', '50ml', '100ml', '200ml'] as const;
+
+export function isServiceComponent(componentName: string): boolean {
+  return /(printing|coating|stamping|metalliz|emboss|coloring|frosting|lacquer|etching)/i.test(
+    componentName || ''
+  );
+}
+
+export function hasPendingBottles(allocations: MaterialAllocation[]): boolean {
+  return allocations.some(
+    (a) =>
+      a.status === 'pending' &&
+      (a.component_name || '').toLowerCase().includes('bottle')
+  );
+}
+
 /**
  * Intelligent category mapper to pre-select the appropriate inventory category
  * based on BOM component name (e.g. Bottles -> Bottle, Cap -> Cap, Box -> Packaging)
@@ -20,17 +36,6 @@ export function getCategoryForComponent(componentName: string): string {
   if (matched) return matched;
 
   return 'Other';
-}
-
-/**
- * Retrieve current specification text for an allocation from DOM input or saved record
- */
-export function getSpecificationText(alloc: MaterialAllocation): string {
-  const inputEl = document.getElementById(`alloc-spec-${alloc.id}`) as HTMLInputElement | null;
-  if (inputEl && inputEl.value !== undefined) {
-    return inputEl.value.trim();
-  }
-  return (alloc.description || '').trim();
 }
 
 /**
@@ -71,4 +76,124 @@ export function isAllocationDeletable(
   ).length;
 
   return duplicateCount > 1;
+}
+
+export type BatchOrderLineDraft = {
+  tempId: string;
+  product_name: string;
+  total_qty: number | '';
+  variants: string[];
+  variantInput: string;
+  due_date: string;
+  notes: string;
+  status: 'idle' | 'creating' | 'success' | 'error';
+  error?: string;
+};
+
+/**
+ * Merges any uncommitted comma-separated text in variantInput into variants.
+ */
+export function commitVariantTokens(variants: string[], variantInput: string): string[] {
+  const cleaned = variantInput.trim().replace(/^,+|,+$/g, '');
+  if (!cleaned) return variants;
+  const tokens = cleaned
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const additions = tokens.filter((t) => !variants.includes(t));
+  return additions.length > 0 ? [...variants, ...additions] : variants;
+}
+
+/**
+ * Validates multi-order batch lines and returns normalized RPC payloads or the first error.
+ */
+export function validateAndBuildBatchOrderPayloads(
+  clientId: string,
+  items: BatchOrderLineDraft[]
+):
+  | {
+      ok: true;
+      normalizedItems: BatchOrderLineDraft[];
+      payloads: Array<{
+        client_id: string;
+        product_name: string;
+        variants: string[];
+        total_qty: number;
+        due_date: string | null;
+        notes: string | null;
+      }>;
+    }
+  | { ok: false; error: string } {
+  if (!clientId) {
+    return { ok: false, error: 'Please select a client for this batch' };
+  }
+  if (items.length === 0) {
+    return { ok: false, error: 'Add at least one order line before submitting' };
+  }
+
+  const normalizedItems: BatchOrderLineDraft[] = [];
+  const payloads: Array<{
+    client_id: string;
+    product_name: string;
+    variants: string[];
+    total_qty: number;
+    due_date: string | null;
+    notes: string | null;
+  }> = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const trimmedName = item.product_name.trim();
+    if (!trimmedName) {
+      return { ok: false, error: `Order Line #${i + 1}: Product name is required` };
+    }
+    const qty = typeof item.total_qty === 'number' ? item.total_qty : Number(item.total_qty);
+    if (!Number.isFinite(qty) || qty < 1 || !Number.isInteger(qty)) {
+      return { ok: false, error: `Order Line #${i + 1}: Total units must be a whole number of at least 1` };
+    }
+
+    const mergedVariants = commitVariantTokens(item.variants, item.variantInput);
+    normalizedItems.push({
+      ...item,
+      product_name: trimmedName,
+      total_qty: qty,
+      variants: mergedVariants,
+      variantInput: '',
+    });
+    payloads.push({
+      client_id: clientId,
+      product_name: trimmedName,
+      variants: mergedVariants,
+      total_qty: qty,
+      due_date: item.due_date || null,
+      notes: item.notes.trim() || null,
+    });
+  }
+
+  return { ok: true, normalizedItems, payloads };
+}
+
+/**
+ * Retains only failed batch order lines matched strictly by original submission index.
+ */
+export function mapFailedBatchOrderLines(
+  items: BatchOrderLineDraft[],
+  failed: Array<{ index: number; error: string }>
+): BatchOrderLineDraft[] {
+  const failureByIndex = new Map<number, string>();
+  for (const f of failed) {
+    failureByIndex.set(f.index, f.error || 'Failed to create order');
+  }
+
+  const remaining: BatchOrderLineDraft[] = [];
+  items.forEach((item, idx) => {
+    if (failureByIndex.has(idx)) {
+      remaining.push({
+        ...item,
+        status: 'error',
+        error: failureByIndex.get(idx),
+      });
+    }
+  });
+  return remaining;
 }

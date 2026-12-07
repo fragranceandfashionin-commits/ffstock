@@ -32,9 +32,9 @@ cp .env.example .env
 
 Then open `.env` and fill in:
 
-| Variable | Where to find it |
-| --- | --- |
-| `VITE_SUPABASE_URL` | Supabase Dashboard → **Project Settings → API → Project URL** |
+| Variable                 | Where to find it                                                                   |
+| ------------------------ | ---------------------------------------------------------------------------------- |
+| `VITE_SUPABASE_URL`      | Supabase Dashboard → **Project Settings → API → Project URL**                      |
 | `VITE_SUPABASE_ANON_KEY` | Supabase Dashboard → **Project Settings → API → Project API keys → `anon public`** |
 
 Use the **anon** key, never `service_role` — the anon key is designed to be safe in the browser, `service_role` bypasses RLS and would be a critical leak.
@@ -50,27 +50,29 @@ If `.env` is missing or misconfigured, the app shows a readable error screen exp
 
 ## Scripts
 
-| Command | Purpose |
-| --- | --- |
-| `npm run dev` | Start the Vite dev server |
-| `npm run build` | Production build to `dist/` |
-| `npm run preview` | Serve the production build locally |
-| `npm run typecheck` | TypeScript strict type checking (no emit) |
-| `npm run lint` | ESLint over the whole project |
-| `npm run test` | Run Vitest unit & query tests (`environment: 'node'`) |
-| `npm run check` | Everything: typecheck + lint + test + build (run before deploy) |
+| Command             | Purpose                                                                        |
+| ------------------- | ------------------------------------------------------------------------------ |
+| `npm run dev`       | Start the Vite dev server                                                      |
+| `npm run build`     | Production build to `dist/`                                                    |
+| `npm run preview`   | Serve the production build locally                                             |
+| `npm run typecheck` | TypeScript strict type checking (no emit)                                      |
+| `npm run lint`      | ESLint over the whole project                                                  |
+| `npm run test`      | Run Vitest unit, query, and RTL component tests                                |
+| `npm run test:e2e`  | Run Playwright Chromium responsive smoke tests                                 |
+| `npm run backup`    | Export full JSON + SQL schema backup (`SUPABASE_SERVICE_ROLE_KEY` recommended) |
+| `npm run check`     | Everything: typecheck + lint + test + build (run before deploy)                |
 
 ## Security model
 
-- **Row Level Security is on for every table.** The browser only ever talks to Supabase with the public anon key, so RLS policies are the real security boundary.
+- **Authenticated Row Level Security is enforced on every table and view.** Migration `20261206000000_orders_rbac_stock_and_rls_hardening.sql` revokes `anon` read/write access on operational tables and views, requiring authenticated Supabase sessions with role-scoped RLS across 10 workstation roles. Server maintenance scripts (`scripts/backup.js`) prefer `SUPABASE_SERVICE_ROLE_KEY` (server-side only, never exposed to `VITE_*`).
 - **Least privilege.** Policies grant the anon role exactly what the UI does and nothing more:
 
-  | table | anon / authenticated |
-  | --- | --- |
-  | `stages` | SELECT |
-  | `suppliers`, `items` | SELECT, INSERT, DELETE |
-  | `inward_batches` | SELECT, INSERT, DELETE (only while the batch has no movements/dispatches — enforced by trigger) |
-  | `stage_movements`, `dispatches` | SELECT, INSERT |
+  | table                           | anon / authenticated                                                                            |
+  | ------------------------------- | ----------------------------------------------------------------------------------------------- |
+  | `stages`                        | SELECT                                                                                          |
+  | `suppliers`, `items`            | SELECT, INSERT, DELETE                                                                          |
+  | `inward_batches`                | SELECT, INSERT, DELETE (only while the batch has no movements/dispatches — enforced by trigger) |
+  | `stage_movements`, `dispatches` | SELECT, INSERT                                                                                  |
 
 - **Append-only ledger.** `inward_batches`, `stage_movements`, and `dispatches` reject `UPDATE` at the database level — recorded history cannot be silently altered, which is what makes the computed stock trustworthy. A batch can be `DELETE`d only while it has no movements or dispatches (a typo caught before any stock moves); once it has history it is locked, and corrections are made by inserting a **reversal movement** (SQL pattern is in the migration file).
 - **Quantity integrity.** Positive-integer checks on every quantity column, and `BEFORE INSERT` triggers reject movements/dispatches that exceed available stock for the batch.
@@ -96,7 +98,7 @@ src/
     queries.ts      Data access (stages, batches, stock calculations)
     types.ts        App-level types
     utils.ts        Formatting helpers
-  views/            One view per screen (dashboard, orders, follow-up, vendor-pending, ...)
+  views/            7 primary navigation views (dashboard, orders, clients, items, suppliers, outward, order-history)
 supabase/migrations/  Database schema + security hardening (apply in order)
 ```
 

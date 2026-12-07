@@ -130,7 +130,7 @@ export function FollowUpStepRow({
   const hasAudit = Boolean(step.updated_by || step.updated_by_user_id);
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start lg:items-center rounded-xl border border-slate-200/80 bg-white px-3.5 py-3 shadow-sm">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start lg:items-center rounded-xl border border-slate-200/80 bg-white px-2.5 sm:px-3.5 py-3 shadow-sm min-w-0">
       {/* Step Number, Label & Counterparty */}
       <div className="lg:col-span-4 flex items-center justify-between lg:justify-start gap-2.5 min-w-0">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -155,7 +155,7 @@ export function FollowUpStepRow({
       <div
         role="radiogroup"
         aria-label={`${step.label} status`}
-        className="lg:col-span-3 grid grid-cols-3 gap-1.5 w-full"
+        className="lg:col-span-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)] sm:grid-cols-3 gap-1.5 w-full min-w-0"
       >
         {STATUS_OPTIONS.map((opt) => {
           const isSelected = step.status === opt.value;
@@ -169,13 +169,13 @@ export function FollowUpStepRow({
               disabled={isReadOnly}
               onClick={() => handleStatusClick(opt.value)}
               className={classNames(
-                'inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-bold transition min-h-[40px] sm:min-h-[34px] focus:outline-none focus:ring-2 focus:ring-slate-900/20',
+                'inline-flex items-center justify-center gap-1 rounded-lg border px-1 sm:px-2 py-1.5 text-[11px] sm:text-xs font-bold transition min-h-[40px] sm:min-h-[34px] min-w-0 focus:outline-none focus:ring-2 focus:ring-slate-900/20',
                 isSelected ? opt.activeCls : opt.inactiveCls,
                 isReadOnly ? 'opacity-75 cursor-default' : 'cursor-pointer'
               )}
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span>{opt.label}</span>
+              <Icon className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" />
+              <span className="truncate">{opt.label}</span>
             </button>
           );
         })}

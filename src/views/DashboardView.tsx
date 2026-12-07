@@ -791,7 +791,7 @@ export function DashboardView({
         </div>
 
         <div
-          onClick={() => onViewChange('vendor-pending')}
+          onClick={() => onViewChange('orders', { ordersMode: 'supplier-pending' })}
           className="p-4 rounded-2xl bg-gradient-to-r from-amber-50/90 to-white border border-amber-100/90 hover:border-amber-300 shadow-2xs hover:shadow-xs transition-all cursor-pointer group flex items-center justify-between"
         >
           <div className="flex items-center gap-3">

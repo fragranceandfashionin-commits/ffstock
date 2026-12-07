@@ -1,0 +1,510 @@
+import { describe, it, expect } from 'vitest';
+import {
+  CONTEXTUAL_SECTIONS,
+  buildUnifiedOrdersCsvRows,
+  computeUnifiedOrderKpis,
+  filterUnifiedOrders,
+  groupOrderIntoContextualSections,
+} from '../orderContextualSections';
+import type {
+  MaterialAllocation,
+  OrderBatchDetail,
+  OrderFollowUpStep,
+  UnifiedProductionOrder,
+} from '@/lib/types/database';
+
+function makeAlloc(
+  id: string,
+  component_name: string,
+  sort_order: number,
+  overrides: Partial<MaterialAllocation> = {}
+): MaterialAllocation {
+  return {
+    id,
+    order_id: 'ord-1',
+    component_name,
+    sort_order,
+    source: 'vendor',
+    description: null,
+    vendor_id: null,
+    stock_item_id: null,
+    timeline: null,
+    status: 'pending',
+    received_at: null,
+    remarks: null,
+    created_at: '2026-12-01T10:00:00Z',
+    qty: 1000,
+    qty_received: null,
+    inward_batch_id: null,
+    receipt_id: null,
+    location: 'Raw Stock Bay A',
+    inward_batch: null,
+    ...overrides,
+  };
+}
+
+function make10CanonicalAllocs(): MaterialAllocation[] {
+  const defs: Array<[string, number]> = [
+    ['Bottles', 1],
+    ['Raw Material', 2],
+    ['Sticker', 3],
+    ['Box', 4],
+    ['Atomizer', 5],
+    ['Cap', 6],
+    ['Coating', 7],
+    ['Printing', 8],
+    ['Inner Outer', 9],
+    ['Cellophane', 10],
+  ];
+  return defs.map(([name, sort]) => makeAlloc(`alloc-${sort}`, name, sort));
+}
+
+function make9CanonicalSteps(
+  statusOverrides: Partial<Record<string, OrderFollowUpStep['status']>> = {},
+  messageOverrides: Partial<Record<string, string | null>> = {}
+): OrderFollowUpStep[] {
+  const defs: Array<[number, string, string, string, OrderFollowUpStep['party_type']]> = [
+    [1, 'order_confirmed', 'Order Confirmed', 'Order Confirmation', 'client'],
+    [2, 'box_keyline_received', 'Box Keyline Received', 'Box & Keyline', 'vendor'],
+    [3, 'box_keyline_sent_to_party', 'Send Box Keyline to Party', 'Box & Keyline', 'client'],
+    [4, 'box_design_received', 'Box Design Received', 'Box & Keyline', 'client'],
+    [5, 'bottle_colour_approval', 'Bottle Colour Approval', 'Bottles & Bottle Finish', 'client'],
+    [6, 'bottle_design_status', 'Bottle Design Status', 'Bottles & Bottle Finish', 'client'],
+    [7, 'bottle_printing_positive', 'Bottle Printing (+Positive)', 'Bottles & Bottle Finish', 'internal'],
+    [8, 'sticker_dimension_to_party', 'Sticker Dimension to Party', 'Sticker & Labels', 'client'],
+    [9, 'sticker_design_received', 'Sticker Design Received', 'Sticker & Labels', 'client'],
+  ];
+
+  return defs.map(([sort_order, step_key, label, group_name, party_type]) => ({
+    id: `step-${sort_order}`,
+    order_id: 'ord-1',
+    step_key,
+    label,
+    group_name,
+    sort_order,
+    party_type,
+    status: statusOverrides[step_key] ?? 'pending',
+    custom_message: messageOverrides[step_key] ?? null,
+    updated_by: null,
+    updated_by_user_id: null,
+    updated_at: '2026-12-01T10:00:00Z',
+    created_at: '2026-12-01T10:00:00Z',
+  }));
+}
+
+function makeLegacy15CanonicalSteps(): OrderFollowUpStep[] {
+  const defs: Array<[number, string, string, string, OrderFollowUpStep['party_type']]> = [
+    [1, 'order_confirmed', 'Order Confirmed', 'Order & Box Keyline', 'client'],
+    [2, 'box_keyline_received', 'Box Keyline Received', 'Order & Box Keyline', 'vendor'],
+    [3, 'box_keyline_sent_to_party', 'Send Box Keyline to Party', 'Order & Box Keyline', 'client'],
+    [4, 'box_design_received', 'Box Design Received', 'Box & Bottle Orders', 'client'],
+    [5, 'box_order_status', 'Box Order Status', 'Box & Bottle Orders', 'vendor'],
+    [6, 'bottle_order_status', 'Bottle Order Status', 'Box & Bottle Orders', 'vendor'],
+    [7, 'bottle_colour_approval', 'Bottle Colour Approval', 'Bottle Colour & Printing', 'client'],
+    [8, 'bottle_colour_order_status', 'Bottle Colour Order Status', 'Bottle Colour & Printing', 'vendor'],
+    [9, 'bottle_design_status', 'Bottle Design Status', 'Bottle Colour & Printing', 'client'],
+    [10, 'bottle_printing_positive', 'Bottle Printing (+Positive)', 'Bottle Colour & Printing', 'internal'],
+    [11, 'bottle_printing_status', 'Bottle Printing Status', 'Bottle Colour & Printing', 'vendor'],
+    [12, 'cap_status', 'Cap Status', 'Caps, Cards & Stickers', 'vendor'],
+    [13, 'card_design_status', 'Card Design Status', 'Caps, Cards & Stickers', 'client'],
+    [14, 'card_order_status', 'Card Order Status', 'Caps, Cards & Stickers', 'vendor'],
+    [15, 'sticker_order_status', 'Sticker Order Status', 'Caps, Cards & Stickers', 'vendor'],
+  ];
+
+  return defs.map(([sort_order, step_key, label, group_name, party_type]) => ({
+    id: `legacy-step-${sort_order}`,
+    order_id: 'ord-1',
+    step_key,
+    label,
+    group_name,
+    sort_order,
+    party_type,
+    status: 'pending',
+    custom_message: null,
+    updated_by: null,
+    updated_by_user_id: null,
+    updated_at: '2026-12-01T10:00:00Z',
+    created_at: '2026-12-01T10:00:00Z',
+  }));
+}
+
+function makeBatchDetail(overrides: Partial<OrderBatchDetail> = {}): OrderBatchDetail {
+  return {
+    id: 'bd-1',
+    order_id: 'ord-1',
+    sort_order: 1,
+    fragrance_name: 'Royal Oud Oil',
+    party_name: 'Rohan',
+    variants: [
+      { variant: '50ml', qty: 400 },
+      { variant: '100ml', qty: 600 },
+    ],
+    total_qty: 1000,
+    updated_by: 'Admin',
+    updated_by_user_id: null,
+    updated_at: '2026-12-01T11:00:00Z',
+    created_at: '2026-12-01T10:00:00Z',
+    ...overrides,
+  };
+}
+
+function makeUnifiedOrder(
+  id: string,
+  overrides: Partial<UnifiedProductionOrder> = {}
+): UnifiedProductionOrder {
+  return {
+    id,
+    order_no: `PO-2026-${id}`,
+    client_id: 'c-1',
+    product_name: 'Oud Imperial',
+    variants: ['50ml', '100ml'],
+    total_qty: 1000,
+    due_date: '2026-12-25',
+    status: 'planning',
+    notes: null,
+    completed_at: null,
+    created_at: '2026-12-01T10:00:00Z',
+    client: {
+      id: 'c-1',
+      name: 'Rohan',
+      company_name: 'Maison Royale',
+      email: null,
+      phone: '9876543210',
+      preferences: null,
+      status: 'active',
+      created_at: '2026-11-01T00:00:00Z',
+    },
+    material_allocations: make10CanonicalAllocs(),
+    follow_up_steps: make9CanonicalSteps(),
+    batch_details: [],
+    ...overrides,
+  };
+}
+
+describe('orderContextualSections', () => {
+  describe('groupOrderIntoContextualSections', () => {
+    it('maps all 9 steps and 10 canonical BOM rows into Order Gate + 6 sections with exact interleaved orderedSlots', () => {
+      const grouped = groupOrderIntoContextualSections(
+        make10CanonicalAllocs(),
+        make9CanonicalSteps()
+      );
+
+      expect(grouped.orderConfirmationStep?.step_key).toBe('order_confirmed');
+      expect(grouped.sections).toHaveLength(CONTEXTUAL_SECTIONS.length);
+
+      const byId = Object.fromEntries(grouped.sections.map((s) => [s.id, s]));
+
+      // Section 1: 1 (Bottles) -> 5 (Bottle Colour Approval) -> 2 (Coating) -> 7 (Bottle Design) -> 8 (Positive) -> 3 (Printing)
+      expect(
+        byId.bottles_finish.orderedSlots.map((sl) =>
+          sl.kind === 'bom_group'
+            ? `bom:${sl.componentKey}@${sl.displayIndexStart}`
+            : sl.kind === 'follow_up_step'
+            ? `step:${sl.step.step_key}`
+            : sl.kind
+        )
+      ).toEqual([
+        'bom:bottles@0',
+        'step:bottle_colour_approval',
+        'bom:coating@1',
+        'step:bottle_design_status',
+        'step:bottle_printing_positive',
+        'bom:printing@2',
+      ]);
+
+      // Section 2: 2, 3, 4, 1 (Keyline & Design before Box BOM)
+      expect(
+        byId.box_keyline.orderedSlots.map((sl) =>
+          sl.kind === 'bom_group'
+            ? `bom:${sl.componentKey}@${sl.displayIndexStart}`
+            : sl.kind === 'follow_up_step'
+            ? `step:${sl.step.step_key}`
+            : sl.kind
+        )
+      ).toEqual([
+        'step:box_keyline_received',
+        'step:box_keyline_sent_to_party',
+        'step:box_design_received',
+        'bom:box@0',
+      ]);
+
+      // Section 3: Atomizer & Cap BOM only (no Cap Status)
+      expect(
+        byId.cap_atomizer.orderedSlots.map((sl) =>
+          sl.kind === 'bom_group' ? sl.allocations.map((a) => a.component_name) : sl.kind
+        )
+      ).toEqual([['Atomizer', 'Cap']]);
+      expect(byId.cap_atomizer.steps).toEqual([]);
+
+      // Section 4: Sticker Dimension -> Sticker Design -> Sticker BOM
+      expect(
+        byId.sticker_labels.orderedSlots.map((sl) =>
+          sl.kind === 'bom_group'
+            ? `bom:${sl.componentKey}@${sl.displayIndexStart}`
+            : sl.kind === 'follow_up_step'
+            ? `step:${sl.step.step_key}`
+            : sl.kind
+        )
+      ).toEqual([
+        'step:sticker_dimension_to_party',
+        'step:sticker_design_received',
+        'bom:sticker@0',
+      ]);
+
+      // Section 5: Inner Outer & Cellophane BOM only (no Card Design/Order Status)
+      expect(
+        byId.cards_packaging.orderedSlots.map((sl) =>
+          sl.kind === 'bom_group' ? sl.allocations.map((a) => a.component_name) : sl.kind
+        )
+      ).toEqual([['Inner Outer', 'Cellophane']]);
+      expect(byId.cards_packaging.steps).toEqual([]);
+
+      // Section 6: Raw Material -> Batch Details
+      expect(
+        byId.raw_material_custom.orderedSlots.map((sl) =>
+          sl.kind === 'bom_group'
+            ? `bom:${sl.componentKey}@${sl.displayIndexStart}`
+            : sl.kind
+        )
+      ).toEqual(['bom:raw_material@0', 'batch_details_slot']);
+
+      const totalMappedAllocs = grouped.sections.reduce((sum, s) => sum + s.allocations.length, 0);
+      const totalMappedSteps =
+        (grouped.orderConfirmationStep ? 1 : 0) +
+        grouped.sections.reduce((sum, s) => sum + s.steps.length, 0);
+      expect(totalMappedAllocs).toBe(10);
+      expect(totalMappedSteps).toBe(9);
+    });
+
+    it('keeps duplicated BOM rows contiguous with 0-based displayIndexStart', () => {
+      const allocs = [
+        ...make10CanonicalAllocs(),
+        makeAlloc('dup-bottle', 'Bottles', 1, { created_at: '2026-12-01T10:05:00Z' }),
+      ];
+      const grouped = groupOrderIntoContextualSections(allocs, make9CanonicalSteps());
+      const sec1 = grouped.sections.find((s) => s.id === 'bottles_finish')!;
+      const bomSlots = sec1.orderedSlots.filter((sl) => sl.kind === 'bom_group');
+      expect(bomSlots).toHaveLength(3);
+      expect(bomSlots[0]).toMatchObject({ componentKey: 'bottles', displayIndexStart: 0 });
+      expect(bomSlots[0].kind === 'bom_group' && bomSlots[0].allocations).toHaveLength(2);
+      expect(bomSlots[1]).toMatchObject({ componentKey: 'coating', displayIndexStart: 2 });
+      expect(bomSlots[2]).toMatchObject({ componentKey: 'printing', displayIndexStart: 3 });
+    });
+
+    it('excludes all 8 deprecated step keys from legacy 15-step data and remaps sort_order cleanly', () => {
+      const grouped = groupOrderIntoContextualSections(
+        make10CanonicalAllocs(),
+        makeLegacy15CanonicalSteps()
+      );
+      const byId = Object.fromEntries(grouped.sections.map((s) => [s.id, s]));
+      const allKeys = [
+        grouped.orderConfirmationStep?.step_key,
+        ...grouped.sections.flatMap((s) => s.steps.map((st) => st.step_key)),
+      ];
+
+      for (const removed of [
+        'box_order_status',
+        'bottle_order_status',
+        'bottle_colour_order_status',
+        'bottle_printing_status',
+        'cap_status',
+        'card_design_status',
+        'card_order_status',
+        'sticker_order_status',
+      ]) {
+        expect(allKeys).not.toContain(removed);
+      }
+
+      expect(byId.box_keyline.steps.map((s) => s.sort_order)).toEqual([2, 3, 4]);
+      expect(byId.bottles_finish.steps.map((s) => s.sort_order)).toEqual([5, 6, 7]);
+      expect(byId.cap_atomizer.steps).toEqual([]);
+      expect(byId.cards_packaging.steps).toEqual([]);
+      expect(byId.sticker_labels.steps).toEqual([]);
+      expect(byId.raw_material_custom.steps).toEqual([]);
+    });
+
+    it('routes custom BOM rows (sort_order > 10, even if named Bottle Pouch) after Batch Details in Section 6', () => {
+      const allocs = [
+        ...make10CanonicalAllocs(),
+        makeAlloc('custom-1', 'Velvet Bottle Pouch', 99),
+      ];
+      const steps: OrderFollowUpStep[] = [
+        ...make9CanonicalSteps(),
+        {
+          id: 'step-16',
+          order_id: 'ord-1',
+          step_key: 'final_qc_signoff',
+          label: 'Final QC Sign-Off',
+          group_name: 'QC',
+          sort_order: 16,
+          party_type: 'internal',
+          status: 'yes',
+          custom_message: null,
+          updated_by: null,
+          updated_by_user_id: null,
+          updated_at: '2026-12-01T10:00:00Z',
+          created_at: '2026-12-01T10:00:00Z',
+        },
+      ];
+
+      const grouped = groupOrderIntoContextualSections(allocs, steps);
+      const section6 = grouped.sections.find((s) => s.id === 'raw_material_custom')!;
+      expect(section6.orderedSlots.map((sl) => sl.kind)).toEqual([
+        'bom_group',
+        'batch_details_slot',
+        'custom_allocations',
+        'follow_up_step',
+      ]);
+      expect(section6.allocations.map((a) => a.component_name)).toEqual([
+        'Raw Material',
+        'Velvet Bottle Pouch',
+      ]);
+      expect(section6.steps.map((s) => s.step_key)).toEqual(['final_qc_signoff']);
+    });
+  });
+
+  describe('computeUnifiedOrderKpis', () => {
+    it('scopes KPIs strictly to active planning/in_progress orders and counts overdue vendor items', () => {
+      const active1 = makeUnifiedOrder('1', {
+        status: 'planning',
+        follow_up_steps: make9CanonicalSteps({
+          order_confirmed: 'yes',
+          bottle_colour_approval: 'no',
+          sticker_design_received: 'no',
+        }),
+        material_allocations: [
+          makeAlloc('a1', 'Bottles', 1, { status: 'received' }),
+          makeAlloc('a2', 'Box', 4, { status: 'pending', source: 'vendor', timeline: '2026-12-01' }),
+          makeAlloc('a3', 'Cap', 6, { status: 'pending', source: 'stock', timeline: '2026-12-01' }),
+        ],
+      });
+      const completed = makeUnifiedOrder('2', {
+        status: 'completed',
+        follow_up_steps: make9CanonicalSteps({ order_confirmed: 'yes', box_design_received: 'no' }),
+        material_allocations: [
+          makeAlloc('a4', 'Box', 4, { status: 'pending', source: 'vendor', timeline: '2026-11-01' }),
+        ],
+      });
+
+      const kpis = computeUnifiedOrderKpis([active1, completed], '2026-12-04');
+      expect(kpis).toEqual({
+        activeOrders: 1,
+        confirmedOrders: 1,
+        blockedStepsCount: 2,
+        pendingBomItems: 2,
+        overdueVendorItems: 1,
+      });
+    });
+  });
+
+  describe('filterUnifiedOrders', () => {
+    const active = makeUnifiedOrder('101', {
+      status: 'in_progress',
+      material_allocations: [
+        makeAlloc('a1', 'Bottles', 1, { description: 'Frosted Amber 100ml' }),
+      ],
+      follow_up_steps: make9CanonicalSteps(
+        { order_confirmed: 'yes', bottle_design_status: 'no' },
+        { bottle_design_status: 'Foil alignment pending' }
+      ),
+      batch_details: [
+        makeBatchDetail({
+          fragrance_name: 'Damask Rose Absolute',
+          party_name: 'Atelier Noor',
+          variants: [{ variant: '30ml', qty: 500 }],
+          total_qty: 500,
+        }),
+      ],
+    });
+    const archived = makeUnifiedOrder('102', {
+      status: 'completed',
+      product_name: 'Velvet Rose',
+      client_id: 'c-2',
+      follow_up_steps: make9CanonicalSteps(),
+    });
+
+    it('preserves archived/pinned orders when statusFilter is all and filters by status when narrowed', () => {
+      const cancelled = makeUnifiedOrder('103', { status: 'cancelled' });
+      expect(filterUnifiedOrders([active, archived, cancelled], { statusFilter: 'all' })).toHaveLength(3);
+      expect(filterUnifiedOrders([active, archived, cancelled], { statusFilter: 'in_progress' }).map((o) => o.id)).toEqual(['101']);
+      expect(filterUnifiedOrders([active, archived, cancelled], { statusFilter: 'completed' }).map((o) => o.id)).toEqual(['102']);
+      expect(filterUnifiedOrders([active, archived, cancelled], { statusFilter: 'cancelled' }).map((o) => o.id)).toEqual(['103']);
+      expect(filterUnifiedOrders([active, archived], { statusFilter: 'planning' })).toHaveLength(0);
+    });
+
+    it('filters by confirmed readiness and pending_bom filter accurately', () => {
+      const unconfirmedActive = makeUnifiedOrder('104', {
+        status: 'planning',
+        material_allocations: [makeAlloc('a1', 'Bottles', 1, { status: 'received' })],
+        follow_up_steps: make9CanonicalSteps({ order_confirmed: 'pending' }),
+      });
+
+      expect(
+        filterUnifiedOrders([active, unconfirmedActive, archived], { readiness: 'confirmed' }).map(
+          (o) => o.id
+        )
+      ).toEqual(['101']);
+
+      expect(
+        filterUnifiedOrders([active, unconfirmedActive, archived], {
+          bomFilter: 'pending_bom',
+        }).map((o) => o.id)
+      ).toEqual(['101']);
+    });
+
+    it('searches across BOM specs, follow-up notes, product, client, and batch_details', () => {
+      expect(filterUnifiedOrders([active, archived], { searchQuery: 'Frosted Amber' }).map((o) => o.id)).toEqual(['101']);
+      expect(filterUnifiedOrders([active, archived], { searchQuery: 'Foil alignment' }).map((o) => o.id)).toEqual(['101']);
+      expect(filterUnifiedOrders([active, archived], { searchQuery: 'Velvet Rose' }).map((o) => o.id)).toEqual(['102']);
+      expect(filterUnifiedOrders([active, archived], { searchQuery: 'Damask Rose' }).map((o) => o.id)).toEqual(['101']);
+      expect(filterUnifiedOrders([active, archived], { searchQuery: 'Atelier Noor' }).map((o) => o.id)).toEqual(['101']);
+    });
+  });
+
+  describe('buildUnifiedOrdersCsvRows', () => {
+    it('exports BOM, BATCH_DETAIL, and FOLLOW_UP rows with Excel formula-injection neutralization', () => {
+      const ord = makeUnifiedOrder('1', {
+        product_name: '=CMD()',
+        material_allocations: [
+          makeAlloc('a1', 'Bottles', 1, { description: '+100ml Amber' }),
+        ],
+        follow_up_steps: make9CanonicalSteps(
+          { order_confirmed: 'yes' },
+          { order_confirmed: '@PartyConfirmed' }
+        ).slice(0, 1),
+        batch_details: [
+          makeBatchDetail({
+            fragrance_name: '=OudMalicious',
+            party_name: '@SubParty',
+            variants: [{ variant: '+50ml', qty: 300 }],
+            total_qty: 300,
+          }),
+        ],
+      });
+
+      const { headers, rows } = buildUnifiedOrdersCsvRows([ord]);
+      expect(headers.length).toBeGreaterThan(10);
+      expect(rows).toHaveLength(3);
+      expect(rows[0][8]).toBe('BOM');
+      expect(rows[0][4]).toBe("'=CMD()");
+      expect(rows[0][15]).toBe("'+100ml Amber");
+      expect(rows[1][8]).toBe('BATCH_DETAIL');
+      expect(rows[1][10]).toBe("'=OudMalicious");
+      expect(rows[1][11]).toBe("'@SubParty");
+      expect(rows[1][15]).toBe("'+50ml: 300");
+      expect(rows[2][8]).toBe('FOLLOW_UP');
+      expect(rows[2][15]).toBe("'@PartyConfirmed");
+    });
+
+    it('emits ORDER placeholder only when allocations, steps, and batch_details are all empty', () => {
+      const batchOnlyOrd = makeUnifiedOrder('2', {
+        material_allocations: [],
+        follow_up_steps: [],
+        batch_details: [makeBatchDetail()],
+      });
+      const { rows } = buildUnifiedOrdersCsvRows([batchOnlyOrd]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0][8]).toBe('BATCH_DETAIL');
+    });
+  });
+});

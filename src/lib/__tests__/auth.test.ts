@@ -85,8 +85,6 @@ describe('auth.tsx RBAC rules', () => {
     const allViews: View[] = [
       'dashboard',
       'orders',
-      'follow-up',
-      'vendor-pending',
       'clients',
       'items',
       'suppliers',
@@ -94,7 +92,7 @@ describe('auth.tsx RBAC rules', () => {
       'order-history',
     ];
 
-    it('allows admin and viewer to access all views', () => {
+    it('allows admin and viewer to access all 7 views', () => {
       allViews.forEach((view) => {
         expect(canAccessView('admin', view)).toBe(true);
         expect(canAccessView('viewer', view)).toBe(true);
@@ -107,7 +105,6 @@ describe('auth.tsx RBAC rules', () => {
       expect(canAccessView('inward_manager', 'suppliers')).toBe(true);
       expect(canAccessView('inward_manager', 'outward')).toBe(false);
       expect(canAccessView('inward_manager', 'orders')).toBe(false);
-      expect(canAccessView('inward_manager', 'follow-up')).toBe(false);
     });
 
     it('restricts line operators to dashboard and outward only', () => {
@@ -121,35 +118,30 @@ describe('auth.tsx RBAC rules', () => {
         expect(canAccessView(op, 'dashboard')).toBe(true);
         expect(canAccessView(op, 'outward')).toBe(true);
         expect(canAccessView(op, 'orders')).toBe(false);
-        expect(canAccessView(op, 'follow-up')).toBe(false);
         expect(canAccessView(op, 'items')).toBe(false);
         expect(canAccessView(op, 'suppliers')).toBe(false);
       });
     });
 
-    it('allows stock_manager access to items, outward, order-history, and dashboard', () => {
+    it('allows stock_manager access to items, outward, orders, order-history, and dashboard', () => {
       expect(canAccessView('stock_manager', 'dashboard')).toBe(true);
       expect(canAccessView('stock_manager', 'items')).toBe(true);
       expect(canAccessView('stock_manager', 'outward')).toBe(true);
+      expect(canAccessView('stock_manager', 'orders')).toBe(true);
       expect(canAccessView('stock_manager', 'order-history')).toBe(true);
-      expect(canAccessView('stock_manager', 'orders')).toBe(false);
-      expect(canAccessView('stock_manager', 'follow-up')).toBe(false);
     });
 
-    it('allows dispatch_manager access to outward, orders, follow-up, order-history, and dashboard', () => {
+    it('allows dispatch_manager access to outward, orders, order-history, and dashboard', () => {
       expect(canAccessView('dispatch_manager', 'dashboard')).toBe(true);
       expect(canAccessView('dispatch_manager', 'outward')).toBe(true);
       expect(canAccessView('dispatch_manager', 'orders')).toBe(true);
-      expect(canAccessView('dispatch_manager', 'follow-up')).toBe(true);
       expect(canAccessView('dispatch_manager', 'order-history')).toBe(true);
       expect(canAccessView('dispatch_manager', 'items')).toBe(false);
     });
 
-    it('allows vendor_manager access to procurement, follow-up, and crm views', () => {
+    it('allows vendor_manager access to orders and crm views', () => {
       expect(canAccessView('vendor_manager', 'dashboard')).toBe(true);
       expect(canAccessView('vendor_manager', 'orders')).toBe(true);
-      expect(canAccessView('vendor_manager', 'follow-up')).toBe(true);
-      expect(canAccessView('vendor_manager', 'vendor-pending')).toBe(true);
       expect(canAccessView('vendor_manager', 'suppliers')).toBe(true);
       expect(canAccessView('vendor_manager', 'clients')).toBe(true);
       expect(canAccessView('vendor_manager', 'order-history')).toBe(true);
@@ -166,6 +158,9 @@ describe('auth.tsx RBAC rules', () => {
       'manage_orders',
       'manage_follow_ups',
       'manage_items',
+      'create_inline_sku',
+      'allocate_stock_bom',
+      'revert_bom_allocation',
       'manage_suppliers',
       'manage_clients',
       'reverse_allocation',
@@ -183,15 +178,17 @@ describe('auth.tsx RBAC rules', () => {
       });
     });
 
-    it('authorizes inward_manager only for inward and managing suppliers', () => {
+    it('authorizes inward_manager only for inward, inline SKUs, and managing suppliers', () => {
       expect(canPerformAction('inward_manager', 'inward')).toBe(true);
       expect(canPerformAction('inward_manager', 'manage_suppliers')).toBe(true);
+      expect(canPerformAction('inward_manager', 'create_inline_sku')).toBe(true);
       expect(canPerformAction('inward_manager', 'stage_move')).toBe(false);
       expect(canPerformAction('inward_manager', 'dispatch')).toBe(false);
       expect(canPerformAction('inward_manager', 'manage_orders')).toBe(false);
       expect(canPerformAction('inward_manager', 'manage_follow_ups')).toBe(false);
       expect(canPerformAction('inward_manager', 'manage_items')).toBe(false);
-      expect(canPerformAction('inward_manager', 'manage_clients')).toBe(false);
+      expect(canPerformAction('inward_manager', 'allocate_stock_bom')).toBe(false);
+      expect(canPerformAction('inward_manager', 'revert_bom_allocation')).toBe(false);
       expect(canPerformAction('inward_manager', 'reverse_allocation')).toBe(false);
     });
 
@@ -222,8 +219,11 @@ describe('auth.tsx RBAC rules', () => {
       expect(canPerformAction('dispatch_manager', 'manage_items')).toBe(false);
     });
 
-    it('authorizes stock_manager for item catalogue, stage movements, and reverse allocations', () => {
+    it('authorizes stock_manager for item catalogue, stage movements, stock BOM allocation, and reversals', () => {
       expect(canPerformAction('stock_manager', 'manage_items')).toBe(true);
+      expect(canPerformAction('stock_manager', 'create_inline_sku')).toBe(true);
+      expect(canPerformAction('stock_manager', 'allocate_stock_bom')).toBe(true);
+      expect(canPerformAction('stock_manager', 'revert_bom_allocation')).toBe(true);
       expect(canPerformAction('stock_manager', 'reverse_allocation')).toBe(true);
       expect(canPerformAction('stock_manager', 'stage_move')).toBe(true);
       expect(canPerformAction('stock_manager', 'inward')).toBe(false);
@@ -232,11 +232,15 @@ describe('auth.tsx RBAC rules', () => {
       expect(canPerformAction('stock_manager', 'manage_follow_ups')).toBe(false);
     });
 
-    it('authorizes vendor_manager for orders, follow-ups, suppliers, and clients', () => {
+    it('authorizes vendor_manager for orders, follow-ups, suppliers, clients, inline SKUs, stock BOMs, and BOM reverts', () => {
       expect(canPerformAction('vendor_manager', 'manage_orders')).toBe(true);
       expect(canPerformAction('vendor_manager', 'manage_follow_ups')).toBe(true);
       expect(canPerformAction('vendor_manager', 'manage_suppliers')).toBe(true);
       expect(canPerformAction('vendor_manager', 'manage_clients')).toBe(true);
+      expect(canPerformAction('vendor_manager', 'create_inline_sku')).toBe(true);
+      expect(canPerformAction('vendor_manager', 'allocate_stock_bom')).toBe(true);
+      expect(canPerformAction('vendor_manager', 'revert_bom_allocation')).toBe(true);
+      expect(canPerformAction('vendor_manager', 'manage_items')).toBe(false);
       expect(canPerformAction('vendor_manager', 'inward')).toBe(false);
       expect(canPerformAction('vendor_manager', 'stage_move')).toBe(false);
       expect(canPerformAction('vendor_manager', 'dispatch')).toBe(false);

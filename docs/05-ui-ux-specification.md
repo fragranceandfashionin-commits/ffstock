@@ -1,3 +1,5 @@
+> **Archival Status:** Historical Follow Up specification (`docs/01`–`docs/10`). See [`../ARCHITECTURE.md`](../ARCHITECTURE.md) and [`../IMPLEMENTATION_PLAN_FINAL.md`](../IMPLEMENTATION_PLAN_FINAL.md) for current UI/UX specs.
+
 # 05. UI/UX and Design System Specification
 
 ## 1. Navigation & Information Architecture

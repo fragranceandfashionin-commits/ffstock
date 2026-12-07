@@ -105,6 +105,83 @@ describe('follow-up query layer', () => {
       expect(stages).toEqual(mockStages);
     });
 
+    it('filters out all deprecated step keys and normalizes sort_order', async () => {
+      const mockStages = [
+        {
+          id: 'st-1',
+          step_key: 'order_confirmed',
+          label: 'Order Confirmed',
+          group_name: 'Order Confirmation',
+          sort_order: 1,
+          party_type: 'client',
+          is_active: true,
+          created_at: '2026-11-30T00:00:00Z',
+        },
+        {
+          id: 'st-5',
+          step_key: 'box_order_status',
+          label: 'Box Order Status',
+          group_name: 'Box & Bottle Orders',
+          sort_order: 5,
+          party_type: 'vendor',
+          is_active: true,
+          created_at: '2026-11-30T00:00:00Z',
+        },
+        {
+          id: 'st-6',
+          step_key: 'bottle_order_status',
+          label: 'Bottle Order Status',
+          group_name: 'Box & Bottle Orders',
+          sort_order: 6,
+          party_type: 'vendor',
+          is_active: true,
+          created_at: '2026-11-30T00:00:00Z',
+        },
+        {
+          id: 'st-7',
+          step_key: 'bottle_colour_approval',
+          label: 'Bottle Colour Approval',
+          group_name: 'Bottles & Bottle Finish',
+          sort_order: 7,
+          party_type: 'client',
+          is_active: true,
+          created_at: '2026-11-30T00:00:00Z',
+        },
+        {
+          id: 'st-10',
+          step_key: 'cap_status',
+          label: 'Cap Status',
+          group_name: 'Caps, Cards & Stickers',
+          sort_order: 10,
+          party_type: 'vendor',
+          is_active: true,
+          created_at: '2026-11-30T00:00:00Z',
+        },
+        {
+          id: 'st-13',
+          step_key: 'sticker_order_status',
+          label: 'Sticker Order Status',
+          group_name: 'Caps, Cards & Stickers',
+          sort_order: 13,
+          party_type: 'vendor',
+          is_active: true,
+          created_at: '2026-11-30T00:00:00Z',
+        },
+      ];
+
+      const chain: any = {};
+      chain.select = vi.fn().mockReturnValue(chain);
+      chain.eq = vi.fn().mockReturnValue(chain);
+      chain.order = vi.fn().mockResolvedValue({ data: mockStages, error: null });
+      (supabase.from as any).mockReturnValue(chain);
+
+      const stages = await fetchFollowUpStages();
+      expect(stages.map((s) => [s.step_key, s.sort_order])).toEqual([
+        ['order_confirmed', 1],
+        ['bottle_colour_approval', 5],
+      ]);
+    });
+
     it('propagates PGRST205 migration errors clearly', async () => {
       const chain: any = {};
       chain.select = vi.fn().mockReturnValue(chain);

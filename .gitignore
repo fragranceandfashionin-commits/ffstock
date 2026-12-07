@@ -45,3 +45,7 @@ rebuild_conversations.bat
 # CLI and Migration temp
 supabase/.temp/
 .migration_audit.json
+
+# Playwright test artifacts
+test-results/
+playwright-report/

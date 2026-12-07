@@ -10,7 +10,6 @@ import {
   Activity,
   ClipboardList,
   Users,
-  ListChecks,
 } from 'lucide-react';
 import {
   fetchBatches,
@@ -178,7 +177,7 @@ export function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchM
     // 1. Search Production Orders
     if (
       (activeCategory === 'ALL' || activeCategory === 'order') &&
-      (canAccessView('orders') || canAccessView('order-history') || canAccessView('follow-up'))
+      (canAccessView('orders') || canAccessView('order-history'))
     ) {
       for (const ord of orders) {
         const matchOrderNo = ord.order_no.toLowerCase().includes(q);
@@ -352,8 +351,6 @@ export function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchM
         onNavigate('order-history', { orderId: item.order.id });
       } else if (canAccessView('orders')) {
         onNavigate('orders', { orderId: item.order.id });
-      } else if (canAccessView('follow-up')) {
-        onNavigate('follow-up', { orderId: item.order.id });
       }
     } else if (item.type === 'client' && canAccessView('clients')) {
       onNavigate('clients', { clientId: item.client.id });
@@ -448,10 +445,7 @@ export function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchM
               {
                 id: 'order',
                 label: '📋 Orders',
-                visible:
-                  canAccessView('orders') ||
-                  canAccessView('order-history') ||
-                  canAccessView('follow-up'),
+                visible: canAccessView('orders') || canAccessView('order-history'),
               },
               { id: 'client', label: '👥 Clients', visible: canAccessView('clients') },
               { id: 'batch', label: '📦 Batches', visible: canAccessView('dashboard') },
@@ -598,20 +592,22 @@ export function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchM
                         {item.meta}
                       </span>
                     )}
-                    {item.type === 'order' && canAccessView('follow-up') && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onNavigate('follow-up', { orderId: item.order.id });
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
-                        title="Open in Order Follow Up"
-                      >
-                        <ListChecks className="h-3 w-3" />
-                        <span>Follow Up</span>
-                      </button>
-                    )}
+                    {item.type === 'order' &&
+                      item.order.status === 'completed' &&
+                      canAccessView('orders') && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNavigate('orders', { orderId: item.order.id });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+                          title="Open complete BOM & Follow-Up Dossier in Orders"
+                        >
+                          <ClipboardList className="h-3 w-3" />
+                          <span>Open Dossier</span>
+                        </button>
+                      )}
                     <div
                       className={classNames(
                         'flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold transition',

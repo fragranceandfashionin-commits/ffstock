@@ -1,3 +1,5 @@
+> **Archival Status:** Historical Follow Up specification (`docs/01`–`docs/10`). See [`../ARCHITECTURE.md`](../ARCHITECTURE.md), [`../supabase/migrations/`](../supabase/migrations/), and [`../IMPLEMENTATION_PLAN_FINAL.md`](../IMPLEMENTATION_PLAN_FINAL.md) for current schema & RLS.
+
 # 04. Database and API Design
 
 ## 1. Entity Relationship Diagram

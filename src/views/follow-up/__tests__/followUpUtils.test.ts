@@ -34,26 +34,20 @@ function makeStep(
   };
 }
 
-function makeFull15Steps(
+function makeFull9Steps(
   statusOverrides: Partial<Record<string, OrderFollowUpStep['status']>> = {},
   messageOverrides: Partial<Record<string, string | null>> = {}
 ): OrderFollowUpStep[] {
   const defs: Array<[number, string, string, string, OrderFollowUpStep['party_type']]> = [
-    [1, 'order_confirmed', 'Order Confirmed', 'Order & Box Keyline', 'client'],
-    [2, 'box_keyline_received', 'Box Keyline Received', 'Order & Box Keyline', 'vendor'],
-    [3, 'box_keyline_sent_to_party', 'Send Box Keyline to Party', 'Order & Box Keyline', 'client'],
-    [4, 'box_design_received', 'Box Design Received', 'Box & Bottle Orders', 'client'],
-    [5, 'box_order_status', 'Box Order Status', 'Box & Bottle Orders', 'vendor'],
-    [6, 'bottle_order_status', 'Bottle Order Status', 'Box & Bottle Orders', 'vendor'],
-    [7, 'bottle_colour_approval', 'Bottle Colour Approval', 'Bottle Colour & Printing', 'client'],
-    [8, 'bottle_colour_order_status', 'Bottle Colour Order Status', 'Bottle Colour & Printing', 'vendor'],
-    [9, 'bottle_design_status', 'Bottle Design Status', 'Bottle Colour & Printing', 'client'],
-    [10, 'bottle_printing_positive', 'Bottle Printing (+Positive)', 'Bottle Colour & Printing', 'internal'],
-    [11, 'bottle_printing_status', 'Bottle Printing Status', 'Bottle Colour & Printing', 'vendor'],
-    [12, 'cap_status', 'Cap Status', 'Caps, Cards & Stickers', 'vendor'],
-    [13, 'card_design_status', 'Card Design Status', 'Caps, Cards & Stickers', 'client'],
-    [14, 'card_order_status', 'Card Order Status', 'Caps, Cards & Stickers', 'vendor'],
-    [15, 'sticker_order_status', 'Sticker Order Status', 'Caps, Cards & Stickers', 'vendor'],
+    [1, 'order_confirmed', 'Order Confirmed', 'Order Confirmation', 'client'],
+    [2, 'box_keyline_received', 'Box Keyline Received', 'Box & Keyline', 'vendor'],
+    [3, 'box_keyline_sent_to_party', 'Send Box Keyline to Party', 'Box & Keyline', 'client'],
+    [4, 'box_design_received', 'Box Design Received', 'Box & Keyline', 'client'],
+    [5, 'bottle_colour_approval', 'Bottle Colour Approval', 'Bottles & Bottle Finish', 'client'],
+    [6, 'bottle_design_status', 'Bottle Design Status', 'Bottles & Bottle Finish', 'client'],
+    [7, 'bottle_printing_positive', 'Bottle Printing (+Positive)', 'Bottles & Bottle Finish', 'internal'],
+    [8, 'sticker_dimension_to_party', 'Sticker Dimension to Party', 'Sticker & Labels', 'client'],
+    [9, 'sticker_design_received', 'Sticker Design Received', 'Sticker & Labels', 'client'],
   ];
 
   return defs.map(([sort_order, step_key, label, group_name, party_type]) =>
@@ -94,34 +88,69 @@ function makeOrder(
       status: 'active',
       created_at: '2026-11-01T00:00:00Z',
     },
-    follow_up_steps: makeFull15Steps(),
+    follow_up_steps: makeFull9Steps(),
     ...overrides,
   };
 }
 
 describe('followUpUtils', () => {
   describe('sortFollowUpSteps', () => {
-    it('sorts steps 1..15 deterministically regardless of input order', () => {
-      const steps = [makeStep(15), makeStep(2), makeStep(7), makeStep(1)];
+    it('sorts steps deterministically, excludes all 8 removed step keys, and remaps legacy sort_order values', () => {
+      const steps = [
+        makeStep(15, { step_key: 'sticker_order_status', label: 'Sticker Order Status' }),
+        makeStep(14, { step_key: 'card_order_status', label: 'Card Order Status' }),
+        makeStep(13, { step_key: 'card_design_status', label: 'Card Design Status' }),
+        makeStep(12, { step_key: 'cap_status', label: 'Cap Status' }),
+        makeStep(11, { step_key: 'bottle_printing_status', label: 'Bottle Printing Status' }),
+        makeStep(10, { step_key: 'bottle_printing_positive', label: 'Bottle Printing (+Positive)' }),
+        makeStep(9, { step_key: 'bottle_design_status', label: 'Bottle Design Status' }),
+        makeStep(8, { step_key: 'bottle_colour_order_status', label: 'Bottle Colour Order Status' }),
+        makeStep(7, { step_key: 'bottle_colour_approval', label: 'Bottle Colour Approval' }),
+        makeStep(6, { step_key: 'bottle_order_status', label: 'Bottle Order Status' }),
+        makeStep(5, { step_key: 'box_order_status', label: 'Box Order Status' }),
+        makeStep(2, { step_key: 'box_keyline_received', label: 'Box Keyline Received' }),
+        makeStep(1, { step_key: 'order_confirmed', label: 'Order Confirmed' }),
+      ];
       const sorted = sortFollowUpSteps(steps);
-      expect(sorted.map((s) => s.sort_order)).toEqual([1, 2, 7, 15]);
+      expect(sorted.map((s) => s.step_key)).toEqual([
+        'order_confirmed',
+        'box_keyline_received',
+        'bottle_colour_approval',
+        'bottle_design_status',
+        'bottle_printing_positive',
+      ]);
+      expect(sorted.map((s) => s.sort_order)).toEqual([1, 2, 5, 6, 7]);
       expect(sortFollowUpSteps(undefined)).toEqual([]);
+    });
+
+    it('remaps 13-step schema sort_order values (7 -> 6, 8 -> 7) idempotently', () => {
+      const steps13 = [
+        makeStep(5, { step_key: 'bottle_colour_approval', label: 'Bottle Colour Approval' }),
+        makeStep(7, { step_key: 'bottle_design_status', label: 'Bottle Design Status' }),
+        makeStep(8, { step_key: 'bottle_printing_positive', label: 'Bottle Printing (+Positive)' }),
+      ];
+      const sorted = sortFollowUpSteps(steps13);
+      expect(sorted.map((s) => [s.step_key, s.sort_order])).toEqual([
+        ['bottle_colour_approval', 5],
+        ['bottle_design_status', 6],
+        ['bottle_printing_positive', 7],
+      ]);
     });
   });
 
   describe('groupStepsByPhase', () => {
-    it('groups 15 steps into all 4 canonical phases in sequence', () => {
-      const grouped = groupStepsByPhase(makeFull15Steps().reverse());
+    it('groups 9 canonical steps into all 4 aligned canonical phases in sequence', () => {
+      const grouped = groupStepsByPhase(makeFull9Steps().reverse());
       expect(grouped).toHaveLength(4);
       expect(grouped.map((g) => g.phase)).toEqual([...CANONICAL_FOLLOW_UP_PHASES]);
       expect(grouped.map((g) => g.phaseNumber)).toEqual([1, 2, 3, 4]);
-      expect(grouped.map((g) => g.steps.length)).toEqual([3, 3, 5, 4]);
+      expect(grouped.map((g) => g.steps.length)).toEqual([1, 3, 3, 2]);
     });
 
     it('dynamically appends future unseen group_name phases without dropping steps', () => {
       const steps = [
-        ...makeFull15Steps(),
-        makeStep(16, { step_key: 'qc_release', label: 'QC Release', group_name: 'Dispatch & QC' }),
+        ...makeFull9Steps(),
+        makeStep(10, { step_key: 'qc_release', label: 'QC Release', group_name: 'Dispatch & QC' }),
       ];
       const grouped = groupStepsByPhase(steps);
       expect(grouped).toHaveLength(5);
@@ -140,25 +169,32 @@ describe('followUpUtils', () => {
       expect(computeOrderFollowUpStats(undefined).totalSteps).toBe(0);
     });
 
-    it('computes yes/no/pending counts, confirmation, blocked, and ready flags', () => {
-      const allYesSteps = makeFull15Steps(
-        Object.fromEntries(makeFull15Steps().map((s) => [s.step_key, 'yes' as const]))
+    it('computes yes/no/pending counts, confirmation, blocked, and ready flags while ignoring removed steps', () => {
+      const allYesSteps = makeFull9Steps(
+        Object.fromEntries(makeFull9Steps().map((s) => [s.step_key, 'yes' as const]))
       );
-      const readyStats = computeOrderFollowUpStats(allYesSteps);
-      expect(readyStats.yesCount).toBe(15);
+      const readyStats = computeOrderFollowUpStats([
+        ...allYesSteps,
+        makeStep(5, { step_key: 'box_order_status', status: 'no' }),
+        makeStep(6, { step_key: 'bottle_order_status', status: 'pending' }),
+        makeStep(10, { step_key: 'cap_status', status: 'no' }),
+        makeStep(13, { step_key: 'sticker_order_status', status: 'pending' }),
+      ]);
+      expect(readyStats.totalSteps).toBe(9);
+      expect(readyStats.yesCount).toBe(9);
       expect(readyStats.isConfirmed).toBe(true);
       expect(readyStats.isBlocked).toBe(false);
       expect(readyStats.isFullyReady).toBe(true);
       expect(readyStats.completionPct).toBe(100);
 
-      const partialSteps = makeFull15Steps({
+      const partialSteps = makeFull9Steps({
         order_confirmed: 'yes',
         bottle_colour_approval: 'no',
       });
       const partialStats = computeOrderFollowUpStats(partialSteps);
       expect(partialStats.yesCount).toBe(1);
       expect(partialStats.noCount).toBe(1);
-      expect(partialStats.pendingCount).toBe(13);
+      expect(partialStats.pendingCount).toBe(7);
       expect(partialStats.isConfirmed).toBe(true);
       expect(partialStats.isBlocked).toBe(true);
       expect(partialStats.isFullyReady).toBe(false);
@@ -168,23 +204,23 @@ describe('followUpUtils', () => {
   describe('computeGlobalFollowUpKpis', () => {
     it('scopes KPI counts strictly to active (planning/in_progress) orders', () => {
       const allYesMap = Object.fromEntries(
-        makeFull15Steps().map((s) => [s.step_key, 'yes' as const])
+        makeFull9Steps().map((s) => [s.step_key, 'yes' as const])
       );
       const activeReady = makeOrder('1', {
         status: 'in_progress',
-        follow_up_steps: makeFull15Steps(allYesMap),
+        follow_up_steps: makeFull9Steps(allYesMap),
       });
       const activeBlocked = makeOrder('2', {
         status: 'planning',
-        follow_up_steps: makeFull15Steps({ order_confirmed: 'yes', cap_status: 'no' }),
+        follow_up_steps: makeFull9Steps({ order_confirmed: 'yes', sticker_design_received: 'no' }),
       });
       const completedOrder = makeOrder('3', {
         status: 'completed',
-        follow_up_steps: makeFull15Steps(allYesMap),
+        follow_up_steps: makeFull9Steps(allYesMap),
       });
       const cancelledOrder = makeOrder('4', {
         status: 'cancelled',
-        follow_up_steps: makeFull15Steps({ bottle_order_status: 'no' }),
+        follow_up_steps: makeFull9Steps({ bottle_colour_approval: 'no' }),
       });
 
       const kpis = computeGlobalFollowUpKpis([
@@ -211,12 +247,12 @@ describe('followUpUtils', () => {
 
   describe('filterFollowUpOrders', () => {
     const allYesMap = Object.fromEntries(
-      makeFull15Steps().map((s) => [s.step_key, 'yes' as const])
+      makeFull9Steps().map((s) => [s.step_key, 'yes' as const])
     );
     const orders = [
       makeOrder('101', {
         client_id: 'c-1',
-        follow_up_steps: makeFull15Steps(
+        follow_up_steps: makeFull9Steps(
           { order_confirmed: 'yes', bottle_colour_approval: 'no' },
           { bottle_colour_approval: 'Shade too dark, resending sample' }
         ),
@@ -234,7 +270,7 @@ describe('followUpUtils', () => {
           status: 'active',
           created_at: '2026-11-01T00:00:00Z',
         },
-        follow_up_steps: makeFull15Steps(allYesMap),
+        follow_up_steps: makeFull9Steps(allYesMap),
       }),
     ];
 
@@ -246,6 +282,7 @@ describe('followUpUtils', () => {
 
     it('filters by clientId, readiness bucket, and specific stalled stepKey', () => {
       expect(filterFollowUpOrders(orders, { clientId: 'c-2' })).toHaveLength(1);
+      expect(filterFollowUpOrders(orders, { readiness: 'confirmed' }).map((o) => o.id)).toEqual(['101', '102']);
       expect(filterFollowUpOrders(orders, { readiness: 'blocked' }).map((o) => o.id)).toEqual(['101']);
       expect(filterFollowUpOrders(orders, { readiness: 'ready' }).map((o) => o.id)).toEqual(['102']);
       expect(filterFollowUpOrders(orders, { readiness: 'pending' }).map((o) => o.id)).toEqual(['101']);
@@ -258,7 +295,7 @@ describe('followUpUtils', () => {
   describe('buildWhatsAppFollowUpMessage', () => {
     it('formats blocked and pending items cleanly with zero null/undefined leaks', () => {
       const order = makeOrder('101', {
-        follow_up_steps: makeFull15Steps(
+        follow_up_steps: makeFull9Steps(
           { order_confirmed: 'yes', bottle_colour_approval: 'no' },
           { bottle_colour_approval: 'Need matte amber sample' }
         ),
@@ -266,7 +303,7 @@ describe('followUpUtils', () => {
       const msg = buildWhatsAppFollowUpMessage(order);
       expect(msg).toContain('PO-2026-101');
       expect(msg).toContain('Blocked / Action Needed (No)');
-      expect(msg).toContain('7. Bottle Colour Approval — Need matte amber sample');
+      expect(msg).toContain('5. Bottle Colour Approval — Need matte amber sample');
       expect(msg).toContain('Pending Confirmation / Updates');
       expect(msg).not.toContain('null');
       expect(msg).not.toContain('undefined');
@@ -274,14 +311,14 @@ describe('followUpUtils', () => {
 
     it('includes ready fallback message when all steps are yes', () => {
       const allYesMap = Object.fromEntries(
-        makeFull15Steps().map((s) => [s.step_key, 'yes' as const])
+        makeFull9Steps().map((s) => [s.step_key, 'yes' as const])
       );
       const order = makeOrder('102', {
         client: null,
-        follow_up_steps: makeFull15Steps(allYesMap),
+        follow_up_steps: makeFull9Steps(allYesMap),
       });
       const msg = buildWhatsAppFollowUpMessage(order);
-      expect(msg).toContain('All 15 follow-up milestones are marked Yes');
+      expect(msg).toContain('All 9 follow-up milestones are marked Yes');
       expect(msg).toContain('Party: Partner');
     });
   });
@@ -295,7 +332,7 @@ describe('followUpUtils', () => {
       expect(sanitizeCsvCell('Normal note')).toBe('Normal note');
     });
 
-    it('exports all 15 steps and neutralizes formula payloads across every text column', () => {
+    it('exports all 9 canonical steps and neutralizes formula payloads across every text column', () => {
       const order = makeOrder('101', {
         product_name: '=MALICIOUS()',
         variants: ['+50ml'],
@@ -309,7 +346,7 @@ describe('followUpUtils', () => {
           status: 'active',
           created_at: '2026-11-01T00:00:00Z',
         },
-        follow_up_steps: makeFull15Steps(
+        follow_up_steps: makeFull9Steps(
           { bottle_printing_positive: 'yes' },
           { bottle_printing_positive: '+Positive approved by printer' }
         ).map((s) =>
@@ -321,9 +358,9 @@ describe('followUpUtils', () => {
 
       const { headers, rows } = buildFollowUpCsvRows([order]);
       expect(headers).toHaveLength(16);
-      expect(rows).toHaveLength(15);
+      expect(rows).toHaveLength(9);
 
-      const positiveRow = rows[9];
+      const positiveRow = rows[6];
       expect(positiveRow[2]).toBe("'@EvilClient");
       expect(positiveRow[3]).toBe("'-NegativeCorp");
       expect(positiveRow[4]).toBe("'=MALICIOUS()");

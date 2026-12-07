@@ -22,12 +22,6 @@ const OutwardView = lazy(() =>
 const OrdersView = lazy(() =>
   import('@/views/OrdersView').then((m) => ({ default: m.OrdersView }))
 );
-const FollowUpView = lazy(() =>
-  import('@/views/FollowUpView').then((m) => ({ default: m.FollowUpView }))
-);
-const VendorPendingView = lazy(() =>
-  import('@/views/VendorPendingView').then((m) => ({ default: m.VendorPendingView }))
-);
 const ClientsView = lazy(() =>
   import('@/views/ClientsView').then((m) => ({ default: m.ClientsView }))
 );
@@ -132,22 +126,9 @@ function App() {
               <OrdersView
                 initialOrderId={navContext?.orderId}
                 initialClientId={navContext?.clientId}
-                onViewChange={handleViewChange}
-              />
-            )}
-            {view === 'follow-up' && (
-              <FollowUpView
-                initialOrderId={navContext?.orderId}
-                initialClientId={navContext?.clientId}
-                navKey={navSeq}
-                onViewChange={handleViewChange}
-              />
-            )}
-            {view === 'vendor-pending' && (
-              <VendorPendingView
-                initialClientId={navContext?.clientId}
                 initialVendorId={navContext?.supplierId}
-                initialOrderId={navContext?.orderId}
+                initialOrdersMode={navContext?.ordersMode}
+                navKey={navSeq}
                 onViewChange={handleViewChange}
               />
             )}
@@ -180,6 +161,8 @@ function App() {
             {view === 'order-history' && (
               <OrderHistoryView
                 initialClientId={navContext?.clientId}
+                initialOrderId={navContext?.orderId}
+                navKey={navSeq}
                 onViewChange={handleViewChange}
               />
             )}

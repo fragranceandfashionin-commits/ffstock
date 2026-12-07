@@ -1,13 +1,22 @@
 import { supabase } from '../supabase';
 import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import { getErrorMessage } from '../utils';
+import { sortAllocations } from '@/views/orders/orderBomUtils';
+import { sortFollowUpSteps } from '@/views/follow-up/followUpUtils';
+import { sortBatchDetails } from '@/views/orders/orderContextualSections';
 import type {
   Client,
   BomCategory,
+  InwardBatch,
+  OrderBatchDetail,
+  OrderBatchDetailVariant,
+  OrderFollowUpStep,
+  OrderReservedStockRow,
   ProductionOrder,
   ProductionOrderWithRelations,
   MaterialAllocation,
   MaterialAllocationWithVendorRelations,
+  UnifiedProductionOrder,
 } from '../types/database';
 
 // --------------- CLIENTS ---------------
@@ -152,15 +161,44 @@ export async function createMultipleProductionOrders(
 
 export async function updateProductionOrder(
   id: string,
-  payload: Partial<Omit<ProductionOrder, 'id' | 'order_no' | 'created_at'>>
+  payload: Partial<Omit<ProductionOrder, 'id' | 'order_no' | 'created_at'>>,
+  options?: { syncPendingBomQty?: boolean }
 ): Promise<ProductionOrder> {
+  const normalized: Partial<Omit<ProductionOrder, 'id' | 'order_no' | 'created_at'>> = {
+    ...payload,
+  };
+  if (typeof payload.product_name === 'string') {
+    const trimmedName = payload.product_name.trim();
+    if (!trimmedName) {
+      throw new Error('Product name is required.');
+    }
+    normalized.product_name = trimmedName;
+  }
+  if (payload.notes !== undefined) {
+    normalized.notes = payload.notes?.trim() || null;
+  }
+  if (payload.due_date !== undefined) {
+    normalized.due_date = payload.due_date || null;
+  }
+
   const { data, error } = await supabase
     .from('production_orders')
-    .update(payload)
+    .update(normalized)
     .eq('id', id)
     .select()
     .single();
   if (error) throw error;
+
+  if (options?.syncPendingBomQty && typeof normalized.total_qty === 'number' && normalized.total_qty >= 1) {
+    const { error: bomSyncErr } = await supabase
+      .from('material_allocations')
+      .update({ qty: normalized.total_qty })
+      .eq('order_id', id)
+      .eq('status', 'pending');
+    if (bomSyncErr) throw bomSyncErr;
+  }
+
+  invalidateCache('clients');
   return data as ProductionOrder;
 }
 
@@ -172,17 +210,28 @@ export async function completeProductionOrder(id: string): Promise<ProductionOrd
     .select()
     .single();
   if (error) throw error;
+  invalidateCache('clients');
   return data as ProductionOrder;
 }
 
-export async function reopenProductionOrder(id: string): Promise<ProductionOrder> {
+export async function cancelProductionOrder(id: string): Promise<ProductionOrder> {
   const { data, error } = await supabase
     .from('production_orders')
-    .update({ status: 'in_progress', completed_at: null })
+    .update({ status: 'cancelled', completed_at: null })
     .eq('id', id)
     .select()
     .single();
   if (error) throw error;
+  invalidateCache('clients');
+  return data as ProductionOrder;
+}
+
+export async function reopenProductionOrder(id: string): Promise<ProductionOrder> {
+  const { data, error } = await supabase.rpc('reopen_production_order_rpc', {
+    p_order_id: id,
+  });
+  if (error) throw error;
+  invalidateCache('clients');
   return data as ProductionOrder;
 }
 
@@ -218,6 +267,7 @@ export async function markAllocationReceived(
   }
 ): Promise<{
   success: boolean;
+  qty_received?: number;
   batch_no?: string;
   inward_batch_id?: string;
   receipt_id?: string;
@@ -236,6 +286,8 @@ export async function markAllocationReceived(
 
   invalidateCache('batches');
   invalidateCache('clients');
+  invalidateCache('item_stock_receipts');
+  invalidateCache('location_stock');
   return data;
 }
 
@@ -252,18 +304,22 @@ export async function revertAllocationToPending(id: string): Promise<{
 
   invalidateCache('batches');
   invalidateCache('clients');
+  invalidateCache('item_stock_receipts');
+  invalidateCache('location_stock');
   return data;
 }
 
 export async function batchMarkAllocationsReceived(
   allocationIds: string[],
-  location?: string
+  location?: string,
+  skuMappings?: Record<string, string>
 ): Promise<{
   success: boolean;
   received_count: number;
   batch_numbers: string[];
   allocations: Array<{
     allocation_id: string;
+    qty_received?: number;
     inward_batch_id?: string;
     batch_no?: string;
     receipt_id?: string;
@@ -277,11 +333,14 @@ export async function batchMarkAllocationsReceived(
   const { data, error } = await supabase.rpc('batch_receive_material_allocations_rpc', {
     p_allocation_ids: allocationIds,
     p_location: location || null,
+    p_sku_mappings: skuMappings ?? {},
   });
   if (error) throw error;
 
   invalidateCache('batches');
   invalidateCache('clients');
+  invalidateCache('item_stock_receipts');
+  invalidateCache('location_stock');
   return data;
 }
 
@@ -298,6 +357,8 @@ export async function batchRevertAllocationsToPending(
 
   invalidateCache('batches');
   invalidateCache('clients');
+  invalidateCache('item_stock_receipts');
+  invalidateCache('location_stock');
   return data;
 }
 
@@ -378,33 +439,272 @@ export async function fetchVendorPendingList(): Promise<MaterialAllocationWithVe
     .from('material_allocations')
     .select(`
       *,
-      order:production_orders(*, client:clients(*)),
+      order:production_orders!inner(*, client:clients(*)),
       vendor:suppliers(*),
-      stock_item:items(*)
+      stock_item:items(*),
+      inward_batch:inward_batches!inward_batch_id(id, batch_no, location)
     `)
     .eq('status', 'pending')
     .eq('source', 'vendor')
+    .in('order.status', ['planning', 'in_progress'])
     .order('sort_order');
   if (error) throw error;
 
-  const enriched = (data ?? []).map((row: Record<string, unknown>) => ({
-    ...row,
-    client: (row.order as { client?: Client | null } | undefined)?.client || null,
-  })) as MaterialAllocationWithVendorRelations[];
+  const enriched = (data ?? [])
+    .filter((row: Record<string, unknown>) => {
+      const ordStatus = (row.order as { status?: string } | undefined)?.status;
+      return ordStatus === 'planning' || ordStatus === 'in_progress';
+    })
+    .map((row: Record<string, unknown>) => ({
+      ...row,
+      client: (row.order as { client?: Client | null } | undefined)?.client || null,
+    })) as MaterialAllocationWithVendorRelations[];
 
   return enriched;
 }
 
+// --------------- WAREHOUSE STOCK & BOTTLE BATCH PICKER ---------------
+
+export async function fetchUnassignedBottleBatches(itemId: string): Promise<InwardBatch[]> {
+  if (!itemId) return [];
+  const { data, error } = await supabase
+    .from('inward_batches')
+    .select('*')
+    .eq('item_id', itemId)
+    .is('order_id', null)
+    .order('received_on', { ascending: true });
+
+  if (error) throw error;
+  const candidates = (data ?? []) as InwardBatch[];
+  if (candidates.length === 0) return [];
+
+  const candidateIds = candidates.map((b) => b.id);
+  const [movesRes, dispRes, allocOutRes, allocInRes] = await Promise.all([
+    supabase.from('stage_movements').select('batch_id').in('batch_id', candidateIds),
+    supabase.from('dispatches').select('batch_id').in('batch_id', candidateIds),
+    supabase.from('batch_allocations').select('source_batch_id').in('source_batch_id', candidateIds),
+    supabase.from('batch_allocations').select('destination_batch_id').in('destination_batch_id', candidateIds),
+  ]);
+
+  const busyIds = new Set<string>();
+  for (const r of (movesRes.data ?? []) as Array<{ batch_id: string }>) busyIds.add(r.batch_id);
+  for (const r of (dispRes.data ?? []) as Array<{ batch_id: string }>) busyIds.add(r.batch_id);
+  for (const r of (allocOutRes.data ?? []) as Array<{ source_batch_id: string }>) busyIds.add(r.source_batch_id);
+  for (const r of (allocInRes.data ?? []) as Array<{ destination_batch_id: string }>) busyIds.add(r.destination_batch_id);
+
+  return candidates.filter((b) => !busyIds.has(b.id));
+}
+
+export async function fetchOrderReservedStock(): Promise<OrderReservedStockRow[]> {
+  try {
+    const { data, error } = await supabase
+      .from('v_order_reserved_stock')
+      .select('item_id, order_reserved_qty, reserved_order_count');
+    if (error) return [];
+    return (data ?? []) as OrderReservedStockRow[];
+  } catch {
+    return [];
+  }
+}
+
 // --------------- ORDER HISTORY ---------------
 
-export async function fetchCompletedOrders(): Promise<ProductionOrderWithRelations[]> {
-  const { data, error } = await supabase
+const COMPLETED_ORDER_CHUNK_SIZE = 40;
+
+function isMissingBatchDetailsError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown };
+  const code = typeof errObj.code === 'string' ? errObj.code : '';
+  const msg = typeof errObj.message === 'string' ? errObj.message : '';
+  return (
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    (msg.includes('order_batch_details') && (msg.includes('Could not find') || msg.includes('does not exist')))
+  );
+}
+
+export async function fetchCompletedOrders(limit = 100): Promise<UnifiedProductionOrder[]> {
+  const { data: ordersData, error } = await supabase
     .from('production_orders')
-    .select('*, client:clients(*), material_allocations(*)')
+    .select('*, client:clients(*)')
     .eq('status', 'completed')
-    .order('completed_at', { ascending: false });
+    .order('completed_at', { ascending: false })
+    .limit(limit);
   if (error) throw error;
-  return (data ?? []) as ProductionOrderWithRelations[];
+
+  const completedOrders = (ordersData ?? []) as Array<ProductionOrder & { client: Client | null }>;
+  if (completedOrders.length === 0) return [];
+
+  const orderIds = completedOrders.map((o) => o.id);
+  const allocsByOrder = new Map<string, MaterialAllocation[]>();
+  const stepsByOrder = new Map<string, OrderFollowUpStep[]>();
+  const batchesByOrder = new Map<string, OrderBatchDetail[]>();
+
+  for (let i = 0; i < orderIds.length; i += COMPLETED_ORDER_CHUNK_SIZE) {
+    const chunk = orderIds.slice(i, i + COMPLETED_ORDER_CHUNK_SIZE);
+    const [allocRes, stepsRes, batchRes] = await Promise.all([
+      supabase
+        .from('material_allocations')
+        .select('*, inward_batch:inward_batches!inward_batch_id(id, batch_no, location), stock_item:items(*), vendor:suppliers(*)')
+        .in('order_id', chunk)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('order_follow_up_steps')
+        .select('*')
+        .in('order_id', chunk)
+        .order('sort_order', { ascending: true }),
+      supabase
+        .from('order_batch_details')
+        .select('*')
+        .in('order_id', chunk)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
+    ]);
+
+    if (allocRes.error) throw allocRes.error;
+    if (stepsRes.error) throw stepsRes.error;
+    if (batchRes.error && !isMissingBatchDetailsError(batchRes.error)) {
+      throw batchRes.error;
+    }
+
+    for (const alloc of (allocRes.data ?? []) as MaterialAllocation[]) {
+      const list = allocsByOrder.get(alloc.order_id);
+      if (list) list.push(alloc);
+      else allocsByOrder.set(alloc.order_id, [alloc]);
+    }
+
+    for (const step of (stepsRes.data ?? []) as OrderFollowUpStep[]) {
+      const list = stepsByOrder.get(step.order_id);
+      if (list) list.push(step);
+      else stepsByOrder.set(step.order_id, [step]);
+    }
+
+    if (!batchRes.error) {
+      for (const bd of (batchRes.data ?? []) as OrderBatchDetail[]) {
+        const list = batchesByOrder.get(bd.order_id);
+        if (list) list.push(bd);
+        else batchesByOrder.set(bd.order_id, [bd]);
+      }
+    }
+  }
+
+  return completedOrders.map((order) => ({
+    ...order,
+    material_allocations: sortAllocations(allocsByOrder.get(order.id) ?? []),
+    follow_up_steps: sortFollowUpSteps(stepsByOrder.get(order.id) ?? []),
+    batch_details: sortBatchDetails(batchesByOrder.get(order.id) ?? []),
+  }));
+}
+
+// --------------- SECTION 6 BATCH DETAILS ---------------
+
+function normalizeBatchVariantsPayload(variants: OrderBatchDetailVariant[]): {
+  variants: OrderBatchDetailVariant[];
+  total_qty: number;
+} {
+  if (!Array.isArray(variants) || variants.length === 0) {
+    throw new Error('Add at least one variant and quantity entry.');
+  }
+  const normalized: OrderBatchDetailVariant[] = [];
+  let totalQty = 0;
+  for (const row of variants) {
+    const variant = (row?.variant ?? '').trim();
+    const qty = Number(row?.qty);
+    if (!variant || variant.length > 60) {
+      throw new Error('Each variant label must be between 1 and 60 characters.');
+    }
+    if (!Number.isInteger(qty) || qty < 1) {
+      throw new Error(`Variant "${variant}" quantity must be a whole number of at least 1.`);
+    }
+    normalized.push({ variant, qty });
+    totalQty += qty;
+  }
+  return { variants: normalized, total_qty: totalQty };
+}
+
+export async function addOrderBatchDetail(payload: {
+  order_id: string;
+  fragrance_name: string;
+  party_name?: string | null;
+  variants: OrderBatchDetailVariant[];
+  sort_order?: number;
+}): Promise<OrderBatchDetail> {
+  const fragranceName = payload.fragrance_name.trim();
+  if (!fragranceName || fragranceName.length > 120) {
+    throw new Error('Fragrance name must be between 1 and 120 characters.');
+  }
+  const partyName = payload.party_name?.trim() || null;
+  if (partyName && partyName.length > 120) {
+    throw new Error('Party name cannot exceed 120 characters.');
+  }
+  const { variants, total_qty } = normalizeBatchVariantsPayload(payload.variants);
+
+  const { data, error } = await supabase
+    .from('order_batch_details')
+    .insert({
+      order_id: payload.order_id,
+      sort_order: payload.sort_order ?? 1,
+      fragrance_name: fragranceName,
+      party_name: partyName,
+      variants,
+      total_qty,
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data as OrderBatchDetail;
+}
+
+export async function updateOrderBatchDetail(
+  id: string,
+  payload: Partial<Pick<OrderBatchDetail, 'fragrance_name' | 'party_name' | 'variants' | 'sort_order'>>
+): Promise<OrderBatchDetail> {
+  const updateBody: Record<string, unknown> = {};
+
+  if (payload.fragrance_name !== undefined) {
+    const trimmed = payload.fragrance_name.trim();
+    if (!trimmed || trimmed.length > 120) {
+      throw new Error('Fragrance name must be between 1 and 120 characters.');
+    }
+    updateBody.fragrance_name = trimmed;
+  }
+
+  if (payload.party_name !== undefined) {
+    const trimmed = payload.party_name?.trim() || null;
+    if (trimmed && trimmed.length > 120) {
+      throw new Error('Party name cannot exceed 120 characters.');
+    }
+    updateBody.party_name = trimmed;
+  }
+
+  if (payload.variants !== undefined) {
+    const { variants, total_qty } = normalizeBatchVariantsPayload(payload.variants);
+    updateBody.variants = variants;
+    updateBody.total_qty = total_qty;
+  }
+
+  if (payload.sort_order !== undefined) {
+    updateBody.sort_order = payload.sort_order;
+  }
+
+  if (Object.keys(updateBody).length === 0) {
+    throw new Error('No batch detail changes provided.');
+  }
+
+  const { data, error } = await supabase
+    .from('order_batch_details')
+    .update(updateBody)
+    .eq('id', id)
+    .select()
+    .single();
+  if (error) throw error;
+  return data as OrderBatchDetail;
+}
+
+export async function deleteOrderBatchDetail(id: string): Promise<void> {
+  const { error } = await supabase.from('order_batch_details').delete().eq('id', id);
+  if (error) throw error;
 }
 
 export async function repeatOrder(sourceOrderId: string): Promise<ProductionOrder> {

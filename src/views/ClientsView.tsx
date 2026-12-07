@@ -8,7 +8,6 @@ import {
   Edit2,
   Trash2,
   ClipboardList,
-  X,
 } from 'lucide-react';
 import {
   Card,
@@ -19,6 +18,7 @@ import {
   inputClass,
   Button,
   SearchInput,
+  Modal,
   ConfirmModal,
   TableSkeleton,
 } from '@/components/ui';
@@ -463,134 +463,122 @@ export function ClientsView({ initialClientId, onViewChange }: ClientsViewProps)
       )}
 
       {/* ADD / EDIT CLIENT MODAL */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full border border-slate-200 animate-in fade-in zoom-in-95">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {editingClient ? 'Edit Client Profile' : 'New Client Profile'}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Client profile for production orders and customer CRM
-                </p>
-              </div>
+      <Modal
+        isOpen={showAddModal}
+        onClose={() => setShowAddModal(false)}
+        loading={saving}
+        title={editingClient ? 'Edit Client Profile' : 'New Client Profile'}
+        maxWidthClass="max-w-md"
+      >
+        <p className="text-xs text-slate-500 -mt-2 mb-3">
+          Client profile for production orders and customer CRM
+        </p>
+        <form onSubmit={handleSubmitForm} className="space-y-3.5">
+          <Field label="Client Name" required>
+            <input
+              type="text"
+              className={inputClass}
+              placeholder="e.g. John Doe"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+              autoFocus
+            />
+          </Field>
+
+          <Field label="Company / Brand Name">
+            <input
+              type="text"
+              className={inputClass}
+              placeholder="e.g. Maison de Luxe Perfumes"
+              value={companyName}
+              onChange={(e) => setCompanyName(e.target.value)}
+            />
+          </Field>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Phone">
+              <input
+                type="tel"
+                className={inputClass}
+                placeholder="+91 98765 43210"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+              />
+            </Field>
+
+            <Field label="Email">
+              <input
+                type="email"
+                className={inputClass}
+                placeholder="client@brand.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </Field>
+          </div>
+
+          <Field label="Packaging & Product Preferences">
+            <textarea
+              className={inputClass}
+              rows={3}
+              placeholder="e.g. Matte black caps, standard crimpless atomizer, velvet box lining, gold foil embossed labels..."
+              value={preferences}
+              onChange={(e) => setPreferences(e.target.value)}
+            />
+          </Field>
+
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+              Client Status
+            </label>
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
               <button
                 type="button"
-                className="text-slate-400 hover:text-slate-700 p-1"
-                onClick={() => setShowAddModal(false)}
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                  status === 'active'
+                    ? 'bg-white text-emerald-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                onClick={() => setStatus('active')}
               >
-                <X className="h-5 w-5" />
+                Active
+              </button>
+              <button
+                type="button"
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                  status === 'inactive'
+                    ? 'bg-white text-slate-800 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                onClick={() => setStatus('inactive')}
+              >
+                Inactive
               </button>
             </div>
-
-            <form onSubmit={handleSubmitForm} className="p-5 space-y-3.5">
-              <Field label="Client Name" required>
-                <input
-                  type="text"
-                  className={inputClass}
-                  placeholder="e.g. John Doe"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  required
-                  autoFocus
-                />
-              </Field>
-
-              <Field label="Company / Brand Name">
-                <input
-                  type="text"
-                  className={inputClass}
-                  placeholder="e.g. Maison de Luxe Perfumes"
-                  value={companyName}
-                  onChange={(e) => setCompanyName(e.target.value)}
-                />
-              </Field>
-
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Phone">
-                  <input
-                    type="tel"
-                    className={inputClass}
-                    placeholder="+91 98765 43210"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                  />
-                </Field>
-
-                <Field label="Email">
-                  <input
-                    type="email"
-                    className={inputClass}
-                    placeholder="client@brand.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                </Field>
-              </div>
-
-              <Field label="Packaging & Product Preferences">
-                <textarea
-                  className={inputClass}
-                  rows={3}
-                  placeholder="e.g. Matte black caps, standard crimpless atomizer, velvet box lining, gold foil embossed labels..."
-                  value={preferences}
-                  onChange={(e) => setPreferences(e.target.value)}
-                />
-              </Field>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                  Client Status
-                </label>
-                <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
-                  <button
-                    type="button"
-                    className={`px-3 py-1.5 rounded-lg transition-all ${
-                      status === 'active'
-                        ? 'bg-white text-emerald-700 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                    onClick={() => setStatus('active')}
-                  >
-                    Active
-                  </button>
-                  <button
-                    type="button"
-                    className={`px-3 py-1.5 rounded-lg transition-all ${
-                      status === 'inactive'
-                        ? 'bg-white text-slate-800 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                    onClick={() => setStatus('inactive')}
-                  >
-                    Inactive
-                  </button>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setShowAddModal(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  loading={saving}
-                >
-                  {editingClient ? 'Save Changes' : 'Create Client'}
-                </Button>
-              </div>
-            </form>
           </div>
-        </div>
-      )}
+
+          <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={saving}
+              onClick={() => setShowAddModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={saving}
+            >
+              {editingClient ? 'Save Changes' : 'Create Client'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* DELETE CLIENT CONFIRMATION MODAL */}
       {deleteModalClient && (

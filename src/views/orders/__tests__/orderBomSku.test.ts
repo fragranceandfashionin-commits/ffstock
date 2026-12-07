@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { getCategoryForComponent, sortAllocations, isAllocationDeletable } from '../orderBomUtils';
+import {
+  getCategoryForComponent,
+  sortAllocations,
+  isAllocationDeletable,
+  isServiceComponent,
+  hasPendingBottles,
+} from '../orderBomUtils';
 import type { MaterialAllocation } from '@/lib/supabase';
 
 describe('Orders BOM SKU Creation & Smart Pre-fill', () => {
@@ -182,6 +188,58 @@ describe('Orders BOM SKU Creation & Smart Pre-fill', () => {
       const all = [custom];
 
       expect(isAllocationDeletable(custom, all)).toBe(false);
+    });
+  });
+
+  describe('isServiceComponent', () => {
+    it('identifies finishing service milestones accurately (never double-inwarded)', () => {
+      expect(isServiceComponent('Printing')).toBe(true);
+      expect(isServiceComponent('Coating')).toBe(true);
+      expect(isServiceComponent('Bottle Coating')).toBe(true);
+      expect(isServiceComponent('Bottle Printing')).toBe(true);
+      expect(isServiceComponent('Hot Stamping')).toBe(true);
+      expect(isServiceComponent('UV Metallizing')).toBe(true);
+      expect(isServiceComponent('Gold Embossing')).toBe(true);
+      expect(isServiceComponent('Bottle Coloring')).toBe(true);
+      expect(isServiceComponent('Matte Frosting')).toBe(true);
+      expect(isServiceComponent('Clear Lacquer')).toBe(true);
+      expect(isServiceComponent('Acid Etching')).toBe(true);
+    });
+
+    it('returns false for physical inventory components', () => {
+      expect(isServiceComponent('Bottles')).toBe(false);
+      expect(isServiceComponent('Cap')).toBe(false);
+      expect(isServiceComponent('Atomizer')).toBe(false);
+      expect(isServiceComponent('Box')).toBe(false);
+      expect(isServiceComponent('Sticker')).toBe(false);
+      expect(isServiceComponent('Raw Material')).toBe(false);
+      expect(isServiceComponent('')).toBe(false);
+    });
+  });
+
+  describe('hasPendingBottles', () => {
+    const makeRow = (component_name: string, status: 'pending' | 'received'): MaterialAllocation => ({
+      id: `${component_name}-${status}`,
+      order_id: 'ord-1',
+      component_name,
+      sort_order: 1,
+      source: 'vendor',
+      description: null,
+      vendor_id: null,
+      stock_item_id: null,
+      timeline: null,
+      status,
+      received_at: null,
+      remarks: null,
+      created_at: '2026-12-01T00:00:00Z',
+    });
+
+    it('returns true when any bottle row is still pending', () => {
+      expect(hasPendingBottles([makeRow('Bottles', 'pending'), makeRow('Coating', 'pending')])).toBe(true);
+    });
+
+    it('returns false when bottle rows are received', () => {
+      expect(hasPendingBottles([makeRow('Bottles', 'received'), makeRow('Coating', 'pending')])).toBe(false);
     });
   });
 });

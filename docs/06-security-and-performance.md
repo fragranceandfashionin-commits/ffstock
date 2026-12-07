@@ -1,3 +1,5 @@
+> **Archival Status:** Historical Follow Up specification (`docs/01`–`docs/10`; `anon` SELECT policy has since been superseded by `20261206000000_orders_rbac_stock_and_rls_hardening.sql`). See [`../ARCHITECTURE.md`](../ARCHITECTURE.md) and [`../IMPLEMENTATION_PLAN_FINAL.md`](../IMPLEMENTATION_PLAN_FINAL.md).
+
 # 06. Security, Reliability and Performance Plan
 
 ## 1. Security Checklist & Verification Procedures

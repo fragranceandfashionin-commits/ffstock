@@ -75,11 +75,11 @@ export function canAccessView(role: UserRole, view: View): boolean {
     case 'packaging_operator':
       return ['dashboard', 'outward'].includes(view);
     case 'stock_manager':
-      return ['dashboard', 'items', 'outward', 'order-history'].includes(view);
+      return ['dashboard', 'items', 'outward', 'orders', 'order-history'].includes(view);
     case 'dispatch_manager':
-      return ['dashboard', 'outward', 'orders', 'follow-up', 'order-history'].includes(view);
+      return ['dashboard', 'outward', 'orders', 'order-history'].includes(view);
     case 'vendor_manager':
-      return ['dashboard', 'orders', 'follow-up', 'vendor-pending', 'suppliers', 'clients', 'order-history'].includes(view);
+      return ['dashboard', 'orders', 'suppliers', 'clients', 'order-history'].includes(view);
     default:
       return false;
   }
@@ -102,6 +102,12 @@ export function canPerformAction(role: UserRole, action: AuthAction): boolean {
       return ['admin', 'vendor_manager'].includes(role);
     case 'manage_items':
       return ['admin', 'stock_manager'].includes(role);
+    case 'create_inline_sku':
+      return ['admin', 'stock_manager', 'inward_manager', 'vendor_manager'].includes(role);
+    case 'allocate_stock_bom':
+      return ['admin', 'vendor_manager', 'stock_manager'].includes(role);
+    case 'revert_bom_allocation':
+      return ['admin', 'stock_manager', 'vendor_manager'].includes(role);
     case 'manage_suppliers':
       return ['admin', 'vendor_manager', 'inward_manager'].includes(role);
     case 'manage_clients':

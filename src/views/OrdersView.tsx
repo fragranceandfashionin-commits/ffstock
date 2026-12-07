@@ -1,149 +1,226 @@
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ClipboardList,
-  Plus,
-  Printer,
+  AlertTriangle,
   CheckCircle2,
+  ClipboardList,
   Clock,
-  ChevronDown,
-  ChevronUp,
-  Trash2,
-  Package,
-  Calendar,
-  Layers,
-  Building2,
-  UserPlus,
-  RefreshCw,
-  X,
   Copy,
-  ListChecks,
+  Download,
+  Lock,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
+  UserPlus,
+  X,
 } from 'lucide-react';
 import {
-  Card,
-  PageHeader,
-  ErrorBanner,
-  EmptyState,
-  Field,
-  inputClass,
   Button,
-  SearchInput,
+  Card,
   ConfirmModal,
+  EmptyState,
+  ErrorBanner,
+  Field,
+  Modal,
+  PageHeader,
+  SearchInput,
   TableSkeleton,
+  inputClass,
 } from '@/components/ui';
 import { useToast } from '@/components/Toast';
-import {
-  fetchProductionOrders,
-  createMultipleProductionOrders,
-  completeProductionOrder,
-  deleteProductionOrder,
-  updateMaterialAllocation,
-  markAllocationReceived,
-  revertAllocationToPending,
-  deleteAllocation,
-  addAllocationRow,
-  fetchClients,
-  createClient,
-  fetchSuppliers,
-  fetchItems,
-} from '@/lib/queries';
-import { supabase } from '@/lib/supabase';
-import type {
-  ProductionOrderWithRelations,
-  MaterialAllocation,
-  Client,
-  Supplier,
-  Item,
-} from '@/lib/supabase';
+import { useAuth } from '@/lib/auth';
 import type { View } from '@/lib/types';
 import type { NavigationContext } from '@/components/AppShell';
-import { getErrorMessage, formatDate } from '@/lib/utils';
-import { useAuth } from '@/lib/auth';
-
+import type { MaterialAllocation, UnifiedProductionOrder } from '@/lib/types/database';
+import { classNames, downloadCSV, getTodayDateString } from '@/lib/utils';
+import { computeOrderFollowUpStats, normalizeFollowUpItems } from './follow-up/followUpUtils';
+import type { FollowUpReadinessFilter } from './follow-up/followUpUtils';
 import { AddItemModal } from './items/AddItemModal';
+import { OrderPrintSheet, type OrderPrintJob } from './orders/OrderPrintSheet';
+import { PendingBySupplierPanel } from './orders/PendingBySupplierPanel';
+import { ReceiveAllocationModal } from './orders/ReceiveAllocationModal';
+import { RecentlyInwardedPanel } from './orders/RecentlyInwardedPanel';
+import { UnifiedOrderCard } from './orders/UnifiedOrderCard';
 import {
-  getCategoryForComponent,
-  getSpecificationText,
-  sortAllocations,
-  isAllocationDeletable,
+  PRESET_SIZES,
+  commitVariantTokens,
+  hasPendingBottles,
+  isServiceComponent,
+  mapFailedBatchOrderLines,
+  validateAndBuildBatchOrderPayloads,
+  type BatchOrderLineDraft,
 } from './orders/orderBomUtils';
+import {
+  buildUnifiedOrdersCsvRows,
+  computeUnifiedOrderKpis,
+  filterUnifiedOrders,
+  type UnifiedOrderBomFilter,
+  type UnifiedOrderStatusFilter,
+} from './orders/orderContextualSections';
+import { useUnifiedOrdersData, type AllocationDraftOverride } from './orders/useUnifiedOrdersData';
 
-export type OrderBatchItem = {
-  tempId: string;
-  product_name: string;
-  total_qty: number | '';
-  variants: string[];
-  variantInput: string;
-  due_date: string;
-  notes: string;
-  status: 'idle' | 'creating' | 'success' | 'error';
-  error?: string;
-};
+export type OrderBatchItem = BatchOrderLineDraft;
 
-const PRESET_SIZES = ['30ml', '50ml', '100ml', '200ml'];
+export type OrdersWorkspaceMode = 'orders' | 'supplier-pending' | 'recent-inward';
+
+const createEmptyBatchItem = (): OrderBatchItem => ({
+  tempId: crypto.randomUUID(),
+  product_name: '',
+  total_qty: '',
+  variants: [],
+  variantInput: '',
+  due_date: '',
+  notes: '',
+  status: 'idle',
+});
 
 export type OrdersViewProps = {
   initialOrderId?: string;
   initialClientId?: string;
+  initialVendorId?: string;
+  initialOrdersMode?: OrdersWorkspaceMode;
+  navKey?: number;
   onViewChange?: (view: View, context?: NavigationContext) => void;
 };
 
-export function OrdersView({ initialOrderId, initialClientId, onViewChange }: OrdersViewProps) {
+export function OrdersView({
+  initialOrderId,
+  initialClientId,
+  initialVendorId,
+  initialOrdersMode,
+  navKey,
+  onViewChange,
+}: OrdersViewProps) {
   const { canPerform, canAccessView } = useAuth();
-  const [orders, setOrders] = useState<ProductionOrderWithRelations[]>([]);
-  const [clients, setClients] = useState<Client[]>([]);
-  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
-  const [items, setItems] = useState<Item[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const canEditOrders = canPerform('manage_orders');
+  const canEditFollowUps = canPerform('manage_follow_ups');
+  const canAllocateStockBom = canPerform('allocate_stock_bom');
+  const canReverseAllocation = canPerform('revert_bom_allocation');
+  const canManageClients = canPerform('manage_clients');
+  const toast = useToast();
 
-  // Filters
+  const {
+    orders,
+    recentlyReceived,
+    recentSourceFilter,
+    setRecentSourceFilter,
+    pendingVendorAllocations,
+    orderReservedByItem,
+    clients,
+    suppliers,
+    items,
+    stages,
+    loading,
+    error,
+    includeCompleted,
+    setIncludeCompleted,
+    includeCancelled,
+    setIncludeCancelled,
+    expandedOrderIds,
+    setExpandedOrderIds,
+    setPinnedOrderId,
+    hasInitializedExpansionRef,
+    duplicatingAllocId,
+    receiveModalTarget,
+    setReceiveModalTarget,
+    loadData,
+    registerCreatedItems,
+    handleStepStatusChange,
+    handleStepMessageSave,
+    handleAllocationFieldChange,
+    handleInitiateReceive,
+    handleOpenCustomReceive,
+    executeReceiveAllocation,
+    executeRevertAllocation,
+    executeBulkVendorReceive,
+    handleDuplicateAllocationRow,
+    handleAddCustomAllocationRow,
+    handleDeleteAllocationRow,
+    handleAddBatchDetail,
+    handleUpdateBatchDetail,
+    handleDeleteBatchDetail,
+    handleCompleteOrder,
+    handleUpdateOrder,
+    handleCancelOrder,
+    handleReopenOrder,
+    handleRepeatOrder,
+    handleInitFollowUpSteps,
+    handleDeleteOrder,
+    handleCreateBatchOrders,
+    handleCreateQuickClient,
+    toggleOrderExpand,
+    expandOrders,
+    collapseAllOrders,
+  } = useUnifiedOrdersData(initialOrderId);
+
+  // Active sub-workspace mode & supplier urgency deep-link
+  const [activeMode, setActiveMode] = useState<OrdersWorkspaceMode>(
+    initialOrdersMode ?? 'orders'
+  );
+  const [supplierUrgencyFilter, setSupplierUrgencyFilter] = useState<
+    'all' | 'overdue' | 'upcoming' | 'no_timeline'
+  >('all');
+  const [supplierUrgencyNonce, setSupplierUrgencyNonce] = useState(0);
+
+  // Unified Order Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'planning' | 'in_progress'>('all');
+  const [statusFilter, setStatusFilter] = useState<UnifiedOrderStatusFilter>('all');
   const [selectedClientId, setSelectedClientId] = useState<string>(initialClientId || 'all');
-  const [expandedOrderIds, setExpandedOrderIds] = useState<Set<string>>(new Set());
+  const [readinessFilter, setReadinessFilter] = useState<FollowUpReadinessFilter>('all');
+  const [stepFilter, setStepFilter] = useState('all');
+  const [bomFilter, setBomFilter] = useState<UnifiedOrderBomFilter>('all');
 
-  // Keep client filter and batch client in sync if initialClientId changes
-  useEffect(() => {
-    if (initialClientId && initialClientId !== 'all') {
-      setSelectedClientId(initialClientId);
-      setBatchClientId(initialClientId);
-    }
-  }, [initialClientId]);
-
-  // Modal States
+  // Modals & Print
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showQuickClientModal, setShowQuickClientModal] = useState(false);
-  const [deleteModalOrder, setDeleteModalOrder] = useState<ProductionOrderWithRelations | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [completeModalOrder, setCompleteModalOrder] = useState<ProductionOrderWithRelations | null>(null);
-  const [completing, setCompleting] = useState(false);
-  const [printOrder, setPrintOrder] = useState<ProductionOrderWithRelations | null>(null);
+  const [editModalOrder, setEditModalOrder] = useState<UnifiedProductionOrder | null>(null);
+  const [editProductName, setEditProductName] = useState('');
+  const [editTotalQty, setEditTotalQty] = useState<number | ''>('');
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editVariants, setEditVariants] = useState<string[]>([]);
+  const [editVariantInput, setEditVariantInput] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editSyncPendingBomQty, setEditSyncPendingBomQty] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
 
-  // New SKU Creation Modal Target (from Orders BOM table)
+  const [finishingConfirmTarget, setFinishingConfirmTarget] = useState<{
+    alloc: MaterialAllocation;
+    order: UnifiedProductionOrder | null;
+    drafts?: AllocationDraftOverride;
+    mode: 'initiate' | 'custom';
+  } | null>(null);
+
+  const [completeModalOrder, setCompleteModalOrder] = useState<UnifiedProductionOrder | null>(null);
+  const [completing, setCompleting] = useState(false);
+  const [cancelModalOrder, setCancelModalOrder] = useState<UnifiedProductionOrder | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [reopenModalOrder, setReopenModalOrder] = useState<UnifiedProductionOrder | null>(null);
+  const [reopening, setReopening] = useState(false);
+  const [repeatModalOrder, setRepeatModalOrder] = useState<UnifiedProductionOrder | null>(null);
+  const [repeating, setRepeating] = useState(false);
+  const [deleteModalOrder, setDeleteModalOrder] = useState<UnifiedProductionOrder | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [revertModalTarget, setRevertModalTarget] = useState<{
+    alloc: MaterialAllocation;
+    orderStatus?: UnifiedProductionOrder['status'];
+    orderNo?: string;
+  } | null>(null);
+  const [reverting, setReverting] = useState(false);
+  const [printJob, setPrintJob] = useState<OrderPrintJob | null>(null);
+
+  // Inline SKU creation directly from BOM table row
   const [skuTargetAllocation, setSkuTargetAllocation] = useState<{
     id: string;
     component_name: string;
     initialCategory: string;
     initialName: string;
   } | null>(null);
-  const [duplicatingAllocId, setDuplicatingAllocId] = useState<string | null>(null);
 
-  // Multi-Order Batch Entry State
+  // Batch Order Builder State
   const [batchClientId, setBatchClientId] = useState<string>(
     initialClientId && initialClientId !== 'all' ? initialClientId : ''
   );
-  const [batchItems, setBatchItems] = useState<OrderBatchItem[]>([
-    {
-      tempId: crypto.randomUUID(),
-      product_name: '',
-      total_qty: '',
-      variants: [],
-      variantInput: '',
-      due_date: '',
-      notes: '',
-      status: 'idle',
-    },
-  ]);
+  const [batchItems, setBatchItems] = useState<OrderBatchItem[]>([createEmptyBatchItem()]);
   const [creatingBatch, setCreatingBatch] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
 
@@ -155,106 +232,194 @@ export function OrdersView({ initialOrderId, initialClientId, onViewChange }: Or
   const [quickClientPref, setQuickClientPref] = useState('');
   const [creatingClient, setCreatingClient] = useState(false);
 
-  // New Allocation Row Inline State (orderId -> componentName)
-  const [newRowComponent, setNewRowComponent] = useState<{ [orderId: string]: string }>({});
-
-  const toast = useToast();
-
-  // Load All Data
-  const loadData = useCallback(async (isSilent = false) => {
-    if (!isSilent) setLoading(true);
-    setError(null);
-    try {
-      const [ordersData, clientsData, suppliersData, itemsData] = await Promise.all([
-        fetchProductionOrders(),
-        fetchClients(),
-        fetchSuppliers(),
-        fetchItems(),
-      ]);
-
-      // Filter out completed ones (completed are shown in OrderHistoryView)
-      const activeOrders = ordersData.filter((o) => o.status !== 'completed');
-      setOrders(activeOrders);
-      setClients(clientsData);
-      setSuppliers(suppliersData);
-      setItems(itemsData);
-
-      // Auto-expand initial order or first order
-      if (initialOrderId) {
-        setExpandedOrderIds(new Set([initialOrderId]));
-      } else if (activeOrders.length > 0 && !isSilent) {
-        setExpandedOrderIds(new Set([activeOrders[0].id]));
-      }
-    } catch (err) {
-      setError(getErrorMessage(err, 'Failed to load production orders'));
-    } finally {
-      if (!isSilent) setLoading(false);
-    }
-  }, [initialOrderId]);
+  const printTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  // Real-time synchronization for multi-terminal factory floor
-  useEffect(() => {
-    const ordersChannel = supabase
-      .channel('orders_realtime_changes')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'production_orders' },
-        () => {
-          loadData(true);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'material_allocations' },
-        () => {
-          loadData(true);
-        }
-      )
-      .subscribe();
-
     return () => {
-      supabase.removeChannel(ordersChannel);
+      if (printTimerRef.current !== null) {
+        window.clearTimeout(printTimerRef.current);
+      }
     };
-  }, [loadData]);
+  }, []);
 
-  // Handle Escape key for quick client modal
+  // Clean up print sheet after print dialog closes
   useEffect(() => {
-    if (!showQuickClientModal) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShowQuickClientModal(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showQuickClientModal]);
+    const handleAfterPrint = () => setPrintJob(null);
+    window.addEventListener('afterprint', handleAfterPrint);
+    return () => window.removeEventListener('afterprint', handleAfterPrint);
+  }, []);
 
-  // Toggle Order Accordion
-  const toggleOrderExpand = (orderId: string) => {
-    setExpandedOrderIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(orderId)) {
-        next.delete(orderId);
+  // Sync navigation context on navKey / initial props
+  useEffect(() => {
+    setActiveMode(initialOrdersMode ?? 'orders');
+
+    if (initialOrderId) {
+      hasInitializedExpansionRef.current = true;
+      setSearchQuery('');
+      setStatusFilter('all');
+      setSelectedClientId('all');
+      setReadinessFilter('all');
+      setStepFilter('all');
+      setBomFilter('all');
+      setExpandedOrderIds(new Set([initialOrderId]));
+    } else if (initialClientId && initialClientId !== 'all') {
+      setSearchQuery('');
+      setStatusFilter('all');
+      setReadinessFilter('all');
+      setStepFilter('all');
+      setBomFilter('all');
+      setSelectedClientId(initialClientId);
+      setBatchClientId(initialClientId);
+    } else if (navKey !== undefined) {
+      setSearchQuery('');
+      setStatusFilter('all');
+      setSelectedClientId('all');
+      setReadinessFilter('all');
+      setStepFilter('all');
+      setBomFilter('all');
+    }
+  }, [initialOrdersMode, initialOrderId, initialClientId, navKey, hasInitializedExpansionRef, setExpandedOrderIds]);
+
+  const hasCompletedLoaded = useMemo(
+    () => includeCompleted || orders.some((o) => o.status === 'completed'),
+    [includeCompleted, orders]
+  );
+  const hasCancelledLoaded = useMemo(
+    () => includeCancelled || orders.some((o) => o.status === 'cancelled'),
+    [includeCancelled, orders]
+  );
+  const hasArchivedLoaded = hasCompletedLoaded || hasCancelledLoaded;
+
+  useEffect(() => {
+    if (statusFilter === 'completed' && !hasCompletedLoaded) {
+      setStatusFilter('all');
+    } else if (statusFilter === 'cancelled' && !hasCancelledLoaded) {
+      setStatusFilter('all');
+    }
+  }, [statusFilter, hasCompletedLoaded, hasCancelledLoaded]);
+
+  const triggerPrint = useCallback((job: OrderPrintJob) => {
+    setPrintJob(job);
+    if (printTimerRef.current !== null) {
+      window.clearTimeout(printTimerRef.current);
+    }
+    printTimerRef.current = window.setTimeout(() => {
+      printTimerRef.current = null;
+      window.print();
+    }, 250);
+  }, []);
+
+  const handleFocusOrder = useCallback(
+    (orderId: string) => {
+      setActiveMode('orders');
+      setSearchQuery('');
+      setStatusFilter('all');
+      setSelectedClientId('all');
+      setReadinessFilter('all');
+      setStepFilter('all');
+      setBomFilter('all');
+      setPinnedOrderId(orderId);
+      hasInitializedExpansionRef.current = true;
+      setExpandedOrderIds(new Set([orderId]));
+    },
+    [hasInitializedExpansionRef, setExpandedOrderIds, setPinnedOrderId]
+  );
+
+  const handleRequestReceive = useCallback(
+    (
+      alloc: MaterialAllocation,
+      order: UnifiedProductionOrder | null,
+      drafts: AllocationDraftOverride | undefined,
+      mode: 'initiate' | 'custom'
+    ) => {
+      if (
+        isServiceComponent(alloc.component_name) &&
+        order &&
+        hasPendingBottles(order.material_allocations)
+      ) {
+        setFinishingConfirmTarget({ alloc, order, drafts, mode });
+        return;
+      }
+      if (mode === 'initiate') {
+        void handleInitiateReceive(alloc, order, drafts);
       } else {
-        next.add(orderId);
+        void handleOpenCustomReceive(alloc, order, drafts);
       }
-      return next;
-    });
+    },
+    [handleInitiateReceive, handleOpenCustomReceive]
+  );
+
+  const handleCopySummary = useCallback(
+    async (message: string) => {
+      try {
+        await navigator.clipboard.writeText(message);
+        toast.success('Follow-up summary copied to clipboard.');
+      } catch {
+        toast.error('Unable to access clipboard. Please copy manually.');
+      }
+    },
+    [toast]
+  );
+
+  const today = getTodayDateString();
+  const normalizedStages = useMemo(
+    () =>
+      normalizeFollowUpItems(stages).sort((a, b) => {
+        if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+        return a.step_key.localeCompare(b.step_key);
+      }),
+    [stages]
+  );
+  const kpis = useMemo(() => computeUnifiedOrderKpis(orders, today), [orders, today]);
+
+  const filteredOrders = useMemo(
+    () =>
+      filterUnifiedOrders(orders, {
+        searchQuery,
+        statusFilter,
+        clientId: selectedClientId,
+        readiness: readinessFilter,
+        stepKey: stepFilter,
+        bomFilter,
+      }),
+    [orders, searchQuery, statusFilter, selectedClientId, readinessFilter, stepFilter, bomFilter]
+  );
+
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() ||
+      statusFilter !== 'all' ||
+      selectedClientId !== 'all' ||
+      readinessFilter !== 'all' ||
+      stepFilter !== 'all' ||
+      bomFilter !== 'all'
+  );
+
+  const clearAllFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setSelectedClientId('all');
+    setReadinessFilter('all');
+    setStepFilter('all');
+    setBomFilter('all');
   };
 
-  // Expand All / Collapse All
-  const expandAll = () => {
-    setExpandedOrderIds(new Set(filteredOrders.map((o) => o.id)));
-  };
-  const collapseAll = () => {
-    setExpandedOrderIds(new Set());
+  const sortedClients = useMemo(
+    () =>
+      [...clients].sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      }),
+    [clients]
+  );
+
+  const handleExportCsv = () => {
+    if (filteredOrders.length === 0) return;
+    const { headers, rows } = buildUnifiedOrdersCsvRows(filteredOrders, suppliers, items);
+    downloadCSV(`orders-unified-${today}.csv`, headers, rows);
+    toast.success(`Exported ${filteredOrders.length} order(s) to CSV.`);
   };
 
-  // Batch Modal Opener with preselected client
+  // Batch Modal Handlers
   const handleOpenCreateModal = () => {
     if (!batchClientId) {
       if (selectedClientId && selectedClientId !== 'all') {
@@ -264,112 +429,153 @@ export function OrdersView({ initialOrderId, initialClientId, onViewChange }: Or
       }
     }
     if (batchItems.length === 0) {
-      setBatchItems([
-        {
-          tempId: crypto.randomUUID(),
-          product_name: '',
-          total_qty: '',
-          variants: [],
-          variantInput: '',
-          due_date: '',
-          notes: '',
-          status: 'idle',
-        },
-      ]);
+      setBatchItems([createEmptyBatchItem()]);
     }
     setShowCreateModal(true);
   };
 
-  // Batch Item Modifiers
-  const handleAddBatchItem = () => {
-    setBatchItems((prev) => [
-      ...prev,
-      {
-        tempId: crypto.randomUUID(),
-        product_name: '',
-        total_qty: '',
-        variants: [],
-        variantInput: '',
-        due_date: '',
-        notes: '',
-        status: 'idle',
-      },
-    ]);
+  const handleCreateBatchOrderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const validation = validateAndBuildBatchOrderPayloads(batchClientId, batchItems);
+    if (!validation.ok) {
+      toast.error(validation.error);
+      return;
+    }
+
+    setBatchItems(validation.normalizedItems);
+    setCreatingBatch(true);
+    setBatchProgress({ current: 0, total: validation.payloads.length });
+
+    try {
+      const { succeeded, failed } = await handleCreateBatchOrders(
+        validation.payloads,
+        (current, total) => setBatchProgress({ current: current + 1, total })
+      );
+
+      if (failed.length === 0) {
+        toast.success(
+          succeeded.length === 1
+            ? `Order ${succeeded[0].order_no} created with BOM components & follow-up checkpoints!`
+            : `Created ${succeeded.length} production orders!`
+        );
+        setShowCreateModal(false);
+        setBatchItems([createEmptyBatchItem()]);
+        clearAllFilters();
+        setActiveMode('orders');
+      } else {
+        setBatchItems(mapFailedBatchOrderLines(validation.normalizedItems, failed));
+        if (succeeded.length > 0) {
+          toast.error(
+            `Created ${succeeded.length} order(s). ${failed.length} failed: ${failed[0].error}`
+          );
+        } else {
+          toast.error(`Failed to create orders: ${failed[0].error}`);
+        }
+      }
+    } finally {
+      setCreatingBatch(false);
+      setBatchProgress(null);
+    }
   };
 
-  const handleDuplicateBatchItem = (idx: number) => {
-    const source = batchItems[idx];
-    const duplicated: OrderBatchItem = {
-      tempId: crypto.randomUUID(),
-      product_name: source.product_name,
-      total_qty: source.total_qty,
-      variants: [...source.variants],
-      variantInput: '',
-      due_date: source.due_date,
-      notes: source.notes,
-      status: 'idle',
-    };
-    const next = [...batchItems];
-    next.splice(idx + 1, 0, duplicated);
-    setBatchItems(next);
+  const openEditOrderModal = (order: UnifiedProductionOrder) => {
+    setEditModalOrder(order);
+    setEditProductName(order.product_name);
+    setEditTotalQty(order.total_qty > 0 ? order.total_qty : 1);
+    setEditDueDate(order.due_date || '');
+    setEditVariants(Array.isArray(order.variants) ? order.variants.map((v) => String(v)) : []);
+    setEditVariantInput('');
+    setEditNotes(order.notes || '');
+    setEditSyncPendingBomQty(false);
   };
 
-  const handleRemoveBatchItem = (idx: number) => {
-    if (batchItems.length <= 1) return;
-    setBatchItems(batchItems.filter((_, i) => i !== idx));
+  const handleSaveEditOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editModalOrder) return;
+    const trimmedName = editProductName.trim();
+    if (!trimmedName) {
+      toast.error('Product name is required');
+      return;
+    }
+    const qty = typeof editTotalQty === 'number' ? editTotalQty : Number(editTotalQty);
+    if (!Number.isFinite(qty) || qty < 1 || !Number.isInteger(qty)) {
+      toast.error('Total units must be a whole number of at least 1');
+      return;
+    }
+
+    const finalVariants = commitVariantTokens(editVariants, editVariantInput);
+    setSavingEdit(true);
+    try {
+      const ok = await handleUpdateOrder(editModalOrder.id, {
+        product_name: trimmedName,
+        total_qty: qty,
+        due_date: editDueDate || null,
+        variants: finalVariants,
+        notes: editNotes.trim() || null,
+        syncPendingBomQty: editSyncPendingBomQty,
+      });
+      if (ok) {
+        setEditModalOrder(null);
+      }
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
-  const handleBatchItemChange = (
-    idx: number,
-    field: keyof Omit<OrderBatchItem, 'tempId' | 'variants' | 'status' | 'error'>,
-    value: string | number
-  ) => {
-    setBatchItems((prev) =>
-      prev.map((item, i) => {
-        if (i !== idx) return item;
-        return { ...item, [field]: value };
-      })
-    );
+  const handleConfirmCancel = async () => {
+    if (!cancelModalOrder) return;
+    setCancelling(true);
+    try {
+      const ok = await handleCancelOrder(cancelModalOrder);
+      if (ok) setCancelModalOrder(null);
+    } finally {
+      setCancelling(false);
+    }
   };
 
-  const handleBatchAddPresetVariant = (idx: number, size: string) => {
-    setBatchItems((prev) =>
-      prev.map((item, i) => {
-        if (i !== idx) return item;
-        if (item.variants.includes(size)) return item;
-        return { ...item, variants: [...item.variants, size] };
-      })
-    );
+  const handleConfirmReopen = async () => {
+    if (!reopenModalOrder) return;
+    setReopening(true);
+    try {
+      const reopened = await handleReopenOrder(reopenModalOrder);
+      if (reopened) {
+        setReopenModalOrder(null);
+        handleFocusOrder(reopened.id);
+      }
+    } finally {
+      setReopening(false);
+    }
   };
 
-  const handleBatchAddCustomVariant = (idx: number) => {
-    setBatchItems((prev) =>
-      prev.map((item, i) => {
-        if (i !== idx) return item;
-        const val = item.variantInput.trim().replace(/^,+|,+$/g, '');
-        if (!val) return item;
-        const tokens = val.split(',').map((t) => t.trim()).filter(Boolean);
-        const unique = tokens.filter((t) => !item.variants.includes(t));
-        return {
-          ...item,
-          variants: [...item.variants, ...unique],
-          variantInput: '',
-        };
-      })
-    );
+  const handleConfirmRepeat = async () => {
+    if (!repeatModalOrder) return;
+    setRepeating(true);
+    try {
+      const cloned = await handleRepeatOrder(repeatModalOrder);
+      if (cloned) {
+        setRepeatModalOrder(null);
+        handleFocusOrder(cloned.id);
+      }
+    } finally {
+      setRepeating(false);
+    }
   };
 
-  const handleBatchRemoveVariant = (idx: number, variantToRemove: string) => {
-    setBatchItems((prev) =>
-      prev.map((item, i) => {
-        if (i !== idx) return item;
-        return { ...item, variants: item.variants.filter((v) => v !== variantToRemove) };
-      })
-    );
+  const handleConfirmRevert = async () => {
+    if (!revertModalTarget) return;
+    setReverting(true);
+    try {
+      const ok = await executeRevertAllocation(
+        revertModalTarget.alloc,
+        revertModalTarget.orderStatus
+      );
+      if (ok) setRevertModalTarget(null);
+    } finally {
+      setReverting(false);
+    }
   };
 
-  // Quick Client Creation
-  const handleCreateQuickClient = async (e: React.FormEvent) => {
+  const handleCreateQuickClientSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickClientName.trim()) {
       toast.error('Client name is required');
@@ -377,1305 +583,674 @@ export function OrdersView({ initialOrderId, initialClientId, onViewChange }: Or
     }
     setCreatingClient(true);
     try {
-      const newClient = await createClient({
+      const created = await handleCreateQuickClient({
         name: quickClientName.trim(),
         company_name: quickClientCompany.trim() || null,
         phone: quickClientPhone.trim() || null,
         email: quickClientEmail.trim() || null,
         preferences: quickClientPref.trim() || null,
       });
-
-      setClients((prev) => [...prev, newClient].sort((a, b) => a.name.localeCompare(b.name)));
-      setBatchClientId(newClient.id);
-      setShowQuickClientModal(false);
-      setQuickClientName('');
-      setQuickClientCompany('');
-      setQuickClientPhone('');
-      setQuickClientEmail('');
-      setQuickClientPref('');
-      toast.success(`Client "${newClient.name}" created and selected!`);
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to create client'));
+      if (created) {
+        setBatchClientId(created.id);
+        setShowQuickClientModal(false);
+        setQuickClientName('');
+        setQuickClientCompany('');
+        setQuickClientPhone('');
+        setQuickClientEmail('');
+        setQuickClientPref('');
+      }
     } finally {
       setCreatingClient(false);
     }
   };
 
-  // Create Production Orders Batch
-  const handleCreateBatchOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!batchClientId) {
-      toast.error('Please select a client for this batch');
-      return;
-    }
-
-    for (let i = 0; i < batchItems.length; i++) {
-      const item = batchItems[i];
-      if (!item.product_name.trim()) {
-        toast.error(`Order Line #${i + 1}: Product name is required`);
-        return;
-      }
-    }
-
-    setCreatingBatch(true);
-    setBatchProgress({ current: 0, total: batchItems.length });
-
-    const payloads = batchItems.map((item) => ({
-      client_id: batchClientId,
-      product_name: item.product_name.trim(),
-      variants: item.variants,
-      total_qty: typeof item.total_qty === 'number' ? item.total_qty : 0,
-      due_date: item.due_date || null,
-      notes: item.notes.trim() || null,
-    }));
-
-    try {
-      const { succeeded, failed } = await createMultipleProductionOrders(
-        payloads,
-        (current, total) => {
-          setBatchProgress({ current: current + 1, total });
-        }
-      );
-
-      if (succeeded.length > 0) {
-        await loadData();
-        if (succeeded.length === 1) {
-          setExpandedOrderIds(new Set([succeeded[0].id]));
-        } else {
-          setExpandedOrderIds((prev) => new Set([...prev, ...succeeded.map((s) => s.id)]));
-        }
-      }
-
-      if (failed.length === 0) {
-        toast.success(
-          succeeded.length === 1
-            ? `Production Order ${succeeded[0].order_no} created with 10 BOM components!`
-            : `Created ${succeeded.length} production orders with 10 BOM components each!`
-        );
-        setShowCreateModal(false);
-        setBatchItems([
-          {
-            tempId: crypto.randomUUID(),
-            product_name: '',
-            total_qty: '',
-            variants: [],
-            variantInput: '',
-            due_date: '',
-            notes: '',
-            status: 'idle',
-          },
-        ]);
-      } else {
-        const failedIndices = new Set(failed.map((f) => f.index));
-        const remainingItems = batchItems
-          .filter((_, idx) => failedIndices.has(idx))
-          .map((item) => {
-            const failure = failed.find((f) => f.payload.product_name === item.product_name.trim());
-            return {
-              ...item,
-              status: 'error' as const,
-              error: failure?.error || 'Failed to create order',
-            };
-          });
-
-        setBatchItems(remainingItems);
-
-        if (succeeded.length > 0) {
-          toast.error(
-            `Created ${succeeded.length} order(s). ${failed.length} order(s) failed: ${failed[0].error}. Please review and retry.`
-          );
-        } else {
-          toast.error(`Failed to create orders: ${failed[0].error}`);
-        }
-      }
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to create production batch'));
-    } finally {
-      setCreatingBatch(false);
-      setBatchProgress(null);
-    }
-  };
-
-  // Complete Order
   const handleConfirmComplete = async () => {
     if (!completeModalOrder) return;
     setCompleting(true);
     try {
-      await completeProductionOrder(completeModalOrder.id);
-      toast.success(`Order ${completeModalOrder.order_no} marked completed! Moved to Order History.`);
-      setCompleteModalOrder(null);
-      await loadData();
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to complete order'));
+      const ok = await handleCompleteOrder(completeModalOrder);
+      if (ok) setCompleteModalOrder(null);
     } finally {
       setCompleting(false);
     }
   };
 
-  // Delete Order
   const handleConfirmDelete = async () => {
     if (!deleteModalOrder) return;
-    if (!canPerform('manage_orders')) {
-      toast.error('Permission denied: You do not have permission to delete production orders.');
-      setDeleteModalOrder(null);
-      return;
-    }
     setDeleting(true);
     try {
-      await deleteProductionOrder(deleteModalOrder.id);
-      toast.success(`Order ${deleteModalOrder.order_no} deleted`);
-      setDeleteModalOrder(null);
-      await loadData();
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to delete order'));
+      const ok = await handleDeleteOrder(deleteModalOrder);
+      if (ok) setDeleteModalOrder(null);
     } finally {
       setDeleting(false);
     }
   };
 
-  // Allocation Updates (Autosave field changes)
-  const handleAllocationFieldChange = async (
-    allocationId: string,
-    field: keyof MaterialAllocation,
-    value: string | number | null
-  ) => {
-    if (!canPerform('manage_orders')) {
-      toast.error('Permission denied: You do not have permission to modify order allocations.');
-      return;
-    }
-    try {
-      await updateMaterialAllocation(allocationId, { [field]: value });
-      // Optimistic update
-      setOrders((prev) =>
-        prev.map((ord) => ({
-          ...ord,
-          material_allocations: ord.material_allocations?.map((alloc) =>
-            alloc.id === allocationId ? { ...alloc, [field]: value } : alloc
-          ),
-        }))
-      );
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to update allocation'));
-      loadData(true);
-    }
-  };
-
-  // Open AddItemModal with prefilled category & specification
-  const handleOpenNewSkuModal = (alloc: MaterialAllocation) => {
-    if (!canPerform('manage_orders') || alloc.status === 'received') {
-      return;
-    }
-    const specText = getSpecificationText(alloc);
-    const cat = getCategoryForComponent(alloc.component_name);
-
-    // If user typed in specification box but hasn't blurred yet, persist it
-    if (specText && specText !== (alloc.description || '')) {
-      handleAllocationFieldChange(alloc.id, 'description', specText);
-    }
-
-    setSkuTargetAllocation({
-      id: alloc.id,
-      component_name: alloc.component_name,
-      initialCategory: cat,
-      initialName: specText,
-    });
-  };
-
-  // Callback when new SKU is saved from AddItemModal
-  const handleSkuCreated = (newItem?: Item, allCreated?: Item[]) => {
-    if (!newItem || !skuTargetAllocation) {
-      setSkuTargetAllocation(null);
-      return;
-    }
-
-    const targetAlloc = skuTargetAllocation;
-    const itemsToAdd = allCreated && allCreated.length > 0 ? allCreated : [newItem];
-
-    // 1. Add newly created item(s) into the local items state
-    setItems((prev) => {
-      const newItems = itemsToAdd.filter((item) => !prev.some((i) => i.id === item.id));
-      return [...newItems, ...prev];
-    });
-
-    // 2. Automatically set this new item's id as stock_item_id for the BOM component row
-    handleAllocationFieldChange(targetAlloc.id, 'stock_item_id', newItem.id);
-
-    // 3. Close the modal
-    setSkuTargetAllocation(null);
-
-    // 4. Show success toast
-    toast.success(`New SKU created and linked to ${targetAlloc.component_name}`);
-  };
-
-  // Toggle Allocation Status (Pending <-> Received)
-  const handleToggleAllocationStatus = async (allocation: MaterialAllocation) => {
-    const isPending = allocation.status === 'pending';
-    if (!isPending && !canPerform('reverse_allocation')) {
-      toast.error('Permission denied: Only administrators and production managers can revert received allocations.');
-      return;
-    }
-    if (isPending && !canPerform('manage_orders')) {
-      toast.error('Permission denied: You do not have permission to mark components received.');
-      return;
-    }
-
-    // Pre-flight SKU guard for physical items
-    const isService = /printing|coating|stamping|metalliz|emboss/i.test(allocation.component_name);
-    if (isPending && !allocation.stock_item_id && !isService) {
-      const hasMatch = items.some(
-        (i) => i.name.toLowerCase() === (allocation.description || allocation.component_name).toLowerCase()
-      );
-      if (!hasMatch) {
-        toast.error(`Please select a Warehouse SKU for "${allocation.component_name}" before marking received.`);
-        return;
-      }
-    }
-
-    try {
-      let resultOrderStatus: string | undefined;
-      if (isPending) {
-        const res = await markAllocationReceived(allocation.id);
-        resultOrderStatus = res.order_status;
-        toast.success(`Component "${allocation.component_name}" received!`);
-        if (res.stock_warning) {
-          toast.warning(res.stock_warning);
-        }
-      } else {
-        const res = await revertAllocationToPending(allocation.id);
-        resultOrderStatus = res.order_status;
-        toast.info(`Component "${allocation.component_name}" reverted to pending`);
-      }
-
-      const newStatus = isPending ? 'received' : 'pending';
-      const newReceivedAt = isPending ? new Date().toISOString() : null;
-      setOrders((prev) =>
-        prev.map((ord) => {
-          if (ord.id !== allocation.order_id) return ord;
-          const updatedAllocations = ord.material_allocations?.map((alloc) =>
-            alloc.id === allocation.id
-              ? { ...alloc, status: newStatus as 'pending' | 'received', received_at: newReceivedAt }
-              : alloc
-          );
-          return {
-            ...ord,
-            status: (resultOrderStatus as ProductionOrderWithRelations['status']) || ord.status,
-            material_allocations: updatedAllocations,
-          };
-        })
-      );
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to update component status'));
-      loadData(true);
-    }
-  };
-
-  // Add extra component row to order
-  const handleAddCustomRow = async (orderId: string) => {
-    if (!canPerform('manage_orders')) {
-      toast.error('Permission denied: You do not have permission to add component rows.');
-      return;
-    }
-    const compName = newRowComponent[orderId]?.trim();
-    if (!compName) return;
-
-    try {
-      const created = await addAllocationRow({
-        order_id: orderId,
-        component_name: compName,
-      });
-      toast.success(`Added component "${compName}"`);
-      setNewRowComponent((prev) => ({ ...prev, [orderId]: '' }));
-
-      // Optimistic local state update
-      setOrders((prev) =>
-        prev.map((ord) => {
-          if (ord.id !== orderId) return ord;
-          const currentAllocs = ord.material_allocations ?? [];
-          return {
-            ...ord,
-            material_allocations: sortAllocations([...currentAllocs, created]),
-          };
-        })
-      );
-
-      loadData(true);
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to add component'));
-    }
-  };
-
-  // Duplicate a specific BOM component row (+ button)
-  const handleDuplicateComponentRow = async (orderId: string, sourceAlloc: MaterialAllocation) => {
-    if (duplicatingAllocId) return;
-    if (!canPerform('manage_orders')) {
-      toast.error('Permission denied: You do not have permission to add component rows.');
-      return;
-    }
-
-    setDuplicatingAllocId(sourceAlloc.id);
-    const order = orders.find((o) => o.id === orderId);
-    const inheritedQty = sourceAlloc.qty || order?.total_qty || 0;
-    const inheritedLocation = sourceAlloc.location || 'Raw Stock Bay A';
-
-    try {
-      const created = await addAllocationRow({
-        order_id: orderId,
-        component_name: sourceAlloc.component_name,
-        sort_order: sourceAlloc.sort_order,
-        source: sourceAlloc.source,
-        qty: inheritedQty,
-        description: null,
-        location: inheritedLocation,
-      });
-
-      toast.success(`Added another line for "${sourceAlloc.component_name}"`);
-
-      // Optimistic local state update
-      setOrders((prev) =>
-        prev.map((ord) => {
-          if (ord.id !== orderId) return ord;
-          const currentAllocs = ord.material_allocations ?? [];
-          return {
-            ...ord,
-            material_allocations: sortAllocations([...currentAllocs, created]),
-          };
-        })
-      );
-
-      loadData(true);
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to add component line'));
-    } finally {
-      setDuplicatingAllocId(null);
-    }
-  };
-
-  // Delete Allocation Row
-  const handleDeleteAllocationRow = async (allocationId: string, compName: string) => {
-    if (!canPerform('manage_orders')) {
-      toast.error('Permission denied: You do not have permission to delete component rows.');
-      return;
-    }
-    try {
-      await deleteAllocation(allocationId);
-      toast.info(`Removed component "${compName}"`);
-      setOrders((prev) =>
-        prev.map((ord) => ({
-          ...ord,
-          material_allocations: ord.material_allocations?.filter((a) => a.id !== allocationId),
-        }))
-      );
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to remove component'));
-    }
-  };
-
-  // Filtered Orders List
-  const filteredOrders = useMemo(() => {
-    return orders.filter((order) => {
-      // Status filter
-      if (statusFilter !== 'all' && order.status !== statusFilter) {
-        return false;
-      }
-      // Client filter
-      if (selectedClientId !== 'all' && order.client_id !== selectedClientId) {
-        return false;
-      }
-      // Search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchNo = order.order_no.toLowerCase().includes(q);
-        const matchProd = order.product_name.toLowerCase().includes(q);
-        const matchClient = order.client?.name.toLowerCase().includes(q);
-        const matchCompany = order.client?.company_name?.toLowerCase().includes(q);
-        return matchNo || matchProd || matchClient || matchCompany;
-      }
-      return true;
-    });
-  }, [orders, statusFilter, selectedClientId, searchQuery]);
-
   return (
-    <div className="mx-auto max-w-7xl px-4 sm:px-6 py-6 space-y-6">
-      {/* Printable Factory Job Card (Hidden on Screen, Rendered on Print) */}
-      {printOrder && (
-        <div className="hidden print:block fixed inset-0 bg-white p-8 text-black z-50">
-          <div className="border-b-2 border-slate-900 pb-4 mb-6 flex justify-between items-start">
-            <div>
-              <h1 className="text-2xl font-black uppercase tracking-wider text-slate-950">
-                Fragrance &amp; Fashion
-              </h1>
-              <p className="text-xs uppercase tracking-widest text-slate-700 font-semibold">
-                Factory Production Job Card &bull; Traveler Sheet
-              </p>
-            </div>
-            <div className="text-right">
-              <div className="inline-block px-3 py-1 bg-slate-950 text-white font-mono text-lg font-bold rounded">
-                {printOrder.order_no}
-              </div>
-              <p className="text-xs text-slate-600 mt-1 font-mono">
-                Date: {formatDate(printOrder.created_at)}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4 border border-slate-300 rounded p-4 mb-6 bg-slate-50 text-sm">
-            <div>
-              <p className="text-xs font-bold uppercase text-slate-700">Client / Brand</p>
-              <p className="font-bold text-base text-slate-900">{printOrder.client?.name || 'N/A'}</p>
-              {printOrder.client?.company_name && (
-                <p className="text-xs text-slate-600">{printOrder.client.company_name}</p>
-              )}
-              {printOrder.client?.phone && (
-                <p className="text-xs text-slate-600">Ph: {printOrder.client.phone}</p>
-              )}
-            </div>
-            <div>
-              <p className="text-xs font-bold uppercase text-slate-700">Product Details</p>
-              <p className="font-bold text-base text-slate-900">{printOrder.product_name}</p>
-              <p className="text-xs font-semibold text-slate-800">
-                Total Units: <span className="font-mono text-sm">{printOrder.total_qty.toLocaleString()}</span>
-              </p>
-              {printOrder.due_date && (
-                <p className="text-xs font-semibold text-slate-800">
-                  Target Due Date: <span className="font-mono">{formatDate(printOrder.due_date)}</span>
-                </p>
-              )}
-            </div>
-            {Array.isArray(printOrder.variants) && printOrder.variants.length > 0 && (
-              <div className="col-span-2 border-t border-slate-200 pt-2">
-                <span className="text-xs font-bold uppercase text-slate-700 mr-2">Variants / Sizes:</span>
-                <span className="text-xs font-mono">
-                  {printOrder.variants.map((v) => String(v)).join(', ')}
-                </span>
-              </div>
-            )}
-            {printOrder.notes && (
-              <div className="col-span-2 border-t border-slate-200 pt-2">
-                <span className="text-xs font-bold uppercase text-slate-700 mr-2">Notes:</span>
-                <span className="text-xs italic text-slate-800">{printOrder.notes}</span>
-              </div>
-            )}
-          </div>
-
-          <h2 className="text-sm font-black uppercase tracking-wider mb-2 text-slate-950">
-            Bill of Materials (BOM) &bull; Component Allocation Matrix
-          </h2>
-          <table className="w-full text-left text-xs border border-slate-300 mb-8 border-collapse">
-            <thead>
-              <tr className="bg-slate-200 border-b border-slate-300 font-bold uppercase text-[10px] text-slate-800">
-                <th className="p-2 border-r border-slate-300 w-10 text-center">#</th>
-                <th className="p-2 border-r border-slate-300 w-32">Component</th>
-                <th className="p-2 border-r border-slate-300 w-20">Source</th>
-                <th className="p-2 border-r border-slate-300 w-24 text-center">Planned Qty</th>
-                <th className="p-2 border-r border-slate-300 w-24 text-center">Received Qty</th>
-                <th className="p-2 border-r border-slate-300">Warehouse SKU &amp; Specs</th>
-                <th className="p-2 border-r border-slate-300 w-28">Assigned Party</th>
-                <th className="p-2 border-r border-slate-300 w-24">Location</th>
-                <th className="p-2 w-24 text-center">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sortAllocations(printOrder.material_allocations ?? [])
-                .map((alloc, idx) => {
-                  const assignedVendor = suppliers.find((s) => s.id === alloc.vendor_id);
-                  const assignedItem = items.find((i) => i.id === alloc.stock_item_id);
-                  return (
-                    <tr key={alloc.id} className="border-b border-slate-200">
-                      <td className="p-2 border-r border-slate-200 text-center font-mono">{idx + 1}</td>
-                      <td className="p-2 border-r border-slate-200 font-semibold">{alloc.component_name}</td>
-                      <td className="p-2 border-r border-slate-200 uppercase text-[10px] font-bold">{alloc.source}</td>
-                      <td className="p-2 border-r border-slate-200 text-center font-mono">
-                        {(alloc.qty || printOrder.total_qty || 0).toLocaleString()}
-                      </td>
-                      <td className="p-2 border-r border-slate-200 text-center font-mono font-bold">
-                        {alloc.qty_received ? alloc.qty_received.toLocaleString() : '-'}
-                      </td>
-                      <td className="p-2 border-r border-slate-200">
-                        {assignedItem ? (
-                          <span className="font-semibold block">
-                            {assignedItem.name} {assignedItem.color ? `[${assignedItem.color}]` : ''}
-                          </span>
-                        ) : null}
-                        {alloc.description && <span className="text-slate-600 text-[11px] block">{alloc.description}</span>}
-                      </td>
-                      <td className="p-2 border-r border-slate-200">
-                        {alloc.source === 'vendor' ? assignedVendor?.name || 'External Vendor' : 'In-House Warehouse'}
-                      </td>
-                      <td className="p-2 border-r border-slate-200 font-mono text-[11px]">
-                        {alloc.location || 'Raw Stock Bay A'}
-                      </td>
-                      <td className="p-2 text-center uppercase font-bold text-[10px]">
-                        {alloc.status === 'received' ? '✓ Received' : 'Pending'}
-                      </td>
-                    </tr>
-                  );
-                })}
-            </tbody>
-          </table>
-
-          {/* Floor Signatures */}
-          <div className="grid grid-cols-3 gap-8 pt-8 border-t-2 border-slate-300 text-center text-xs">
-            <div className="border-t border-slate-400 pt-2">
-              <p className="font-bold uppercase text-slate-800">Production Lead</p>
-              <p className="text-[10px] text-slate-500">Sign &amp; Date</p>
-            </div>
-            <div className="border-t border-slate-400 pt-2">
-              <p className="font-bold uppercase text-slate-800">Quality Assurance</p>
-              <p className="text-[10px] text-slate-500">Verified &amp; Inspected</p>
-            </div>
-            <div className="border-t border-slate-400 pt-2">
-              <p className="font-bold uppercase text-slate-800">Factory Dispatch Manager</p>
-              <p className="text-[10px] text-slate-500">Final Sign-off</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Screen Header */}
-      <PageHeader
-        title="Production Orders"
-        subtitle="Manage client batch orders, variant specifications, and 10-component BOM tracking"
-        action={
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Button
-              variant="secondary"
-              onClick={() => loadData()}
-              title="Refresh order records"
-            >
-              <RefreshCw className="h-4 w-4" />
-              Refresh
-            </Button>
-            {canPerform('manage_orders') && (
-              <Button
-                variant="primary"
-                onClick={handleOpenCreateModal}
-              >
-                <Plus className="h-4 w-4" />
-                New Order
-              </Button>
-            )}
-          </div>
-        }
-      />
-
-      {error && <ErrorBanner message={error} />}
-
-      {/* Search & Filter Bar */}
-      <Card className="p-4 bg-white/90 backdrop-blur border border-slate-200/80 shadow-sm rounded-2xl">
-        <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
-          <div className="flex-1 max-w-lg">
-            <SearchInput
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder="Search by Order #, product, or client..."
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Status Tabs */}
-            <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold text-slate-600">
-              <button
-                type="button"
-                className={`px-3 py-1.5 rounded-lg transition-all ${
-                  statusFilter === 'all'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'hover:text-slate-900'
-                }`}
-                onClick={() => setStatusFilter('all')}
-              >
-                All Active ({orders.length})
-              </button>
-              <button
-                type="button"
-                className={`px-3 py-1.5 rounded-lg transition-all ${
-                  statusFilter === 'in_progress'
-                    ? 'bg-white text-emerald-700 shadow-sm'
-                    : 'hover:text-slate-900'
-                }`}
-                onClick={() => setStatusFilter('in_progress')}
-              >
-                In Progress ({orders.filter((o) => o.status === 'in_progress').length})
-              </button>
-              <button
-                type="button"
-                className={`px-3 py-1.5 rounded-lg transition-all ${
-                  statusFilter === 'planning'
-                    ? 'bg-white text-amber-700 shadow-sm'
-                    : 'hover:text-slate-900'
-                }`}
-                onClick={() => setStatusFilter('planning')}
-              >
-                Planning ({orders.filter((o) => o.status === 'planning').length})
-              </button>
-            </div>
-
-            {/* Client Filter Dropdown */}
-            <select
-              className={`${inputClass} text-xs py-1.5 px-3 w-40 sm:w-48`}
-              value={selectedClientId}
-              onChange={(e) => setSelectedClientId(e.target.value)}
-            >
-              <option value="all">All Clients ({clients.length})</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} {c.company_name ? `(${c.company_name})` : ''}
-                </option>
-              ))}
-            </select>
-
-            {/* Accordion Controls */}
-            <div className="flex items-center gap-1 border-l border-slate-200 pl-2">
-              <button
-                type="button"
-                className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100"
-                onClick={expandAll}
-                title="Expand all BOM tables"
-              >
-                Expand All
-              </button>
-              <button
-                type="button"
-                className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100"
-                onClick={collapseAll}
-                title="Collapse all BOM tables"
-              >
-                Collapse
-              </button>
-            </div>
-          </div>
-        </div>
-      </Card>
-
-      {/* Orders List / Loading / Empty */}
-      {loading ? (
-        <TableSkeleton rows={6} cols={5} />
-      ) : filteredOrders.length === 0 ? (
-        <EmptyState
-          icon={ClipboardList}
-          title="No production orders found"
-          description={
-            searchQuery || statusFilter !== 'all' || selectedClientId !== 'all'
-              ? 'No orders match your filter criteria. Try clearing filters.'
-              : 'Create your first production order to begin tracking factory components.'
-          }
+    <>
+      <div
+        className={classNames(
+          'mx-auto max-w-7xl px-4 sm:px-6 py-6 space-y-6',
+          printJob ? 'print:hidden' : undefined
+        )}
+      >
+        <PageHeader
+          title="Orders & Procurement Hub"
+          subtitle="Manage active production orders, contextual component follow-ups, supplier deliveries, and direct inventory inwarding in one place."
           action={
-            <Button
-              variant="primary"
-              onClick={handleOpenCreateModal}
-            >
-              <Plus className="h-4 w-4" />
-              Create Production Order
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {!canEditOrders && !canEditFollowUps && (
+                <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700">
+                  <Lock className="h-3.5 w-3.5" />
+                  {canAllocateStockBom ? 'Stock Allocation & Audit Mode' : 'Read-Only Mode'}
+                </span>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => void loadData(false)}
+                title="Refresh all order & inventory sync records"
+              >
+                <RefreshCw className="h-4 w-4" />
+                <span>Refresh</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={filteredOrders.length === 0}
+                onClick={handleExportCsv}
+              >
+                <Download className="h-4 w-4" />
+                <span>Export CSV</span>
+              </Button>
+              {canEditOrders && (
+                <Button type="button" variant="primary" size="sm" onClick={handleOpenCreateModal}>
+                  <Plus className="h-4 w-4" />
+                  <span>New Orders</span>
+                </Button>
+              )}
+            </div>
           }
         />
-      ) : (
-        <div className="space-y-4">
-          {filteredOrders.map((order) => {
-            const isExpanded = expandedOrderIds.has(order.id);
-            const allocations = order.material_allocations ?? [];
-            const totalComponents = allocations.length;
-            const receivedComponents = allocations.filter((a) => a.status === 'received').length;
-            const pendingComponents = totalComponents - receivedComponents;
-            const percentReceived = totalComponents > 0 ? Math.round((receivedComponents / totalComponents) * 100) : 0;
-            const allReceived = totalComponents > 0 && receivedComponents === totalComponents;
 
-            return (
-              <Card
-                key={order.id}
-                className="overflow-hidden border border-slate-200/90 shadow-sm rounded-2xl bg-white transition-all hover:border-slate-300"
+        {/* Segmented Workspace Mode Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex flex-wrap rounded-2xl border border-slate-200 bg-white p-1 shadow-2xs gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveMode('orders')}
+              className={classNames(
+                'px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-2',
+                activeMode === 'orders'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              )}
+            >
+              <span>Orders &amp; Follow-Ups</span>
+              <span
+                className={classNames(
+                  'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
+                  activeMode === 'orders'
+                    ? 'bg-slate-700 text-white'
+                    : 'bg-slate-100 text-slate-700'
+                )}
               >
-                {/* Top Brand Header Banner */}
-                <div className="bg-gradient-to-r from-indigo-50/90 via-indigo-50/40 to-slate-50 border-b border-indigo-100/80 px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-1.5 bg-indigo-600 text-white rounded-lg shadow-xs">
-                      <Building2 className="h-4 w-4" />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {canAccessView('clients') ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (onViewChange && order.client_id) {
-                              onViewChange('clients', { clientId: order.client_id });
-                            }
-                          }}
-                          className="text-base sm:text-lg font-black tracking-tight text-indigo-950 hover:text-indigo-700 hover:underline cursor-pointer transition-colors text-left"
-                          title="View client profile and order history"
-                        >
-                          {order.client?.name || 'Direct / Internal Order'}
-                        </button>
-                      ) : (
-                        <span className="text-base sm:text-lg font-black tracking-tight text-indigo-950 cursor-default">
-                          {order.client?.name || 'Direct / Internal Order'}
-                        </span>
-                      )}
-                      {order.client?.company_name && (
-                        <span className="text-xs font-semibold text-indigo-700 bg-indigo-100/80 border border-indigo-200/80 px-2 py-0.5 rounded-md">
-                          {order.client.company_name}
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                {orders.length}
+              </span>
+            </button>
 
-                  {/* BOM Completion Progress Pill */}
-                  <div className="flex items-center gap-2.5 bg-white/80 px-3 py-1.5 rounded-xl border border-indigo-100 shadow-2xs">
-                    <div className="text-right">
-                      <div className="text-xs font-bold text-slate-800">
-                        {receivedComponents}/{totalComponents} Received
-                      </div>
-                      <div className="text-[10px] text-slate-500">{percentReceived}% complete</div>
-                    </div>
-                    <div className="w-16 bg-slate-200 rounded-full h-2 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all duration-500 ${
-                          allReceived ? 'bg-emerald-500' : 'bg-indigo-600'
-                        }`}
-                        style={{ width: `${percentReceived}%` }}
-                      />
-                    </div>
-                  </div>
+            <button
+              type="button"
+              onClick={() => setActiveMode('supplier-pending')}
+              className={classNames(
+                'px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-2',
+                activeMode === 'supplier-pending'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              )}
+            >
+              <span>Pending by Supplier</span>
+              <span
+                className={classNames(
+                  'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
+                  kpis.overdueVendorItems > 0
+                    ? 'bg-rose-600 text-white'
+                    : activeMode === 'supplier-pending'
+                    ? 'bg-slate-700 text-white'
+                    : 'bg-amber-100 text-amber-800'
+                )}
+              >
+                {pendingVendorAllocations.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveMode('recent-inward')}
+              className={classNames(
+                'px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-2',
+                activeMode === 'recent-inward'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              )}
+            >
+              <span>Recently Inwarded</span>
+              <span
+                className={classNames(
+                  'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
+                  activeMode === 'recent-inward'
+                    ? 'bg-slate-700 text-white'
+                    : 'bg-emerald-100 text-emerald-800'
+                )}
+              >
+                {recentlyReceived.length}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="flex-1">
+              <ErrorBanner message={error} />
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadData(false)}>
+              Retry
+            </Button>
+          </div>
+        )}
+
+        {/* Active-Only 5-Card KPI Strip */}
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMode('orders');
+              clearAllFilters();
+            }}
+            className={classNames(
+              'text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-slate-300 transition cursor-pointer',
+              activeMode === 'orders' && !hasActiveFilters
+                ? 'border-slate-400 ring-2 ring-slate-900/10'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <span>Active Orders</span>
+              <ClipboardList className="h-4 w-4 text-slate-400" />
+            </div>
+            <p className="mt-1.5 text-2xl font-black text-slate-900 font-mono">
+              {kpis.activeOrders}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">Planning &amp; In Progress</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMode('orders');
+              setSearchQuery('');
+              setStatusFilter('all');
+              setSelectedClientId('all');
+              setStepFilter('all');
+              setReadinessFilter('confirmed');
+              setBomFilter('all');
+            }}
+            className={classNames(
+              'text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-emerald-300 transition cursor-pointer',
+              activeMode === 'orders' && readinessFilter === 'confirmed'
+                ? 'border-emerald-400 ring-2 ring-emerald-500/25'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+              <span>Order Confirmed</span>
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            </div>
+            <p className="mt-1.5 text-2xl font-black text-emerald-700 font-mono">
+              {kpis.confirmedOrders}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">Confirmed by party</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMode('orders');
+              setSearchQuery('');
+              setStatusFilter('all');
+              setSelectedClientId('all');
+              setStepFilter('all');
+              setReadinessFilter('blocked');
+              setBomFilter('all');
+            }}
+            className={classNames(
+              'text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-rose-300 transition cursor-pointer',
+              activeMode === 'orders' && readinessFilter === 'blocked'
+                ? 'border-rose-400 ring-2 ring-rose-500/25'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-rose-700">
+              <span>Blocked &quot;No&quot; Steps</span>
+              <ShieldAlert className="h-4 w-4 text-rose-600" />
+            </div>
+            <p className="mt-1.5 text-2xl font-black text-rose-700 font-mono">
+              {kpis.blockedStepsCount}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">Click to filter blockers</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMode('orders');
+              setSearchQuery('');
+              setStatusFilter('all');
+              setSelectedClientId('all');
+              setStepFilter('all');
+              setBomFilter('pending_bom');
+              setReadinessFilter('all');
+            }}
+            className={classNames(
+              'text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-amber-300 transition cursor-pointer',
+              activeMode === 'orders' && bomFilter === 'pending_bom'
+                ? 'border-amber-400 ring-2 ring-amber-500/25'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-amber-700">
+              <span>Pending BOM Items</span>
+              <Clock className="h-4 w-4 text-amber-600" />
+            </div>
+            <p className="mt-1.5 text-2xl font-black text-amber-700 font-mono">
+              {kpis.pendingBomItems}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">Awaiting inwarding</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSupplierUrgencyFilter('overdue');
+              setSupplierUrgencyNonce((n) => n + 1);
+              setActiveMode('supplier-pending');
+            }}
+            className={classNames(
+              'col-span-2 md:col-span-1 text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-rose-300 transition cursor-pointer',
+              activeMode === 'supplier-pending'
+                ? 'border-rose-400 ring-2 ring-rose-500/25'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-600">
+              <span>Overdue Vendor</span>
+              <AlertTriangle
+                className={classNames(
+                  'h-4 w-4',
+                  kpis.overdueVendorItems > 0 ? 'text-rose-600' : 'text-slate-400'
+                )}
+              />
+            </div>
+            <p
+              className={classNames(
+                'mt-1.5 text-2xl font-black font-mono',
+                kpis.overdueVendorItems > 0 ? 'text-rose-600' : 'text-slate-900'
+              )}
+            >
+              {kpis.overdueVendorItems}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">Open supplier queue &rarr;</p>
+          </button>
+        </div>
+
+        {/* Workspace Mode Body */}
+        {loading ? (
+          <TableSkeleton rows={6} cols={5} />
+        ) : activeMode === 'supplier-pending' ? (
+          <PendingBySupplierPanel
+            items={pendingVendorAllocations}
+            suppliers={suppliers}
+            clients={sortedClients}
+            itemsCatalog={items}
+            canEditOrders={canEditOrders}
+            canAccessClients={canAccessView('clients')}
+            initialVendorId={initialVendorId}
+            initialOrderId={initialOrderId}
+            initialClientId={initialClientId}
+            initialUrgencyFilter={supplierUrgencyFilter}
+            urgencyFilterNonce={supplierUrgencyNonce}
+            navKey={navKey}
+            onFocusOrder={handleFocusOrder}
+            onOpenClient={(clientId) => onViewChange?.('clients', { clientId })}
+            onInitiateReceive={(alloc) => {
+              const parentOrder = orders.find((o) => o.id === alloc.order_id) ?? null;
+              handleRequestReceive(alloc, parentOrder, undefined, 'initiate');
+            }}
+            onOpenCustomReceive={(alloc) => {
+              const parentOrder = orders.find((o) => o.id === alloc.order_id) ?? null;
+              handleRequestReceive(alloc, parentOrder, undefined, 'custom');
+            }}
+            onBulkReceive={executeBulkVendorReceive}
+            onReassignVendor={(allocationId, vendorId) =>
+              handleAllocationFieldChange(allocationId, 'vendor_id', vendorId)
+            }
+            onItemsCreated={registerCreatedItems}
+            onPrintVendorSheet={(groups, totalPendingCount) =>
+              triggerPrint({ mode: 'vendor_pending', groups, totalPendingCount })
+            }
+          />
+        ) : activeMode === 'recent-inward' ? (
+          <RecentlyInwardedPanel
+            items={recentlyReceived}
+            sourceFilter={recentSourceFilter}
+            onSourceFilterChange={setRecentSourceFilter}
+            canReverseAllocation={canReverseAllocation}
+            canAccessItems={canAccessView('items')}
+            onFocusOrder={handleFocusOrder}
+            onNavigateToBatch={(batchNo) =>
+              onViewChange?.('items', { batchId: batchNo, activeTab: 'batches' })
+            }
+            onRevert={(alloc) =>
+              setRevertModalTarget({
+                alloc,
+                orderStatus: alloc.order?.status,
+                orderNo: alloc.order?.order_no,
+              })
+            }
+          />
+        ) : (
+          /* Mode 1: Orders & Contextual Follow-Ups */
+          <div className="space-y-4">
+            {/* Unified Filter Bar */}
+            <Card className="p-4 space-y-3 bg-white/95 border border-slate-200/80 shadow-xs rounded-2xl">
+              <div className="flex flex-col lg:flex-row gap-3 lg:items-center lg:justify-between">
+                <div className="flex-1 max-w-lg">
+                  <SearchInput
+                    value={searchQuery}
+                    onChange={setSearchQuery}
+                    placeholder="Search Order #, product, client, BOM component, or follow-up note..."
+                  />
                 </div>
 
-                {/* Order Summary Header */}
-                <div className="p-4 sm:p-5 bg-gradient-to-r from-slate-50/70 via-white to-slate-50/40 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div className="flex items-start sm:items-center gap-3.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 text-xs font-semibold text-slate-600 gap-0.5">
                     <button
                       type="button"
-                      className="mt-0.5 sm:mt-0 p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg transition"
-                      onClick={() => toggleOrderExpand(order.id)}
-                      title={isExpanded ? 'Collapse BOM Matrix' : 'Expand BOM Matrix'}
+                      className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                        statusFilter === 'all'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'hover:text-slate-900'
+                      }`}
+                      onClick={() => setStatusFilter('all')}
                     >
-                      {isExpanded ? (
-                        <ChevronUp className="h-5 w-5 text-slate-700" />
-                      ) : (
-                        <ChevronDown className="h-5 w-5 text-slate-700" />
-                      )}
+                      {hasArchivedLoaded ? 'All Loaded' : 'All Active'} ({orders.length})
                     </button>
-
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-bold bg-slate-900 text-white px-2.5 py-0.5 rounded-lg tracking-wide shadow-xs">
-                          {order.order_no}
-                        </span>
-
-                        <h3 className="text-base font-bold text-slate-900">{order.product_name}</h3>
-
-                        <span
-                          className={`text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
-                            order.status === 'in_progress'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {order.status === 'in_progress' ? 'In Progress' : 'Planning'}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-xs text-slate-600">
-                        <span className="flex items-center gap-1">
-                          <Package className="h-3.5 w-3.5 text-slate-400" />
-                          <span className="font-semibold text-slate-800 font-mono">
-                            {order.total_qty.toLocaleString()}
-                          </span>{' '}
-                          units
-                        </span>
-
-                        {order.due_date && (
-                          <span className="flex items-center gap-1">
-                            <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                            Target: <span className="font-medium text-slate-800">{formatDate(order.due_date)}</span>
-                          </span>
-                        )}
-
-                        <span className="text-slate-400">
-                          Created {formatDate(order.created_at)}
-                        </span>
-                      </div>
-
-                      {/* Variant Badges */}
-                      {Array.isArray(order.variants) && order.variants.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                          <span className="text-[11px] text-slate-500 font-medium">Variants:</span>
-                          {order.variants.map((variant, idx) => (
-                            <span
-                              key={idx}
-                              className="text-[11px] font-medium bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200/80"
-                            >
-                              {String(variant)}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                        statusFilter === 'planning'
+                          ? 'bg-white text-amber-700 shadow-sm'
+                          : 'hover:text-slate-900'
+                      }`}
+                      onClick={() => setStatusFilter('planning')}
+                    >
+                      Planning ({orders.filter((o) => o.status === 'planning').length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                        statusFilter === 'in_progress'
+                          ? 'bg-white text-emerald-700 shadow-sm'
+                          : 'hover:text-slate-900'
+                      }`}
+                      onClick={() => setStatusFilter('in_progress')}
+                    >
+                      In Progress ({orders.filter((o) => o.status === 'in_progress').length})
+                    </button>
+                    {hasCompletedLoaded && (
+                      <button
+                        type="button"
+                        className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                          statusFilter === 'completed'
+                            ? 'bg-white text-emerald-800 shadow-sm'
+                            : 'hover:text-slate-900'
+                        }`}
+                        onClick={() => setStatusFilter('completed')}
+                      >
+                        Completed ({orders.filter((o) => o.status === 'completed').length})
+                      </button>
+                    )}
+                    {hasCancelledLoaded && (
+                      <button
+                        type="button"
+                        className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                          statusFilter === 'cancelled'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'hover:text-slate-900'
+                        }`}
+                        onClick={() => setStatusFilter('cancelled')}
+                      >
+                        Cancelled ({orders.filter((o) => o.status === 'cancelled').length})
+                      </button>
+                    )}
                   </div>
 
-                  {/* Actions */}
-                  <div className="flex flex-wrap items-center gap-3 lg:justify-end">
-                    {canAccessView('follow-up') && onViewChange && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onViewChange('follow-up', { orderId: order.id })}
-                        title="Open 15-step Order Follow Up checklist"
-                      >
-                        <ListChecks className="h-4 w-4" />
-                        Follow Up
-                      </Button>
-                    )}
-
-                    {/* Print Job Card Button */}
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        setPrintOrder(order);
-                        setTimeout(() => {
-                          window.print();
-                        }, 250);
-                      }}
-                      title="Print Job Card traveler sheet"
+                  <div className="flex items-center gap-1 border-l border-slate-200 pl-2">
+                    <button
+                      type="button"
+                      className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer font-medium"
+                      onClick={() => expandOrders(filteredOrders.map((o) => o.id))}
                     >
-                      <Printer className="h-4 w-4" />
-                      Job Card
-                    </Button>
-
-                    {/* Complete Order Button */}
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      className={allReceived ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : ''}
-                      onClick={() => setCompleteModalOrder(order)}
-                      title="Complete order and move to history"
+                      Expand All
+                    </button>
+                    <button
+                      type="button"
+                      className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer font-medium"
+                      onClick={collapseAllOrders}
                     >
-                      <CheckCircle2 className="h-4 w-4" />
-                      Complete Order
-                    </Button>
-
-                    {/* Delete Button */}
-                    {canPerform('manage_orders') && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="!border-rose-200 !text-rose-600 hover:!bg-rose-50 hover:!border-rose-300 transition-colors"
-                        onClick={() => setDeleteModalOrder(order)}
-                        title="Delete production order and associated BOM allocations"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        Delete Order
-                      </Button>
-                    )}
+                      Collapse
+                    </button>
                   </div>
                 </div>
-
-                {/* Expanded BOM Matrix Table */}
-                {isExpanded && (
-                  <div className="p-4 sm:p-5 bg-slate-50/50">
-                    <div className="flex items-center justify-between mb-3">
-                      <div>
-                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                          <Layers className="h-3.5 w-3.5 text-indigo-600" />
-                          {allocations.length}-Component Bill of Materials (BOM)
-                        </h4>
-                        <p className="text-xs text-slate-500">
-                          Configure vendor assignments or stock allocation. Click status pill to toggle received.
-                        </p>
-                      </div>
-
-                      {pendingComponents > 0 ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
-                          <Clock className="h-3.5 w-3.5" />
-                          {pendingComponents} pending
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          All {allocations.length} Received
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
-                      <table className="w-full text-left text-xs border-collapse">
-                        <thead>
-                          <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200">
-                            <th className="py-2.5 px-3 w-10 text-center text-slate-400">#</th>
-                            <th className="py-2.5 px-3 w-36">Component</th>
-                            <th className="py-2.5 px-3 w-28">Source</th>
-                            <th className="py-2.5 px-3 w-28 text-center">Planned Qty</th>
-                            <th className="py-2.5 px-3 min-w-[160px]">Specification</th>
-                            <th className="py-2.5 px-3 min-w-[200px]">Warehouse SKU</th>
-                            <th className="py-2.5 px-3 min-w-[180px]">Assigned Supplier</th>
-                            <th className="py-2.5 px-3 w-28 text-center">Expected Due</th>
-                            <th className="py-2.5 px-3 w-28">Location</th>
-                            <th className="py-2.5 px-3 w-32 text-center">Status</th>
-                            <th className="py-2.5 px-2 w-10 text-center"></th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {sortAllocations(allocations).map((alloc, idx) => {
-                              const isReceived = alloc.status === 'received';
-                              const isService = /printing|coating|stamping|metalliz|emboss/i.test(alloc.component_name);
-                              const assignedItem = items.find((i) => i.id === alloc.stock_item_id);
-
-                              return (
-                                <tr
-                                  key={alloc.id}
-                                  className={`transition-colors ${
-                                    isReceived ? 'bg-emerald-50/30' : 'hover:bg-slate-50/80'
-                                  }`}
-                                >
-                                  {/* 1. # */}
-                                  <td className="py-2 px-3 text-center text-slate-400 font-mono">
-                                    {idx + 1}
-                                  </td>
-
-                                  {/* 2. Component Name with In-Row '+' Duplicate Button */}
-                                  <td className="py-2 px-3">
-                                    <div className="flex items-center justify-between gap-1.5">
-                                      <span className="font-semibold text-slate-900">{alloc.component_name}</span>
-                                      {canPerform('manage_orders') && order.status !== 'completed' && (
-                                        <button
-                                          type="button"
-                                          disabled={duplicatingAllocId === alloc.id}
-                                          onClick={() => handleDuplicateComponentRow(order.id, alloc)}
-                                          className={`shrink-0 p-1 rounded-md text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 border border-transparent hover:border-indigo-200 transition-colors shadow-2xs cursor-pointer group ${
-                                            duplicatingAllocId === alloc.id ? 'opacity-50 cursor-wait' : ''
-                                          }`}
-                                          title={`Add another ${alloc.component_name} line`}
-                                          aria-label={`Add another ${alloc.component_name} line`}
-                                        >
-                                          <Plus
-                                            className={`h-3.5 w-3.5 transition-transform ${
-                                              duplicatingAllocId === alloc.id ? 'animate-spin' : 'group-hover:scale-110'
-                                            }`}
-                                          />
-                                        </button>
-                                      )}
-                                    </div>
-                                  </td>
-
-                                  {/* 3. Source Toggle (Vendor vs Stock) */}
-                                  <td className="py-2 px-3">
-                                    <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[11px] font-semibold">
-                                      <button
-                                        type="button"
-                                        disabled={isReceived || !canPerform('manage_orders')}
-                                        className={`px-2 py-0.5 rounded-md transition ${
-                                          alloc.source === 'vendor'
-                                            ? 'bg-indigo-600 text-white shadow-2xs'
-                                            : 'text-slate-600 hover:text-slate-900'
-                                        } ${isReceived ? 'cursor-not-allowed opacity-75' : ''}`}
-                                        onClick={() =>
-                                          handleAllocationFieldChange(alloc.id, 'source', 'vendor')
-                                        }
-                                      >
-                                        Vendor
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isReceived || !canPerform('manage_orders')}
-                                        className={`px-2 py-0.5 rounded-md transition ${
-                                          alloc.source === 'stock'
-                                            ? 'bg-emerald-600 text-white shadow-2xs'
-                                            : 'text-slate-600 hover:text-slate-900'
-                                        } ${isReceived ? 'cursor-not-allowed opacity-75' : ''}`}
-                                        onClick={() =>
-                                          handleAllocationFieldChange(alloc.id, 'source', 'stock')
-                                        }
-                                      >
-                                        Stock
-                                      </button>
-                                    </div>
-                                  </td>
-
-                                  {/* 4. Reactive Keyed Planned Quantity */}
-                                  <td className="py-2 px-3 text-center">
-                                    <div className="inline-flex items-center justify-center gap-1">
-                                      <input
-                                        key={`${alloc.id}-${alloc.qty ?? order.total_qty}`}
-                                        type="number"
-                                        min="1"
-                                        disabled={isReceived || !canPerform('manage_orders')}
-                                        defaultValue={alloc.qty || order.total_qty || 1}
-                                        className={`w-20 text-xs px-2 py-1 rounded border border-slate-200 bg-white font-mono text-center focus:border-indigo-500 ${
-                                          isReceived ? 'bg-slate-50 text-slate-500 cursor-not-allowed' : ''
-                                        }`}
-                                        onBlur={(e) => {
-                                          const val = parseInt(e.target.value, 10);
-                                          if (val > 0 && val !== alloc.qty) {
-                                            handleAllocationFieldChange(alloc.id, 'qty', val);
-                                          }
-                                        }}
-                                      />
-                                      {assignedItem?.unit && (
-                                        <span className="text-[10px] text-slate-400 font-mono" title={`Unit: ${assignedItem.unit}`}>
-                                          {assignedItem.unit}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </td>
-
-                                  {/* 5. Specification / Details */}
-                                  <td className="py-2 px-3">
-                                    <input
-                                      id={`alloc-spec-${alloc.id}`}
-                                      type="text"
-                                      defaultValue={alloc.description || ''}
-                                      placeholder="e.g. Amber 100ml bottle"
-                                      disabled={!canPerform('manage_orders')}
-                                      className="w-full text-xs px-2 py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-                                      onBlur={(e) => {
-                                        if (e.target.value !== (alloc.description || '')) {
-                                          handleAllocationFieldChange(alloc.id, 'description', e.target.value.trim() || null);
-                                        }
-                                      }}
-                                    />
-                                  </td>
-
-                                  {/* 6. Dedicated Warehouse SKU Selector */}
-                                  <td className="py-2 px-3">
-                                    {isService ? (
-                                      <span className="text-[11px] text-emerald-700 font-medium">
-                                        ✓ Service Milestone
-                                      </span>
-                                    ) : (
-                                      <div className="flex items-center gap-1.5">
-                                        <select
-                                          className="w-full text-xs px-2 py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 text-slate-800"
-                                          value={alloc.stock_item_id || ''}
-                                          disabled={isReceived || !canPerform('manage_orders')}
-                                          onChange={(e) => {
-                                            if (e.target.value === '__CREATE_NEW_SKU__') {
-                                              handleOpenNewSkuModal(alloc);
-                                            } else {
-                                              handleAllocationFieldChange(alloc.id, 'stock_item_id', e.target.value || null);
-                                            }
-                                          }}
-                                        >
-                                          <option value="">-- Select Catalog SKU --</option>
-                                          {canPerform('manage_orders') && !isReceived && (
-                                            <option value="__CREATE_NEW_SKU__" className="text-indigo-600 font-semibold bg-indigo-50/50">
-                                              + Create New SKU...
-                                            </option>
-                                          )}
-                                          {items.map((i) => (
-                                            <option key={i.id} value={i.id}>
-                                              {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
-                                            </option>
-                                          ))}
-                                        </select>
-                                        {canPerform('manage_orders') && !isReceived && (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleOpenNewSkuModal(alloc)}
-                                            className="shrink-0 p-1.5 rounded border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 transition-colors shadow-2xs cursor-pointer"
-                                            title={`Create and link new SKU for ${alloc.component_name}`}
-                                            aria-label={`Create new SKU for ${alloc.component_name}`}
-                                          >
-                                            <Plus className="h-3.5 w-3.5" />
-                                          </button>
-                                        )}
-                                      </div>
-                                    )}
-                                  </td>
-
-                                  {/* 7. Dedicated Supplier Selector */}
-                                  <td className="py-2 px-3">
-                                    <select
-                                      className={`w-full text-xs px-2 py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 text-slate-800 ${
-                                        alloc.source === 'stock' ? 'opacity-60 bg-slate-50 cursor-not-allowed' : ''
-                                      }`}
-                                      value={alloc.vendor_id || ''}
-                                      disabled={alloc.source === 'stock' || isReceived || !canPerform('manage_orders')}
-                                      onChange={(e) =>
-                                        handleAllocationFieldChange(alloc.id, 'vendor_id', e.target.value || null)
-                                      }
-                                    >
-                                      <option value="">-- Select Supplier --</option>
-                                      {suppliers.map((s) => (
-                                        <option key={s.id} value={s.id}>
-                                          {s.name} {s.contact ? `(${s.contact})` : ''}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </td>
-
-                                  {/* 8. Expected Due Date */}
-                                  <td className="py-2 px-3 text-center">
-                                    <input
-                                      type="date"
-                                      defaultValue={alloc.timeline || ''}
-                                      disabled={!canPerform('manage_orders')}
-                                      className="text-xs px-2 py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 font-mono text-slate-800"
-                                      onBlur={(e) => {
-                                        if (e.target.value !== (alloc.timeline || '')) {
-                                          handleAllocationFieldChange(alloc.id, 'timeline', e.target.value || null);
-                                        }
-                                      }}
-                                    />
-                                  </td>
-
-                                  {/* 9. Location */}
-                                  <td className="py-2 px-3">
-                                    <input
-                                      type="text"
-                                      defaultValue={alloc.location || 'Raw Stock Bay A'}
-                                      disabled={isReceived || !canPerform('manage_orders')}
-                                      placeholder="Raw Stock Bay A"
-                                      className="w-full text-xs px-2 py-1 rounded border border-slate-200 bg-white focus:border-indigo-500"
-                                      onBlur={(e) => {
-                                        if (e.target.value !== (alloc.location || '')) {
-                                          handleAllocationFieldChange(alloc.id, 'location', e.target.value.trim() || null);
-                                        }
-                                      }}
-                                    />
-                                  </td>
-
-                                  {/* 10. Status 1-Click Toggle */}
-                                  <td className="py-2 px-3 text-center">
-                                    {(!isReceived && !canPerform('manage_orders')) || (isReceived && !canPerform('reverse_allocation')) ? (
-                                      <span
-                                        className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold opacity-75 cursor-not-allowed ${
-                                          isReceived
-                                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                            : 'bg-amber-100 text-amber-800 border border-amber-300'
-                                        }`}
-                                        title="Permission restricted"
-                                      >
-                                        {isReceived ? (
-                                          <>
-                                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                                            Received
-                                          </>
-                                        ) : (
-                                          <>
-                                            <Clock className="h-3.5 w-3.5 text-amber-600" />
-                                            Pending
-                                          </>
-                                        )}
-                                      </span>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all shadow-2xs cursor-pointer ${
-                                          isReceived
-                                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200 border border-emerald-300'
-                                            : 'bg-amber-100 text-amber-800 hover:bg-amber-200 border border-amber-300'
-                                        }`}
-                                        onClick={() => handleToggleAllocationStatus(alloc)}
-                                        title={isReceived ? 'Click to revert to pending' : 'Click to mark as received'}
-                                      >
-                                        {isReceived ? (
-                                          <>
-                                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                                            Received
-                                          </>
-                                        ) : (
-                                          <>
-                                            <Clock className="h-3.5 w-3.5 text-amber-600" />
-                                            Pending
-                                          </>
-                                        )}
-                                      </button>
-                                    )}
-                                  </td>
-
-                                  {/* 11. Delete Row Action */}
-                                  <td className="py-2 px-2 text-center">
-                                    {isAllocationDeletable(alloc, allocations) && canPerform('manage_orders') && order.status !== 'completed' && (
-                                      <button
-                                        type="button"
-                                        disabled={isReceived}
-                                        onClick={() => handleDeleteAllocationRow(alloc.id, alloc.component_name)}
-                                        className={`p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition ${
-                                          isReceived ? 'opacity-30 cursor-not-allowed' : ''
-                                        }`}
-                                        title={isReceived ? 'Cannot delete received allocation' : 'Delete component row'}
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </button>
-                                    )}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {/* Add Custom Component Row */}
-                    {canPerform('manage_orders') && (
-                      <div className="mt-3 flex items-center gap-2">
-                        <input
-                          type="text"
-                          placeholder="+ Add custom component name (e.g. Pump, Ribbon)..."
-                          className="text-xs px-3 py-1.5 rounded-lg border border-slate-200 bg-white w-64 focus:border-indigo-500"
-                          value={newRowComponent[order.id] || ''}
-                          onChange={(e) =>
-                            setNewRowComponent((prev) => ({
-                              ...prev,
-                              [order.id]: e.target.value,
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              handleAddCustomRow(order.id);
-                            }
-                          }}
-                        />
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => handleAddCustomRow(order.id)}
-                        >
-                          <Plus className="h-4 w-4" />
-                          Add Row
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </Card>
-            );
-          })}
-        </div>
-      )}
-
-      {/* CREATE MULTI-ORDER BATCH MODAL */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-xl max-w-4xl w-full max-h-[90vh] flex flex-col border border-slate-200 animate-in fade-in zoom-in-95 overflow-hidden">
-            {/* Modal Header */}
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-              <div>
-                <h3 className="text-lg font-bold text-slate-900">
-                  Create Production Orders (Multi-Order Batch Builder)
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Configure multiple product orders under one client in a single batch. Each order automatically seeds 10 BOM allocations.
-                </p>
               </div>
-              <button
-                type="button"
-                className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg hover:bg-slate-100"
-                onClick={() => setShowCreateModal(false)}
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
 
-            <form onSubmit={handleCreateBatchOrder} className="flex flex-col flex-1 overflow-hidden">
-              {/* Client Selector (Sticky Top) */}
-              <div className="p-5 border-b border-slate-100 bg-white">
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                    Select Client <span className="text-rose-500">*</span>
-                  </label>
+              <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 text-xs">
+                <select
+                  className={`${inputClass} w-auto min-w-[165px] py-1.5 text-xs`}
+                  value={selectedClientId}
+                  onChange={(e) => setSelectedClientId(e.target.value)}
+                  aria-label="Filter by Client"
+                >
+                  <option value="all">All Clients ({clients.length})</option>
+                  {sortedClients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} {c.company_name ? `(${c.company_name})` : ''}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  className={`${inputClass} w-auto min-w-[165px] py-1.5 text-xs`}
+                  value={readinessFilter}
+                  onChange={(e) => setReadinessFilter(e.target.value as FollowUpReadinessFilter)}
+                  aria-label="Filter by Follow-Up Readiness"
+                >
+                  <option value="all">All Readiness States</option>
+                  <option value="confirmed">Order Confirmed</option>
+                  <option value="unconfirmed">Unconfirmed Party</option>
+                  <option value="blocked">Has &quot;No&quot; Blockers</option>
+                  <option value="pending">Pending Steps</option>
+                  <option value="ready">All &quot;Yes&quot; Ready</option>
+                </select>
+
+                <select
+                  className={`${inputClass} w-auto min-w-[190px] py-1.5 text-xs`}
+                  value={stepFilter}
+                  onChange={(e) => setStepFilter(e.target.value)}
+                  aria-label="Filter by Stalled Follow-Up Step"
+                >
+                  <option value="all">All Follow-Up Steps</option>
+                  {normalizedStages.map((st) => (
+                    <option key={st.id} value={st.step_key}>
+                      Stalled: #{st.sort_order} {st.label}
+                    </option>
+                  ))}
+                </select>
+
+                <label className="inline-flex items-center gap-1.5 text-slate-600 font-medium cursor-pointer ml-1">
+                  <input
+                    type="checkbox"
+                    checked={includeCompleted}
+                    onChange={(e) => setIncludeCompleted(e.target.checked)}
+                    className="rounded border-slate-300 text-slate-900"
+                  />
+                  Include Completed
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 text-slate-600 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeCancelled}
+                    onChange={(e) => setIncludeCancelled(e.target.checked)}
+                    className="rounded border-slate-300 text-slate-900"
+                  />
+                  Include Cancelled
+                </label>
+
+                {bomFilter === 'pending_bom' && (
                   <button
                     type="button"
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 hover:underline cursor-pointer"
+                    onClick={() => setBomFilter('all')}
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-1 text-[11px] font-bold hover:bg-amber-200 transition cursor-pointer"
+                    title="Clear Pending BOM Items filter"
+                  >
+                    <span>Pending BOM Items Only</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="ml-auto text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+                  >
+                    Clear All Filters
+                  </button>
+                )}
+              </div>
+            </Card>
+
+            {/* Orders List */}
+            {filteredOrders.length === 0 ? (
+              <EmptyState
+                icon={ClipboardList}
+                title="No production orders found"
+                description={
+                  hasActiveFilters
+                    ? 'No orders match your filter criteria. Try clearing filters.'
+                    : 'Create your first production order to track BOM materials, follow-ups, and direct inventory inwarding.'
+                }
+                action={
+                  hasActiveFilters ? (
+                    <Button variant="secondary" onClick={clearAllFilters}>
+                      Clear All Filters
+                    </Button>
+                  ) : canEditOrders ? (
+                    <Button variant="primary" onClick={handleOpenCreateModal}>
+                      <Plus className="h-4 w-4" />
+                      Create Production Order
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <div className="space-y-4">
+                {filteredOrders.map((order) => (
+                  <UnifiedOrderCard
+                    key={order.id}
+                    order={order}
+                    isExpanded={expandedOrderIds.has(order.id)}
+                    items={items}
+                    suppliers={suppliers}
+                    canEditOrders={canEditOrders}
+                    canEditFollowUps={canEditFollowUps}
+                    canAllocateStockBom={canAllocateStockBom}
+                    canReverseAllocation={canReverseAllocation}
+                    canAccessView={canAccessView}
+                    duplicatingAllocId={duplicatingAllocId}
+                    onToggleExpand={toggleOrderExpand}
+                    onViewChange={onViewChange}
+                    onStepStatusChange={handleStepStatusChange}
+                    onStepMessageSave={handleStepMessageSave}
+                    onAllocationFieldChange={handleAllocationFieldChange}
+                    onDuplicateAllocationRow={handleDuplicateAllocationRow}
+                    onAddCustomRow={handleAddCustomAllocationRow}
+                    onDeleteAllocationRow={handleDeleteAllocationRow}
+                    onAddBatchDetail={handleAddBatchDetail}
+                    onUpdateBatchDetail={handleUpdateBatchDetail}
+                    onDeleteBatchDetail={handleDeleteBatchDetail}
+                    onInitiateReceive={(alloc, ord, drafts) =>
+                      handleRequestReceive(alloc, ord, drafts, 'initiate')
+                    }
+                    onOpenCustomReceive={(alloc, ord, drafts) =>
+                      handleRequestReceive(alloc, ord, drafts, 'custom')
+                    }
+                    onRevertAllocation={(alloc, status) =>
+                      setRevertModalTarget({
+                        alloc,
+                        orderStatus: status,
+                        orderNo: order.order_no,
+                      })
+                    }
+                    onOpenNewSkuModal={setSkuTargetAllocation}
+                    onCopySummary={handleCopySummary}
+                    onPrintOrder={(targetOrder, mode) =>
+                      triggerPrint({ mode, order: targetOrder })
+                    }
+                    onInitFollowUpSteps={handleInitFollowUpSteps}
+                    onRequestEditOrder={openEditOrderModal}
+                    onRequestCompleteOrder={setCompleteModalOrder}
+                    onRequestCancelOrder={setCancelModalOrder}
+                    onRequestReopenOrder={setReopenModalOrder}
+                    onRequestRepeatOrder={setRepeatModalOrder}
+                    onRequestDeleteOrder={setDeleteModalOrder}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* CREATE MULTI-ORDER BATCH MODAL */}
+        <Modal
+          isOpen={showCreateModal}
+          onClose={() => setShowCreateModal(false)}
+          loading={creatingBatch}
+          title="Create Production Orders (Multi-Order Batch Builder)"
+          maxWidthClass="max-w-4xl"
+        >
+          <p className="text-xs text-slate-500 -mt-2 mb-4">
+            Configure one or more product orders under a single client. Each order automatically
+            seeds BOM component rows and follow-up checkpoints.
+          </p>
+
+          <form onSubmit={handleCreateBatchOrderSubmit} className="space-y-4">
+            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="batch-client-select"
+                  className="text-xs font-bold text-slate-700 uppercase tracking-wider"
+                >
+                  Select Client <span className="text-rose-500">*</span>
+                </label>
+                {canManageClients && (
+                  <button
+                    type="button"
+                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 hover:underline cursor-pointer min-h-[36px] sm:min-h-0"
                     onClick={() => {
                       setQuickClientName('');
                       setQuickClientCompany('');
@@ -1688,408 +1263,821 @@ export function OrdersView({ initialOrderId, initialClientId, onViewChange }: Or
                     <UserPlus className="h-3.5 w-3.5" />
                     + Quick Add Client
                   </button>
-                </div>
-                <select
-                  className={inputClass}
-                  value={batchClientId}
-                  onChange={(e) => setBatchClientId(e.target.value)}
-                  required
-                >
-                  <option value="">-- Choose Client --</option>
-                  {clients.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.company_name ? `(${c.company_name})` : ''}
-                    </option>
-                  ))}
-                </select>
+                )}
               </div>
+              <select
+                id="batch-client-select"
+                className={inputClass}
+                value={batchClientId}
+                onChange={(e) => setBatchClientId(e.target.value)}
+                required
+              >
+                <option value="">-- Choose Client --</option>
+                {sortedClients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} {c.company_name ? `(${c.company_name})` : ''}
+                    {c.status === 'inactive' ? ' [Inactive]' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-              {/* Scrollable Order Batch Lines */}
-              <div className="p-5 overflow-y-auto space-y-4 flex-1 bg-slate-50/40">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                    Order Batch Lines ({batchItems.length})
-                  </h4>
-                  <span className="text-xs text-slate-500">
-                    Sequential advisory lock ensures contiguous order numbering
-                  </span>
-                </div>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                      Order Batch Lines ({batchItems.length})
+                    </h4>
+                    <span className="text-xs text-slate-500">
+                      Sequential advisory lock ensures contiguous order numbering
+                    </span>
+                  </div>
 
-                {batchItems.map((item, idx) => (
-                  <div
-                    key={item.tempId}
-                    className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs space-y-3 transition-all hover:border-slate-300"
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
-                          Line #{idx + 1}
-                        </span>
-                        {item.error && (
-                          <span className="text-xs text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
-                            ⚠️ {item.error}
+                  {batchItems.map((item, idx) => (
+                    <div
+                      key={item.tempId}
+                      className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs space-y-3"
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
+                            Line #{idx + 1}
                           </span>
-                        )}
-                      </div>
+                          {item.error && (
+                            <span className="text-xs text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
+                              ⚠️ {item.error}
+                            </span>
+                          )}
+                        </div>
 
-                      <div className="flex items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="text-slate-600 hover:text-slate-900"
-                          onClick={() => handleDuplicateBatchItem(idx)}
-                          title="Duplicate this order line"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          Duplicate
-                        </Button>
-                        {batchItems.length > 1 && (
+                        <div className="flex items-center gap-1">
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
-                            onClick={() => handleRemoveBatchItem(idx)}
-                            title="Remove this order line"
+                            onClick={() => {
+                              const next = [...batchItems];
+                              next.splice(idx + 1, 0, {
+                                ...item,
+                                tempId: crypto.randomUUID(),
+                                variants: [...item.variants],
+                                variantInput: '',
+                                status: 'idle',
+                                error: undefined,
+                              });
+                              setBatchItems(next);
+                            }}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Remove
+                            <Copy className="h-3.5 w-3.5" />
+                            Duplicate
                           </Button>
-                        )}
+                          {batchItems.length > 1 && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
+                              onClick={() =>
+                                setBatchItems(batchItems.filter((_, i) => i !== idx))
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Remove
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      <div className="md:col-span-2">
-                        <Field label="Product Name" required>
-                          <input
-                            type="text"
-                            className={inputClass}
-                            placeholder="e.g. Royal Oud Extrait de Parfum"
-                            value={item.product_name}
-                            onChange={(e) => handleBatchItemChange(idx, 'product_name', e.target.value)}
-                            required
-                          />
-                        </Field>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <div className="md:col-span-2">
+                          <Field label="Product Name" required>
+                            <input
+                              type="text"
+                              className={inputClass}
+                              placeholder="e.g. Royal Oud Extrait de Parfum"
+                              value={item.product_name}
+                              onChange={(e) =>
+                                setBatchItems((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx ? { ...it, product_name: e.target.value } : it
+                                  )
+                                )
+                              }
+                              required
+                            />
+                          </Field>
+                        </div>
+
+                        <div>
+                          <Field label="Total Units" required>
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              className={inputClass}
+                              placeholder="e.g. 5000"
+                              value={item.total_qty}
+                              onChange={(e) =>
+                                setBatchItems((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx
+                                      ? {
+                                          ...it,
+                                          total_qty: e.target.value
+                                            ? parseInt(e.target.value, 10)
+                                            : '',
+                                        }
+                                      : it
+                                  )
+                                )
+                              }
+                              required
+                            />
+                          </Field>
+                        </div>
                       </div>
 
                       <div>
-                        <Field label="Total Units" required>
+                        <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                          <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                            Bottle Sizes / Variants
+                          </label>
+                          <div className="flex items-center gap-1">
+                            <span className="text-[11px] text-slate-400">Quick Add:</span>
+                            {PRESET_SIZES.map((sz) => (
+                              <button
+                                key={sz}
+                                type="button"
+                                onClick={() =>
+                                  setBatchItems((prev) =>
+                                    prev.map((it, i) =>
+                                      i === idx && !it.variants.includes(sz)
+                                        ? { ...it, variants: [...it.variants, sz] }
+                                        : it
+                                    )
+                                  )
+                                }
+                                className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer"
+                              >
+                                + {sz}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="flex gap-2">
                           <input
-                            type="number"
-                            min="1"
+                            type="text"
                             className={inputClass}
-                            placeholder="e.g. 5000"
-                            value={item.total_qty}
+                            placeholder="Type variant and press Enter or comma (e.g. 30ml, 50ml)"
+                            value={item.variantInput}
                             onChange={(e) =>
-                              handleBatchItemChange(
-                                idx,
-                                'total_qty',
-                                e.target.value ? parseInt(e.target.value, 10) : ''
+                              setBatchItems((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx ? { ...it, variantInput: e.target.value } : it
+                                )
                               )
                             }
-                            required
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ',') {
+                                e.preventDefault();
+                                setBatchItems((prev) =>
+                                  prev.map((it, i) => {
+                                    if (i !== idx) return it;
+                                    const val = it.variantInput.trim().replace(/^,+|,+$/g, '');
+                                    if (!val) return it;
+                                    const tokens = val
+                                      .split(',')
+                                      .map((t) => t.trim())
+                                      .filter(Boolean);
+                                    const unique = tokens.filter((t) => !it.variants.includes(t));
+                                    return {
+                                      ...it,
+                                      variants: [...it.variants, ...unique],
+                                      variantInput: '',
+                                    };
+                                  })
+                                );
+                              }
+                            }}
+                          />
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() =>
+                              setBatchItems((prev) =>
+                                prev.map((it, i) => {
+                                  if (i !== idx) return it;
+                                  const val = it.variantInput.trim().replace(/^,+|,+$/g, '');
+                                  if (!val) return it;
+                                  const tokens = val
+                                    .split(',')
+                                    .map((t) => t.trim())
+                                    .filter(Boolean);
+                                  const unique = tokens.filter((t) => !it.variants.includes(t));
+                                  return {
+                                    ...it,
+                                    variants: [...it.variants, ...unique],
+                                    variantInput: '',
+                                  };
+                                })
+                              )
+                            }
+                          >
+                            Add
+                          </Button>
+                        </div>
+
+                        {item.variants.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 mt-2">
+                            {item.variants.map((v) => (
+                              <span
+                                key={v}
+                                className="inline-flex items-center gap-1 text-xs font-semibold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-lg border border-indigo-200"
+                              >
+                                {v}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBatchItems((prev) =>
+                                      prev.map((it, i) =>
+                                        i === idx
+                                          ? {
+                                              ...it,
+                                              variants: it.variants.filter((vr) => vr !== v),
+                                            }
+                                          : it
+                                      )
+                                    )
+                                  }
+                                  className="hover:text-rose-600 cursor-pointer"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <Field label="Target Due Date">
+                          <input
+                            type="date"
+                            className={inputClass}
+                            value={item.due_date}
+                            onChange={(e) =>
+                              setBatchItems((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx ? { ...it, due_date: e.target.value } : it
+                                )
+                              )
+                            }
+                          />
+                        </Field>
+                        <Field label="Production Notes">
+                          <input
+                            type="text"
+                            className={inputClass}
+                            placeholder="Packaging guidelines, special bottling..."
+                            value={item.notes}
+                            onChange={(e) =>
+                              setBatchItems((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx ? { ...it, notes: e.target.value } : it
+                                )
+                              )
+                            }
                           />
                         </Field>
                       </div>
                     </div>
+                  ))}
 
-                    {/* Bottle Sizes / Variants */}
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                          Bottle Sizes / Variants
-                        </label>
-                        <div className="flex items-center gap-1">
-                          <span className="text-[11px] text-slate-400">Quick Add:</span>
-                          {PRESET_SIZES.map((sz) => (
-                            <button
-                              key={sz}
-                              type="button"
-                              onClick={() => handleBatchAddPresetVariant(idx, sz)}
-                              className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer"
-                            >
-                              + {sz}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          className={inputClass}
-                          placeholder="Type variant and press Enter or comma (e.g. 30ml, 50ml)"
-                          value={item.variantInput}
-                          onChange={(e) => handleBatchItemChange(idx, 'variantInput', e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ',') {
-                              e.preventDefault();
-                              handleBatchAddCustomVariant(idx);
-                            }
-                          }}
-                        />
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => handleBatchAddCustomVariant(idx)}
-                        >
-                          Add
-                        </Button>
-                      </div>
-
-                      {item.variants.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 mt-2">
-                          {item.variants.map((v) => (
-                            <span
-                              key={v}
-                              className="inline-flex items-center gap-1 text-xs font-semibold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-lg border border-indigo-200"
-                            >
-                              {v}
-                              <button
-                                type="button"
-                                onClick={() => handleBatchRemoveVariant(idx, v)}
-                                className="hover:text-rose-600 cursor-pointer"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <Field label="Target Due Date">
-                        <input
-                          type="date"
-                          className={inputClass}
-                          value={item.due_date}
-                          onChange={(e) => handleBatchItemChange(idx, 'due_date', e.target.value)}
-                        />
-                      </Field>
-
-                      <Field label="Production Notes">
-                        <input
-                          type="text"
-                          className={inputClass}
-                          placeholder="Packaging guidelines, special bottling..."
-                          value={item.notes}
-                          onChange={(e) => handleBatchItemChange(idx, 'notes', e.target.value)}
-                        />
-                      </Field>
-                    </div>
-                  </div>
-                ))}
-
-                {/* Add Another Line Button */}
-                <button
-                  type="button"
-                  onClick={handleAddBatchItem}
-                  className="w-full py-3 border-2 border-dashed border-indigo-200 hover:border-indigo-400 bg-white hover:bg-indigo-50/50 text-indigo-700 font-semibold rounded-xl text-sm flex items-center justify-center gap-2 transition cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" />
-                  + Add Another Order Line
-                </button>
-              </div>
-
-              {/* Modal Footer (Sticky Bottom) */}
-              <div className="p-4 border-t border-slate-100 bg-white flex flex-col sm:flex-row items-center justify-between gap-3">
-                <div className="text-xs text-slate-600">
-                  <span className="font-bold text-slate-800">
-                    {batchItems.length} Order{batchItems.length > 1 ? 's' : ''}
-                  </span>{' '}
-                  to Create • Total Volume:{' '}
-                  <span className="font-mono font-bold text-slate-900">
-                    {batchItems
-                      .reduce(
-                        (acc, itm) => acc + (typeof itm.total_qty === 'number' ? itm.total_qty : 0),
-                        0
-                      )
-                      .toLocaleString()}
-                  </span>{' '}
-                  Units • {batchItems.length * 10} BOM Material Allocations
+                  <button
+                    type="button"
+                    onClick={() => setBatchItems((prev) => [...prev, createEmptyBatchItem()])}
+                    className="w-full py-3 border-2 border-dashed border-indigo-200 hover:border-indigo-400 bg-white hover:bg-indigo-50/50 text-indigo-700 font-semibold rounded-xl text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    + Add Another Order Line
+                  </button>
                 </div>
 
-                <div className="flex items-center gap-2.5">
+                <div className="pt-4 border-t border-slate-100 bg-white flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <div className="text-xs text-slate-600">
+                    <span className="font-bold text-slate-800">
+                      {batchItems.length} Order{batchItems.length > 1 ? 's' : ''}
+                    </span>{' '}
+                    to Create &bull; Total Volume:{' '}
+                    <span className="font-mono font-bold text-slate-900">
+                      {batchItems
+                        .reduce(
+                          (acc, itm) =>
+                            acc + (typeof itm.total_qty === 'number' && Number.isFinite(itm.total_qty) ? itm.total_qty : 0),
+                          0
+                        )
+                        .toLocaleString()}
+                    </span>{' '}
+                    Units
+                  </div>
+
+                  <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => setShowCreateModal(false)}
+                      disabled={creatingBatch}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" variant="primary" loading={creatingBatch}>
+                      {creatingBatch && batchProgress
+                        ? `Creating Order ${batchProgress.current} of ${batchProgress.total}...`
+                        : `Create ${batchItems.length} Production Order${
+                            batchItems.length > 1 ? 's' : ''
+                          }`}
+                    </Button>
+                  </div>
+                </div>
+          </form>
+        </Modal>
+
+        {/* QUICK ADD CLIENT MODAL */}
+        <Modal
+          isOpen={showQuickClientModal}
+          onClose={() => setShowQuickClientModal(false)}
+          loading={creatingClient}
+          title="Quick Add Client"
+          maxWidthClass="max-w-md"
+          zIndexClass="z-[70]"
+        >
+          <p className="text-xs text-slate-500 -mt-2 mb-3">
+            Add client without leaving order creation
+          </p>
+          <form onSubmit={handleCreateQuickClientSubmit} className="space-y-3.5">
+            <Field label="Client Name" required>
+              <input
+                type="text"
+                className={inputClass}
+                placeholder="e.g. John Doe"
+                value={quickClientName}
+                onChange={(e) => setQuickClientName(e.target.value)}
+                required
+                autoFocus
+              />
+            </Field>
+            <Field label="Company / Brand Name">
+              <input
+                type="text"
+                className={inputClass}
+                placeholder="e.g. Maison de Luxe"
+                value={quickClientCompany}
+                onChange={(e) => setQuickClientCompany(e.target.value)}
+              />
+            </Field>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field label="Phone">
+                <input
+                  type="tel"
+                  className={inputClass}
+                  placeholder="+91 98765 43210"
+                  value={quickClientPhone}
+                  onChange={(e) => setQuickClientPhone(e.target.value)}
+                />
+              </Field>
+              <Field label="Email">
+                <input
+                  type="email"
+                  className={inputClass}
+                  placeholder="contact@brand.com"
+                  value={quickClientEmail}
+                  onChange={(e) => setQuickClientEmail(e.target.value)}
+                />
+              </Field>
+            </div>
+            <Field label="Packaging Preferences">
+              <input
+                type="text"
+                className={inputClass}
+                placeholder="e.g. Gold caps, velvet box lining"
+                value={quickClientPref}
+                onChange={(e) => setQuickClientPref(e.target.value)}
+              />
+            </Field>
+
+            <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={creatingClient}
+                onClick={() => setShowQuickClientModal(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" loading={creatingClient}>
+                Save &amp; Select
+              </Button>
+            </div>
+          </form>
+        </Modal>
+
+        {/* EDIT PRODUCTION ORDER MODAL */}
+        <Modal
+          isOpen={Boolean(editModalOrder)}
+          onClose={() => setEditModalOrder(null)}
+          loading={savingEdit}
+          title={editModalOrder ? `Edit Order ${editModalOrder.order_no}` : 'Edit Order'}
+          maxWidthClass="max-w-lg"
+        >
+          {editModalOrder && (
+            <form onSubmit={handleSaveEditOrder} className="space-y-4">
+              <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-600">
+                Client: <strong className="text-slate-900">{editModalOrder.client?.name || 'Client'}</strong>
+                <span className="mx-1.5 text-slate-400">&bull;</span>
+                Editing header preserves individual BOM component quantities.
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <Field label="Product Name" required>
+                    <input
+                      type="text"
+                      className={inputClass}
+                      value={editProductName}
+                      onChange={(e) => setEditProductName(e.target.value)}
+                      required
+                    />
+                  </Field>
+                </div>
+                <Field label="Total Units" required>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    className={inputClass}
+                    value={editTotalQty}
+                    onChange={(e) =>
+                      setEditTotalQty(e.target.value ? parseInt(e.target.value, 10) : '')
+                    }
+                    required
+                  />
+                </Field>
+              </div>
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                    Bottle Sizes / Variants
+                  </label>
+                  <div className="flex items-center gap-1">
+                    {PRESET_SIZES.map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() =>
+                          setEditVariants((prev) => (prev.includes(sz) ? prev : [...prev, sz]))
+                        }
+                        className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer"
+                      >
+                        + {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    className={inputClass}
+                    placeholder="Type variant and press Enter or comma"
+                    value={editVariantInput}
+                    onChange={(e) => setEditVariantInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ',') {
+                        e.preventDefault();
+                        setEditVariants((prev) => commitVariantTokens(prev, editVariantInput));
+                        setEditVariantInput('');
+                      }
+                    }}
+                  />
                   <Button
                     type="button"
                     variant="secondary"
-                    onClick={() => setShowCreateModal(false)}
-                    disabled={creatingBatch}
+                    size="sm"
+                    onClick={() => {
+                      setEditVariants((prev) => commitVariantTokens(prev, editVariantInput));
+                      setEditVariantInput('');
+                    }}
                   >
-                    Cancel
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    loading={creatingBatch}
-                  >
-                    {creatingBatch && batchProgress
-                      ? `Creating Order ${batchProgress.current} of ${batchProgress.total}...`
-                      : `Create ${batchItems.length} Production Order${batchItems.length > 1 ? 's' : ''}`}
+                    Add
                   </Button>
                 </div>
+                {editVariants.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {editVariants.map((v) => (
+                      <span
+                        key={v}
+                        className="inline-flex items-center gap-1 text-xs font-semibold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-lg border border-indigo-200"
+                      >
+                        {v}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditVariants((prev) => prev.filter((vr) => vr !== v))
+                          }
+                          className="hover:text-rose-600 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
-            </form>
-          </div>
-        </div>
-      )}
 
-      {/* QUICK ADD CLIENT MODAL */}
-      {showQuickClientModal && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setShowQuickClientModal(false);
-            }
-          }}
-        >
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full border border-slate-200 animate-in fade-in zoom-in-95">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Quick Add Client</h3>
-                <p className="text-xs text-slate-500">Add client without leaving the order creation flow</p>
-              </div>
-              <button
-                type="button"
-                className="text-slate-400 hover:text-slate-700 p-1"
-                onClick={() => setShowQuickClientModal(false)}
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateQuickClient} className="p-5 space-y-3.5">
-              <Field label="Client Name" required>
-                <input
-                  type="text"
-                  className={inputClass}
-                  placeholder="e.g. John Doe"
-                  value={quickClientName}
-                  onChange={(e) => setQuickClientName(e.target.value)}
-                  required
-                  autoFocus
-                />
-              </Field>
-
-              <Field label="Company / Brand Name">
-                <input
-                  type="text"
-                  className={inputClass}
-                  placeholder="e.g. Maison de Luxe"
-                  value={quickClientCompany}
-                  onChange={(e) => setQuickClientCompany(e.target.value)}
-                />
-              </Field>
-
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Phone">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Target Due Date">
                   <input
-                    type="tel"
+                    type="date"
                     className={inputClass}
-                    placeholder="+91 98765 43210"
-                    value={quickClientPhone}
-                    onChange={(e) => setQuickClientPhone(e.target.value)}
+                    value={editDueDate}
+                    onChange={(e) => setEditDueDate(e.target.value)}
                   />
                 </Field>
-                <Field label="Email">
+                <Field label="Production Notes">
                   <input
-                    type="email"
+                    type="text"
                     className={inputClass}
-                    placeholder="contact@brand.com"
-                    value={quickClientEmail}
-                    onChange={(e) => setQuickClientEmail(e.target.value)}
+                    placeholder="Packaging guidelines, special bottling..."
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
                   />
                 </Field>
               </div>
 
-              <Field label="Packaging Preferences">
+              <label className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 cursor-pointer">
                 <input
-                  type="text"
-                  className={inputClass}
-                  placeholder="e.g. Gold caps, velvet box lining"
-                  value={quickClientPref}
-                  onChange={(e) => setQuickClientPref(e.target.value)}
+                  type="checkbox"
+                  checked={editSyncPendingBomQty}
+                  onChange={(e) => setEditSyncPendingBomQty(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-indigo-600"
                 />
-              </Field>
+                <span>
+                  <strong className="text-slate-900">Sync pending BOM quantities</strong> to the
+                  updated Total Units (already-received BOM rows remain untouched)
+                </span>
+              </label>
 
               <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
-                  onClick={() => setShowQuickClientModal(false)}
+                  disabled={savingEdit}
+                  onClick={() => setEditModalOrder(null)}
                 >
                   Cancel
                 </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  loading={creatingClient}
-                >
-                  Save &amp; Select
+                <Button type="submit" variant="primary" size="sm" loading={savingEdit}>
+                  Save Changes
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          )}
+        </Modal>
 
-      {/* COMPLETE ORDER CONFIRMATION MODAL */}
-      {completeModalOrder && (
-        <ConfirmModal
-          isOpen={!!completeModalOrder}
-          title={`Complete Order ${completeModalOrder.order_no}?`}
-          message={
-            (completeModalOrder.material_allocations?.filter((a) => a.status === 'pending').length || 0) > 0
-              ? `Warning: There are still ${
-                  completeModalOrder.material_allocations?.filter((a) => a.status === 'pending').length
-                } component(s) marked pending. Are you sure you want to finalize this order and archive it to Order History?`
-              : `All components are received! Completing this order will record completion time and move it to Order History.`
+        {/* RECEIVE / LINK SKU MODAL */}
+        <ReceiveAllocationModal
+          target={receiveModalTarget}
+          itemsCatalog={items}
+          suppliers={suppliers}
+          orderReservedByItem={orderReservedByItem}
+          onClose={() => setReceiveModalTarget(null)}
+          onItemsCreated={registerCreatedItems}
+          onConfirm={async (opts) => {
+            if (!receiveModalTarget) return false;
+            return executeReceiveAllocation(
+              receiveModalTarget.alloc,
+              receiveModalTarget.order,
+              opts
+            );
+          }}
+        />
+
+        {/* INLINE ADD SKU FROM BOM ROW */}
+        {skuTargetAllocation && (
+          <AddItemModal
+            isOpen={Boolean(skuTargetAllocation)}
+            onClose={() => setSkuTargetAllocation(null)}
+            existingItems={items}
+            initialCategory={skuTargetAllocation.initialCategory}
+            initialName={skuTargetAllocation.initialName}
+            disableSuccessToast={true}
+            title={`Create & Link SKU for ${skuTargetAllocation.component_name}`}
+            submitButtonText="Save & Link SKU"
+            hideAddAnother={true}
+            onItemCreated={(newItem, allCreated) => {
+              if (!newItem || !skuTargetAllocation) {
+                setSkuTargetAllocation(null);
+                return;
+              }
+              const itemsToAdd =
+                allCreated && allCreated.length > 0 ? allCreated : [newItem];
+              registerCreatedItems(itemsToAdd);
+              void handleAllocationFieldChange(
+                skuTargetAllocation.id,
+                'stock_item_id',
+                newItem.id
+              );
+              toast.success(
+                `New SKU created and linked to ${skuTargetAllocation.component_name}`
+              );
+              setSkuTargetAllocation(null);
+            }}
+          />
+        )}
+
+        {/* FINISHING SERVICE WHILE BOTTLES PENDING WARNING (OD-03) */}
+        {finishingConfirmTarget && (
+          <ConfirmModal
+            isOpen={Boolean(finishingConfirmTarget)}
+            title={`Mark ${finishingConfirmTarget.alloc.component_name} Done Early?`}
+            message={`The "Bottles" BOM line on ${
+              finishingConfirmTarget.order?.order_no || 'this order'
+            } is still pending intake.\n\nFinishing services (${finishingConfirmTarget.alloc.component_name}) normally process the order's inwarded bottles. Do you still want to proceed?`}
+            confirmText="Yes, Proceed Anyway"
+            variant="warning"
+            onConfirm={() => {
+              const target = finishingConfirmTarget;
+              setFinishingConfirmTarget(null);
+              if (target.mode === 'initiate') {
+                void handleInitiateReceive(target.alloc, target.order, target.drafts);
+              } else {
+                void handleOpenCustomReceive(target.alloc, target.order, target.drafts);
+              }
+            }}
+            onClose={() => setFinishingConfirmTarget(null)}
+          />
+        )}
+
+        {/* COMPLETE ORDER CONFIRMATION */}
+        {completeModalOrder && (() => {
+          const pendingBomCount = completeModalOrder.material_allocations.filter(
+            (a) => a.status === 'pending'
+          ).length;
+          const fStats = computeOrderFollowUpStats(completeModalOrder.follow_up_steps);
+          const warnings: string[] = [];
+          if (pendingBomCount > 0) {
+            warnings.push(`${pendingBomCount} BOM component(s) are still pending intake`);
           }
-          confirmText={completing ? 'Completing...' : 'Yes, Complete Order'}
-          variant="primary"
-          onConfirm={handleConfirmComplete}
-          onClose={() => setCompleteModalOrder(null)}
-        />
-      )}
+          if (fStats.noCount > 0) {
+            warnings.push(`${fStats.noCount} follow-up checkpoint(s) are blocked ("No")`);
+          }
+          if (fStats.totalSteps > 0 && !fStats.isConfirmed) {
+            warnings.push('client Order Confirmation is not yet marked "Yes"');
+          }
+          if (fStats.pendingCount > 0) {
+            warnings.push(`${fStats.pendingCount} follow-up checkpoint(s) are still pending`);
+          }
 
-      {/* DELETE ORDER CONFIRMATION MODAL */}
-      {deleteModalOrder && (
-        <ConfirmModal
-          isOpen={!!deleteModalOrder}
-          title={`Delete Production Order ${deleteModalOrder.order_no}?`}
-          message={`Are you sure you want to permanently delete order "${deleteModalOrder.product_name}" for client "${deleteModalOrder.client?.name || 'Client'}" (${deleteModalOrder.total_qty.toLocaleString()} units)?
+          return (
+            <ConfirmModal
+              isOpen={Boolean(completeModalOrder)}
+              title={`Complete Order ${completeModalOrder.order_no}?`}
+              message={
+                warnings.length > 0
+                  ? `Warning: ${warnings.join('; ')}.\n\nAre you sure you want to finalize this order and archive it to Order History?`
+                  : `All BOM components and follow-up checkpoints are complete! Completing this order will record completion time and move it to Order History.`
+              }
+              confirmText={completing ? 'Completing...' : 'Yes, Complete Order'}
+              loading={completing}
+              variant={warnings.length > 0 ? 'warning' : 'primary'}
+              onConfirm={() => void handleConfirmComplete()}
+              onClose={() => setCompleteModalOrder(null)}
+            />
+          );
+        })()}
 
-${(deleteModalOrder.material_allocations?.filter((a) => a.status === 'received').length ?? 0) > 0 ? `⚠️ ATTENTION: ${deleteModalOrder.material_allocations?.filter((a) => a.status === 'received').length} BOM components have already been marked as RECEIVED for this order.\n\n` : ''}⚠️ Warning: All associated Bill of Materials (BOM) allocation rows and procurement tracking records will be permanently deleted via database cascade. This action cannot be undone.`}
-          confirmText={deleting ? 'Deleting...' : 'Delete Order'}
-          loading={deleting}
-          variant="danger"
-          onConfirm={handleConfirmDelete}
-          onClose={() => setDeleteModalOrder(null)}
-        />
-      )}
+        {/* CANCEL ORDER CONFIRMATION */}
+        {cancelModalOrder && (
+          <ConfirmModal
+            isOpen={Boolean(cancelModalOrder)}
+            title={`Cancel Order ${cancelModalOrder.order_no}?`}
+            message={
+              cancelModalOrder.material_allocations.some((a) => a.status === 'received')
+                ? `Cancelling "${cancelModalOrder.product_name}" will archive it as Cancelled (read-only).\n\n⚠️ Note: ${
+                    cancelModalOrder.material_allocations.filter((a) => a.status === 'received')
+                      .length
+                  } component(s) have already been marked received and will remain in your inventory ledger unless reverted first.`
+                : `Cancelling "${cancelModalOrder.product_name}" will archive this order as Cancelled (read-only). You can reopen it later if needed.`
+            }
+            confirmText={cancelling ? 'Cancelling...' : 'Yes, Cancel Order'}
+            loading={cancelling}
+            variant="warning"
+            onConfirm={() => void handleConfirmCancel()}
+            onClose={() => setCancelModalOrder(null)}
+          />
+        )}
 
-      {/* ADD NEW SKU DIRECTLY FROM BOM TABLE MODAL */}
-      {skuTargetAllocation && (
-        <AddItemModal
-          isOpen={!!skuTargetAllocation}
-          onClose={() => setSkuTargetAllocation(null)}
-          onItemCreated={handleSkuCreated}
-          existingItems={items}
-          initialCategory={skuTargetAllocation.initialCategory}
-          initialName={skuTargetAllocation.initialName}
-          disableSuccessToast={true}
-          title={`Create & Link SKU for ${skuTargetAllocation.component_name}`}
-          submitButtonText="Save & Link SKU"
-          hideAddAnother={true}
-        />
-      )}
-    </div>
+        {/* REOPEN ORDER CONFIRMATION */}
+        {reopenModalOrder && (
+          <ConfirmModal
+            isOpen={Boolean(reopenModalOrder)}
+            title={`Reopen Order ${reopenModalOrder.order_no}?`}
+            message={`This will restore "${reopenModalOrder.product_name}" back to active production status based on its BOM and batch progress.`}
+            confirmText={reopening ? 'Reopening...' : 'Yes, Reopen Order'}
+            loading={reopening}
+            variant="warning"
+            onConfirm={() => void handleConfirmReopen()}
+            onClose={() => setReopenModalOrder(null)}
+          />
+        )}
+
+        {/* REPEAT ORDER CONFIRMATION */}
+        {repeatModalOrder && (
+          <ConfirmModal
+            isOpen={Boolean(repeatModalOrder)}
+            title={`Repeat Order ${repeatModalOrder.order_no}?`}
+            message={`This will clone "${repeatModalOrder.product_name}" for "${
+              repeatModalOrder.client?.name || 'Client'
+            }" into a new pending production order with all BOM component lines reset to pending.`}
+            confirmText={repeating ? 'Cloning Order...' : 'Yes, Repeat Order'}
+            loading={repeating}
+            variant="primary"
+            onConfirm={() => void handleConfirmRepeat()}
+            onClose={() => setRepeatModalOrder(null)}
+          />
+        )}
+
+        {/* REVERT ALLOCATION CONFIRMATION */}
+        {revertModalTarget && (
+          <ConfirmModal
+            isOpen={Boolean(revertModalTarget)}
+            title={`Revert ${revertModalTarget.alloc.component_name}?`}
+            message={`Are you sure you want to revert "${revertModalTarget.alloc.component_name}"${
+              revertModalTarget.orderNo ? ` on ${revertModalTarget.orderNo}` : ''
+            } back to pending?\n\nAny linked unconsumed inward batch or stock receipt created by this intake will be deleted or unlinked from the ledger.`}
+            confirmText={reverting ? 'Reverting...' : 'Yes, Revert to Pending'}
+            loading={reverting}
+            variant="warning"
+            onConfirm={() => void handleConfirmRevert()}
+            onClose={() => setRevertModalTarget(null)}
+          />
+        )}
+
+        {/* DELETE ORDER CONFIRMATION */}
+        {deleteModalOrder && (() => {
+          const receivedProtectionCount = deleteModalOrder.material_allocations.filter(
+            (a) => a.status === 'received' || Boolean(a.inward_batch_id || a.receipt_id)
+          ).length;
+          const isProtectedByReceived = receivedProtectionCount > 0;
+
+          return (
+            <ConfirmModal
+              isOpen={Boolean(deleteModalOrder)}
+              title={
+                isProtectedByReceived
+                  ? `Cannot Delete ${deleteModalOrder.order_no} Directly`
+                  : `Delete Production Order ${deleteModalOrder.order_no}?`
+              }
+              message={
+                isProtectedByReceived
+                  ? `${receivedProtectionCount} BOM component(s) on "${deleteModalOrder.product_name}" have already been received/inwarded into inventory.\n\nTo protect inventory ledger integrity, orders with received components cannot be cascade-deleted. Either revert all received components first, or Cancel this order instead to archive it cleanly.`
+                  : `Are you sure you want to permanently delete order "${deleteModalOrder.product_name}" for client "${
+                      deleteModalOrder.client?.name || 'Client'
+                    }" (${deleteModalOrder.total_qty.toLocaleString()} units)?\n\nAll pending BOM allocations and follow-up records will be permanently deleted via cascade.`
+              }
+              confirmText={
+                isProtectedByReceived
+                  ? deleteModalOrder.status === 'cancelled'
+                    ? 'Close'
+                    : 'Cancel Order Instead'
+                  : deleting
+                  ? 'Deleting...'
+                  : 'Delete Order'
+              }
+              loading={deleting}
+              variant={isProtectedByReceived ? 'warning' : 'danger'}
+              onConfirm={() => {
+                if (isProtectedByReceived) {
+                  const target = deleteModalOrder;
+                  setDeleteModalOrder(null);
+                  if (target.status !== 'cancelled') {
+                    setCancelModalOrder(target);
+                  }
+                  return;
+                }
+                void handleConfirmDelete();
+              }}
+              onClose={() => setDeleteModalOrder(null)}
+            />
+          );
+        })()}
+      </div>
+
+      {/* Sibling Print Sheet (Outside print:hidden wrapper) */}
+      <OrderPrintSheet printJob={printJob} suppliers={suppliers} items={items} />
+    </>
   );
 }

@@ -1,3 +1,5 @@
+> **Archival Status:** Historical Follow Up specification (`docs/01`–`docs/10`). See [`../ARCHITECTURE.md`](../ARCHITECTURE.md) and [`../IMPLEMENTATION_PLAN_FINAL.md`](../IMPLEMENTATION_PLAN_FINAL.md) for the current system specification.
+
 # 02. Product Requirements Specification (PRS)
 
 ## 1. Product Vision & Primary User Problem

@@ -10,13 +10,11 @@ import {
   CheckCircle2,
   Search,
   ClipboardList,
-  Clock,
   Users,
   History,
   MoreHorizontal,
   UserCheck,
   LogIn,
-  ListChecks,
 } from 'lucide-react';
 import type { View } from '@/lib/types';
 import { classNames } from '@/lib/utils';
@@ -32,8 +30,6 @@ type NavItem = { id: View; label: string; icon: typeof LayoutDashboard; shortLab
 const ALL_NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, shortLabel: 'Dash' },
   { id: 'orders', label: 'Orders', icon: ClipboardList, shortLabel: 'Orders' },
-  { id: 'follow-up', label: 'Follow Up', icon: ListChecks, shortLabel: 'Follow' },
-  { id: 'vendor-pending', label: 'Vendor Pending', icon: Clock, shortLabel: 'Pending' },
   { id: 'clients', label: 'Clients', icon: Users, shortLabel: 'Clients' },
   { id: 'items', label: 'Items & Stock', icon: Tag, shortLabel: 'Items' },
   { id: 'suppliers', label: 'Suppliers', icon: Boxes, shortLabel: 'Suppliers' },
@@ -53,6 +49,7 @@ export type NavigationContext = {
   activeTab?: 'catalogue' | 'batches';
   orderId?: string;
   clientId?: string;
+  ordersMode?: 'orders' | 'supplier-pending' | 'recent-inward';
 };
 
 type AppShellProps = {

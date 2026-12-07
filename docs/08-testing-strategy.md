@@ -1,3 +1,5 @@
+> **Archival Status:** Historical Follow Up QA strategy (`docs/01`–`docs/10`). Current automated testing strategy (Vitest + RTL + Playwright) is in [`../TESTING.md`](../TESTING.md) and [`../IMPLEMENTATION_PLAN_FINAL.md`](../IMPLEMENTATION_PLAN_FINAL.md).
+
 # 08. Testing and Quality Assurance Strategy
 
 ## 1. Baseline Status (Pre-Implementation Verified)
