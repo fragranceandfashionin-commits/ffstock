@@ -19,7 +19,8 @@ function makeLine(overrides: Partial<BatchOrderLineDraft> = {}): BatchOrderLineD
     total_qty: 1000,
     variants: [],
     variantInput: '',
-    due_date: '',
+    order_date: '2026-12-09',
+    due_date: '2026-12-20',
     notes: '',
     status: 'idle',
     ...overrides,
@@ -63,10 +64,54 @@ describe('orderBomUtils batch validation & helpers', () => {
         product_name: 'Saffron Gold',
         variants: ['30ml', '50ml', '100ml'],
         total_qty: 1000,
-        due_date: null,
+        order_date: '2026-12-09',
+        due_date: '2026-12-20',
         notes: 'Matte cap',
       });
       expect(valid.normalizedItems[0].variantInput).toBe('');
+    }
+  });
+
+  it('requires valid order_date and due_date and rejects due_date earlier than order_date', () => {
+    const missingOrderDate = validateAndBuildBatchOrderPayloads('c-1', [
+      makeLine({ order_date: '' }),
+    ]);
+    expect(missingOrderDate).toEqual({
+      ok: false,
+      error: 'Order Line #1: Order date is required',
+    });
+
+    const invalidOrderDate = validateAndBuildBatchOrderPayloads('c-1', [
+      makeLine({ order_date: '2026-02-30' }),
+    ]);
+    expect(invalidOrderDate).toEqual({
+      ok: false,
+      error: 'Order Line #1: Order date must be a valid date',
+    });
+
+    const missingDueDate = validateAndBuildBatchOrderPayloads('c-1', [
+      makeLine({ due_date: '' }),
+    ]);
+    expect(missingDueDate).toEqual({
+      ok: false,
+      error: 'Order Line #1: Target due date is required',
+    });
+
+    const earlierDueDate = validateAndBuildBatchOrderPayloads('c-1', [
+      makeLine({ order_date: '2026-12-10', due_date: '2026-12-09' }),
+    ]);
+    expect(earlierDueDate).toEqual({
+      ok: false,
+      error: 'Order Line #1: Target due date cannot be earlier than order date',
+    });
+
+    const sameDay = validateAndBuildBatchOrderPayloads('c-1', [
+      makeLine({ order_date: '2026-12-10', due_date: '2026-12-10' }),
+    ]);
+    expect(sameDay.ok).toBe(true);
+    if (sameDay.ok) {
+      expect(sameDay.payloads[0].order_date).toBe('2026-12-10');
+      expect(sameDay.payloads[0].due_date).toBe('2026-12-10');
     }
   });
 

@@ -1711,6 +1711,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       payload: {
         product_name: string;
         total_qty: number;
+        order_date?: string;
         due_date: string | null;
         variants: string[];
         notes: string | null;
@@ -1732,6 +1733,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           {
             product_name: payload.product_name,
             total_qty: payload.total_qty,
+            ...(payload.order_date !== undefined ? { order_date: payload.order_date } : {}),
             due_date: payload.due_date,
             variants: payload.variants,
             notes: payload.notes,
@@ -1746,6 +1748,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
                   ...o,
                   product_name: updated.product_name,
                   total_qty: updated.total_qty,
+                  order_date: updated.order_date ?? o.order_date,
                   due_date: updated.due_date,
                   variants: updated.variants,
                   notes: updated.notes,
@@ -1961,6 +1964,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         product_name: string;
         variants?: unknown[];
         total_qty?: number;
+        order_date?: string;
         due_date?: string | null;
         notes?: string | null;
       }>,

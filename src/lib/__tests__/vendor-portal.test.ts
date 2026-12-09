@@ -32,8 +32,8 @@ describe('vendor-portal query functions', () => {
         .mockResolvedValueOnce({ data: mockOrder2, error: null });
 
       const payloads = [
-        { client_id: 'c1', product_name: 'Product 1', total_qty: 100 },
-        { client_id: 'c1', product_name: 'Product 2', total_qty: 200 },
+        { client_id: 'c1', product_name: 'Product 1', total_qty: 100, due_date: '2026-12-25' },
+        { client_id: 'c1', product_name: 'Product 2', total_qty: 200, due_date: '2026-12-26' },
       ];
 
       const progressSteps: Array<{ index: number; total: number }> = [];
@@ -60,8 +60,8 @@ describe('vendor-portal query functions', () => {
         .mockResolvedValueOnce({ data: null, error: new Error('PostgreSQL RPC Constraint Error') });
 
       const payloads = [
-        { client_id: 'c1', product_name: 'Product 1', total_qty: 100 },
-        { client_id: 'c1', product_name: 'Product 2', total_qty: 200 },
+        { client_id: 'c1', product_name: 'Product 1', total_qty: 100, due_date: '2026-12-25' },
+        { client_id: 'c1', product_name: 'Product 2', total_qty: 200, due_date: '2026-12-26' },
       ];
 
       const result = await vendorPortal.createMultipleProductionOrders(payloads);
@@ -71,6 +71,96 @@ describe('vendor-portal query functions', () => {
       expect(result.succeeded[0].id).toBe('ord-1');
       expect(result.failed[0].index).toBe(1);
       expect(result.failed[0].error).toContain('PostgreSQL RPC Constraint Error');
+    });
+  });
+
+  describe('createProductionOrder & updateProductionOrder date validation', () => {
+    it('passes p_order_date and mandatory p_due_date to create_production_order_with_allocations', async () => {
+      const mockOrder = {
+        id: 'ord-10',
+        order_no: 'PO-2026-010',
+        product_name: 'Royal Amber',
+        order_date: '2026-12-09',
+        due_date: '2026-12-24',
+      };
+      (supabase.rpc as any).mockResolvedValueOnce({ data: mockOrder, error: null });
+
+      const created = await vendorPortal.createProductionOrder({
+        client_id: 'cli-1',
+        product_name: '  Royal Amber  ',
+        variants: ['50ml'],
+        total_qty: 500,
+        order_date: '2026-12-09',
+        due_date: '2026-12-24',
+        notes: '  Priority  ',
+      });
+
+      expect(supabase.rpc).toHaveBeenCalledWith('create_production_order_with_allocations', {
+        p_client_id: 'cli-1',
+        p_product_name: 'Royal Amber',
+        p_variants: '["50ml"]',
+        p_total_qty: 500,
+        p_due_date: '2026-12-24',
+        p_notes: 'Priority',
+        p_order_date: '2026-12-09',
+      });
+      expect(created).toEqual(mockOrder);
+    });
+
+    it('rejects missing due_date, due_date earlier than order_date, and blank order_date on update', async () => {
+      await expect(
+        vendorPortal.createProductionOrder({
+          client_id: 'cli-1',
+          product_name: 'Royal Amber',
+          total_qty: 500,
+          order_date: '2026-12-09',
+          due_date: null,
+        })
+      ).rejects.toThrow('Target due date is required.');
+
+      await expect(
+        vendorPortal.createProductionOrder({
+          client_id: 'cli-1',
+          product_name: 'Royal Amber',
+          total_qty: 500,
+          order_date: '2026-12-10',
+          due_date: '2026-12-09',
+        })
+      ).rejects.toThrow('Target due date cannot be earlier than order date.');
+
+      await expect(
+        vendorPortal.updateProductionOrder('ord-1', { order_date: '' })
+      ).rejects.toThrow('Order date must be a valid date.');
+
+      await expect(
+        vendorPortal.updateProductionOrder('ord-1', { due_date: '2026-02-30' })
+      ).rejects.toThrow('Target due date must be a valid date.');
+
+      await expect(
+        vendorPortal.updateProductionOrder('ord-1', {
+          order_date: '2026-12-10',
+          due_date: '2026-12-09',
+        })
+      ).rejects.toThrow('Target due date cannot be earlier than order date.');
+
+      (supabase.rpc as any).mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: 'PGRST202',
+          message: 'Could not find the function public.create_production_order_with_allocations',
+        },
+      });
+      await expect(
+        vendorPortal.createProductionOrder({
+          client_id: 'cli-1',
+          product_name: 'Royal Amber',
+          total_qty: 500,
+          order_date: '2026-12-09',
+          due_date: '2026-12-20',
+        })
+      ).rejects.toThrow(
+        'Database migration 20261210000000_add_order_date_and_mandatory_due_date.sql is required'
+      );
     });
   });
 

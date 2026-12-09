@@ -21,7 +21,7 @@ import { useAuth } from '@/lib/auth';
 import type { View } from '@/lib/types';
 import type { NavigationContext } from '@/components/AppShell';
 import type { MaterialAllocation, UnifiedProductionOrder } from '@/lib/types/database';
-import { classNames, downloadCSV, getTodayDateString } from '@/lib/utils';
+import { classNames, downloadCSV, getTodayDateString, isValidIsoDateString } from '@/lib/utils';
 import { normalizeFollowUpItems } from './follow-up/followUpUtils';
 import type { FollowUpReadinessFilter } from './follow-up/followUpUtils';
 import { AddItemModal } from './items/AddItemModal';
@@ -66,6 +66,7 @@ const createEmptyBatchItem = (): OrderBatchItem => ({
   total_qty: '',
   variants: [],
   variantInput: '',
+  order_date: getTodayDateString(),
   due_date: '',
   notes: '',
   status: 'idle',
@@ -225,6 +226,7 @@ export function OrdersView({
   const [editModalOrder, setEditModalOrder] = useState<UnifiedProductionOrder | null>(null);
   const [editProductName, setEditProductName] = useState('');
   const [editTotalQty, setEditTotalQty] = useState<number | ''>('');
+  const [editOrderDate, setEditOrderDate] = useState('');
   const [editDueDate, setEditDueDate] = useState('');
   const [editVariants, setEditVariants] = useState<string[]>([]);
   const [editVariantInput, setEditVariantInput] = useState('');
@@ -671,7 +673,19 @@ export function OrdersView({
         setBatchClientId(initialClientId);
       }
     }
+    const today = getTodayDateString();
     if (batchItems.length === 0) {
+      setBatchItems([createEmptyBatchItem()]);
+    } else if (
+      batchItems.length === 1 &&
+      !batchItems[0].product_name.trim() &&
+      batchItems[0].total_qty === '' &&
+      batchItems[0].variants.length === 0 &&
+      !batchItems[0].variantInput.trim() &&
+      !batchItems[0].due_date &&
+      !batchItems[0].notes.trim() &&
+      batchItems[0].order_date !== today
+    ) {
       setBatchItems([createEmptyBatchItem()]);
     }
     setShowCreateModal(true);
@@ -725,6 +739,9 @@ export function OrdersView({
     setEditModalOrder(order);
     setEditProductName(order.product_name);
     setEditTotalQty(order.total_qty > 0 ? order.total_qty : 1);
+    setEditOrderDate(
+      order.order_date || (order.created_at ? order.created_at.slice(0, 10) : getTodayDateString())
+    );
     setEditDueDate(order.due_date || '');
     setEditVariants(Array.isArray(order.variants) ? order.variants.map((v) => String(v)) : []);
     setEditVariantInput('');
@@ -745,6 +762,22 @@ export function OrdersView({
       toast.error('Total units must be a whole number of at least 1');
       return;
     }
+    const trimmedOrderDate = editOrderDate.trim();
+    if (!trimmedOrderDate || !isValidIsoDateString(trimmedOrderDate)) {
+      toast.error('Order date must be a valid date');
+      return;
+    }
+    const trimmedDueDate = editDueDate.trim();
+    if (trimmedDueDate) {
+      if (!isValidIsoDateString(trimmedDueDate)) {
+        toast.error('Target due date must be a valid date');
+        return;
+      }
+      if (trimmedDueDate < trimmedOrderDate) {
+        toast.error('Target due date cannot be earlier than order date');
+        return;
+      }
+    }
 
     const finalVariants = commitVariantTokens(editVariants, editVariantInput);
     setSavingEdit(true);
@@ -752,7 +785,8 @@ export function OrdersView({
       const ok = await handleUpdateOrder(editModalOrder.id, {
         product_name: trimmedName,
         total_qty: qty,
-        due_date: editDueDate || null,
+        order_date: trimmedOrderDate,
+        due_date: trimmedDueDate || null,
         variants: finalVariants,
         notes: editNotes.trim() || null,
         syncPendingBomQty: editSyncPendingBomQty,
@@ -1525,6 +1559,8 @@ export function OrdersView({
           onProductNameChange={setEditProductName}
           totalQty={editTotalQty}
           onTotalQtyChange={setEditTotalQty}
+          orderDate={editOrderDate}
+          onOrderDateChange={setEditOrderDate}
           dueDate={editDueDate}
           onDueDateChange={setEditDueDate}
           variants={editVariants}

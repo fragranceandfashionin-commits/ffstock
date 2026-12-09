@@ -12,6 +12,8 @@ export type EditOrderModalProps = {
   onProductNameChange: (val: string) => void;
   totalQty: number | '';
   onTotalQtyChange: (val: number | '') => void;
+  orderDate: string;
+  onOrderDateChange: (val: string) => void;
   dueDate: string;
   onDueDateChange: (val: string) => void;
   variants: string[];
@@ -33,6 +35,8 @@ export function EditOrderModal({
   onProductNameChange,
   totalQty,
   onTotalQtyChange,
+  orderDate,
+  onOrderDateChange,
   dueDate,
   onDueDateChange,
   variants,
@@ -172,24 +176,38 @@ export function EditOrderModal({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Target Due Date">
+            <Field label="Order Date" htmlFor="edit-order-date" required>
               <input
+                id="edit-order-date"
                 type="date"
+                required
+                className={inputClass}
+                value={orderDate}
+                onChange={(e) => onOrderDateChange(e.target.value)}
+              />
+            </Field>
+            <Field label="Target Due Date" htmlFor="edit-due-date">
+              <input
+                id="edit-due-date"
+                type="date"
+                min={orderDate || undefined}
                 className={inputClass}
                 value={dueDate}
                 onChange={(e) => onDueDateChange(e.target.value)}
               />
             </Field>
-            <Field label="Production Notes">
-              <input
-                type="text"
-                className={inputClass}
-                placeholder="Packaging guidelines, special bottling..."
-                value={notes}
-                onChange={(e) => onNotesChange(e.target.value)}
-              />
-            </Field>
           </div>
+
+          <Field label="Production Notes" htmlFor="edit-order-notes">
+            <input
+              id="edit-order-notes"
+              type="text"
+              className={inputClass}
+              placeholder="Packaging guidelines, special bottling..."
+              value={notes}
+              onChange={(e) => onNotesChange(e.target.value)}
+            />
+          </Field>
 
           <label className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 cursor-pointer">
             <input

@@ -73,6 +73,7 @@ function makeOrder(
     product_name: 'Royal Amber EDP',
     variants: ['50ml', '100ml'],
     total_qty: 2000,
+    order_date: '2026-11-30',
     due_date: '2026-12-20',
     status: 'planning',
     notes: null,
@@ -357,7 +358,9 @@ describe('followUpUtils', () => {
       });
 
       const { headers, rows } = buildFollowUpCsvRows([order]);
-      expect(headers).toHaveLength(16);
+      expect(headers).toHaveLength(17);
+      expect(headers[7]).toBe('Order Date');
+      expect(headers[8]).toBe('Due Date');
       expect(rows).toHaveLength(9);
 
       const positiveRow = rows[6];
@@ -365,10 +368,12 @@ describe('followUpUtils', () => {
       expect(positiveRow[3]).toBe("'-NegativeCorp");
       expect(positiveRow[4]).toBe("'=MALICIOUS()");
       expect(positiveRow[5]).toBe("'+50ml");
-      expect(positiveRow[13]).toBe("'+Positive approved by printer");
-      expect(positiveRow[14]).toBe("'  =AdminSpoof");
+      expect(positiveRow[7]).toBe('2026-11-30');
+      expect(positiveRow[8]).toBe('2026-12-20');
+      expect(positiveRow[14]).toBe("'+Positive approved by printer");
+      expect(positiveRow[15]).toBe("'  =AdminSpoof");
       // Untouched step has empty updated_at
-      expect(rows[0][15]).toBe('');
+      expect(rows[0][16]).toBe('');
     });
   });
 });

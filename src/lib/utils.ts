@@ -27,6 +27,20 @@ export function getTodayDateString(): string {
 }
 
 /**
+ * Validates that a string is a strict calendar YYYY-MM-DD date.
+ */
+export function isValidIsoDateString(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+/**
  * Maps common Supabase/PostgREST errors to human-readable, actionable
  * messages so the UI never shows a raw API error. Falls back to the original
  * error message (or `fallback`) when the error is unknown.

@@ -30,6 +30,7 @@ export type ProductionOrder = {
   product_name: string;
   variants: string[] | unknown[];
   total_qty: number;
+  order_date?: string | null;
   due_date: string | null;
   status: 'planning' | 'in_progress' | 'completed' | 'cancelled';
   notes: string | null;

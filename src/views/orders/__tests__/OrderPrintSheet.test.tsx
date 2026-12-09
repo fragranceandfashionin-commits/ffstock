@@ -73,6 +73,7 @@ function makeOrder(): UnifiedProductionOrder {
     product_name: 'Imperial Oud',
     variants: ['50ml', '100ml'],
     total_qty: 1000,
+    order_date: '2026-12-01',
     due_date: '2026-12-25',
     status: 'planning',
     notes: 'Check matte finish',
@@ -138,6 +139,7 @@ describe('OrderPrintSheet', () => {
     );
 
     expect(screen.getByText('PO-2026-055')).toBeInTheDocument();
+    expect(screen.getByText(/Order Date:/i)).toBeInTheDocument();
     expect(screen.getByText('Royal Oud Oil')).toBeInTheDocument();
     expect(screen.getByText('100ml: 1,000')).toBeInTheDocument();
     expect(screen.queryByText('Cap Status')).not.toBeInTheDocument();

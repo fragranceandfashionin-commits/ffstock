@@ -1,5 +1,6 @@
 import { ITEM_CATEGORIES } from '@/lib/constants';
 import type { MaterialAllocation, PrintingBottleEntry, PrintingVariantEntry } from '@/lib/types/database';
+import { isValidIsoDateString } from '@/lib/utils';
 
 export const PRESET_SIZES = ['30ml', '50ml', '100ml', '200ml'] as const;
 
@@ -228,6 +229,7 @@ export type BatchOrderLineDraft = {
   total_qty: number | '';
   variants: string[];
   variantInput: string;
+  order_date: string;
   due_date: string;
   notes: string;
   status: 'idle' | 'creating' | 'success' | 'error';
@@ -263,7 +265,8 @@ export function validateAndBuildBatchOrderPayloads(
         product_name: string;
         variants: string[];
         total_qty: number;
-        due_date: string | null;
+        order_date: string;
+        due_date: string;
         notes: string | null;
       }>;
     }
@@ -281,7 +284,8 @@ export function validateAndBuildBatchOrderPayloads(
     product_name: string;
     variants: string[];
     total_qty: number;
-    due_date: string | null;
+    order_date: string;
+    due_date: string;
     notes: string | null;
   }> = [];
 
@@ -296,6 +300,28 @@ export function validateAndBuildBatchOrderPayloads(
       return { ok: false, error: `Order Line #${i + 1}: Total units must be a whole number of at least 1` };
     }
 
+    const orderDate = (item.order_date ?? '').trim();
+    if (!orderDate) {
+      return { ok: false, error: `Order Line #${i + 1}: Order date is required` };
+    }
+    if (!isValidIsoDateString(orderDate)) {
+      return { ok: false, error: `Order Line #${i + 1}: Order date must be a valid date` };
+    }
+
+    const dueDate = (item.due_date ?? '').trim();
+    if (!dueDate) {
+      return { ok: false, error: `Order Line #${i + 1}: Target due date is required` };
+    }
+    if (!isValidIsoDateString(dueDate)) {
+      return { ok: false, error: `Order Line #${i + 1}: Target due date must be a valid date` };
+    }
+    if (dueDate < orderDate) {
+      return {
+        ok: false,
+        error: `Order Line #${i + 1}: Target due date cannot be earlier than order date`,
+      };
+    }
+
     const mergedVariants = commitVariantTokens(item.variants, item.variantInput);
     normalizedItems.push({
       ...item,
@@ -303,13 +329,16 @@ export function validateAndBuildBatchOrderPayloads(
       total_qty: qty,
       variants: mergedVariants,
       variantInput: '',
+      order_date: orderDate,
+      due_date: dueDate,
     });
     payloads.push({
       client_id: clientId,
       product_name: trimmedName,
       variants: mergedVariants,
       total_qty: qty,
-      due_date: item.due_date || null,
+      order_date: orderDate,
+      due_date: dueDate,
       notes: item.notes.trim() || null,
     });
   }

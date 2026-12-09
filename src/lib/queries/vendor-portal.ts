@@ -1,6 +1,6 @@
 import { supabase } from '../supabase';
 import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
-import { getErrorMessage } from '../utils';
+import { getErrorMessage, getTodayDateString, isValidIsoDateString } from '../utils';
 import { normalizePrintingDetails, sortAllocations } from '@/views/orders/orderBomUtils';
 import { sortFollowUpSteps } from '@/views/follow-up/followUpUtils';
 import { sortBatchDetails } from '@/views/orders/orderContextualSections';
@@ -112,23 +112,55 @@ export async function fetchProductionOrders(
   });
 }
 
+function isMissingOrderDateSchemaError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown };
+  const code = typeof errObj.code === 'string' ? errObj.code : '';
+  const msg = typeof errObj.message === 'string' ? errObj.message : '';
+  return (
+    (code === 'PGRST202' && msg.includes('create_production_order_with_allocations')) ||
+    ((code === 'PGRST204' || code === '42703') && msg.includes('order_date'))
+  );
+}
+
 export async function createProductionOrder(payload: {
   client_id: string;
   product_name: string;
   variants?: unknown[];
   total_qty?: number;
+  order_date?: string | null;
   due_date?: string | null;
   notes?: string | null;
 }): Promise<ProductionOrder> {
+  const orderDate = (payload.order_date ?? '').trim() || getTodayDateString();
+  if (!isValidIsoDateString(orderDate)) {
+    throw new Error('Order date must be a valid date.');
+  }
+  const dueDate = (payload.due_date ?? '').trim();
+  if (!dueDate || !isValidIsoDateString(dueDate)) {
+    throw new Error('Target due date is required.');
+  }
+  if (dueDate < orderDate) {
+    throw new Error('Target due date cannot be earlier than order date.');
+  }
+
   const { data, error } = await supabase.rpc('create_production_order_with_allocations', {
     p_client_id: payload.client_id,
     p_product_name: payload.product_name.trim(),
     p_variants: JSON.stringify(payload.variants || []),
     p_total_qty: payload.total_qty || 0,
-    p_due_date: payload.due_date || null,
+    p_due_date: dueDate,
     p_notes: payload.notes?.trim() || null,
+    p_order_date: orderDate,
   });
-  if (error) throw error;
+  if (error) {
+    if (isMissingOrderDateSchemaError(error)) {
+      throw new Error(
+        'Database migration 20261210000000_add_order_date_and_mandatory_due_date.sql is required before creating orders.'
+      );
+    }
+    throw error;
+  }
   invalidateCache('clients');
   return data as ProductionOrder;
 }
@@ -179,8 +211,26 @@ export async function updateProductionOrder(
   if (payload.notes !== undefined) {
     normalized.notes = payload.notes?.trim() || null;
   }
+  if (payload.order_date !== undefined) {
+    const trimmedOrderDate = (payload.order_date ?? '').trim();
+    if (!trimmedOrderDate || !isValidIsoDateString(trimmedOrderDate)) {
+      throw new Error('Order date must be a valid date.');
+    }
+    normalized.order_date = trimmedOrderDate;
+  }
   if (payload.due_date !== undefined) {
-    normalized.due_date = payload.due_date || null;
+    const trimmedDueDate = (payload.due_date ?? '').trim();
+    if (!trimmedDueDate) {
+      normalized.due_date = null;
+    } else {
+      if (!isValidIsoDateString(trimmedDueDate)) {
+        throw new Error('Target due date must be a valid date.');
+      }
+      if (normalized.order_date && trimmedDueDate < normalized.order_date) {
+        throw new Error('Target due date cannot be earlier than order date.');
+      }
+      normalized.due_date = trimmedDueDate;
+    }
   }
 
   const { data, error } = await supabase
@@ -189,7 +239,14 @@ export async function updateProductionOrder(
     .eq('id', id)
     .select()
     .single();
-  if (error) throw error;
+  if (error) {
+    if (isMissingOrderDateSchemaError(error)) {
+      throw new Error(
+        'Database migration 20261210000000_add_order_date_and_mandatory_due_date.sql is required before updating order dates.'
+      );
+    }
+    throw error;
+  }
 
   if (options?.syncPendingBomQty && typeof normalized.total_qty === 'number' && normalized.total_qty >= 1) {
     const { error: bomSyncErr } = await supabase

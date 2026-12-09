@@ -312,7 +312,7 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
             {order.order_no}
           </div>
           <p className="text-xs text-slate-600 mt-1 font-mono">
-            Date: {formatDate(order.created_at)}
+            Order Date: {formatDate(order.order_date || order.created_at)}
           </p>
         </div>
       </div>

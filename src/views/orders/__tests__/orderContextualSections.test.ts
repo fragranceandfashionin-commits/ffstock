@@ -161,6 +161,7 @@ function makeUnifiedOrder(
     product_name: 'Oud Imperial',
     variants: ['50ml', '100ml'],
     total_qty: 1000,
+    order_date: '2026-12-01',
     due_date: '2026-12-25',
     status: 'planning',
     notes: null,
@@ -486,16 +487,20 @@ describe('orderContextualSections', () => {
 
       const { headers, rows } = buildUnifiedOrdersCsvRows([ord]);
       expect(headers.length).toBeGreaterThan(10);
+      expect(headers[7]).toBe('Order Date');
+      expect(headers[8]).toBe('Due Date');
       expect(rows).toHaveLength(3);
-      expect(rows[0][8]).toBe('BOM');
+      expect(rows[0][7]).toBe('2026-12-01');
+      expect(rows[0][8]).toBe('2026-12-25');
+      expect(rows[0][9]).toBe('BOM');
       expect(rows[0][4]).toBe("'=CMD()");
-      expect(rows[0][15]).toBe("'+100ml Amber");
-      expect(rows[1][8]).toBe('BATCH_DETAIL');
-      expect(rows[1][10]).toBe("'=OudMalicious");
-      expect(rows[1][11]).toBe("'@SubParty");
-      expect(rows[1][15]).toBe("'+50ml: 300");
-      expect(rows[2][8]).toBe('FOLLOW_UP');
-      expect(rows[2][15]).toBe("'@PartyConfirmed");
+      expect(rows[0][16]).toBe("'+100ml Amber");
+      expect(rows[1][9]).toBe('BATCH_DETAIL');
+      expect(rows[1][11]).toBe("'=OudMalicious");
+      expect(rows[1][12]).toBe("'@SubParty");
+      expect(rows[1][16]).toBe("'+50ml: 300");
+      expect(rows[2][9]).toBe('FOLLOW_UP');
+      expect(rows[2][16]).toBe("'@PartyConfirmed");
     });
 
     it('emits ORDER placeholder only when allocations, steps, and batch_details are all empty', () => {
@@ -506,7 +511,7 @@ describe('orderContextualSections', () => {
       });
       const { rows } = buildUnifiedOrdersCsvRows([batchOnlyOrd]);
       expect(rows).toHaveLength(1);
-      expect(rows[0][8]).toBe('BATCH_DETAIL');
+      expect(rows[0][9]).toBe('BATCH_DETAIL');
     });
   });
 
@@ -626,9 +631,9 @@ describe('orderContextualSections', () => {
       ).toHaveLength(1);
 
       const { rows } = buildUnifiedOrdersCsvRows([ordWithPrinting]);
-      const printingRow = rows.find((r) => r[10] === 'Printing');
-      expect(printingRow?.[15]).toContain('100ml Fluted Clear');
-      expect(printingRow?.[15]).toContain('Gold Foil Stamping: 400');
+      const printingRow = rows.find((r) => r[11] === 'Printing');
+      expect(printingRow?.[16]).toContain('100ml Fluted Clear');
+      expect(printingRow?.[16]).toContain('Gold Foil Stamping: 400');
     });
   });
 });

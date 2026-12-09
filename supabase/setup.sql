@@ -1719,6 +1719,7 @@ CREATE TABLE IF NOT EXISTS production_orders (
   product_name text NOT NULL CHECK (char_length(trim(product_name)) > 0),
   variants jsonb DEFAULT '[]'::jsonb,
   total_qty integer NOT NULL DEFAULT 0 CHECK (total_qty >= 0),
+  order_date date NOT NULL DEFAULT CURRENT_DATE,
   due_date date,
   status text NOT NULL DEFAULT 'planning' CHECK (status IN ('planning', 'in_progress', 'completed', 'cancelled')),
   notes text,
@@ -1758,6 +1759,15 @@ CREATE TABLE IF NOT EXISTS material_allocations (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- EXTEND: production_orders table with order_date for idempotent re-runs on existing databases
+ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS order_date date;
+UPDATE production_orders
+  SET order_date = COALESCE((created_at AT TIME ZONE 'UTC')::date, CURRENT_DATE)
+  WHERE order_date IS NULL;
+ALTER TABLE production_orders
+  ALTER COLUMN order_date SET DEFAULT CURRENT_DATE,
+  ALTER COLUMN order_date SET NOT NULL;
+
 -- EXTEND: suppliers table with vendor profile and catalog attributes
 ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS phone text;
 ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS email text;
@@ -1769,6 +1779,7 @@ ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS specific_materials text;
 CREATE INDEX IF NOT EXISTS idx_production_orders_client ON production_orders(client_id);
 CREATE INDEX IF NOT EXISTS idx_production_orders_status ON production_orders(status);
 CREATE INDEX IF NOT EXISTS idx_production_orders_created ON production_orders(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_production_orders_order_date ON production_orders(order_date DESC);
 CREATE INDEX IF NOT EXISTS idx_material_allocations_order ON material_allocations(order_id);
 CREATE INDEX IF NOT EXISTS idx_material_allocations_vendor ON material_allocations(vendor_id);
 CREATE INDEX IF NOT EXISTS idx_material_allocations_status ON material_allocations(status);
@@ -1831,20 +1842,22 @@ CREATE TRIGGER set_order_no
   EXECUTE FUNCTION generate_order_no();
 
 -- ATOMIC RPC: Create production order + seed all 10 default BOM allocations in 1 transaction
+DROP FUNCTION IF EXISTS create_production_order_with_allocations(uuid, text, jsonb, integer, date, text);
 CREATE OR REPLACE FUNCTION create_production_order_with_allocations(
   p_client_id uuid,
   p_product_name text,
   p_variants jsonb DEFAULT '[]'::jsonb,
   p_total_qty integer DEFAULT 0,
   p_due_date date DEFAULT NULL,
-  p_notes text DEFAULT NULL
+  p_notes text DEFAULT NULL,
+  p_order_date date DEFAULT CURRENT_DATE
 ) RETURNS production_orders LANGUAGE plpgsql SECURITY INVOKER SET search_path = public AS $$
 DECLARE
   v_order production_orders;
   v_cat RECORD;
 BEGIN
-  INSERT INTO production_orders (client_id, product_name, variants, total_qty, due_date, notes)
-  VALUES (p_client_id, p_product_name, p_variants, p_total_qty, p_due_date, p_notes)
+  INSERT INTO production_orders (client_id, product_name, variants, total_qty, order_date, due_date, notes)
+  VALUES (p_client_id, p_product_name, p_variants, p_total_qty, COALESCE(p_order_date, CURRENT_DATE), p_due_date, p_notes)
   RETURNING * INTO v_order;
 
   FOR v_cat IN SELECT name, sort_order FROM bom_categories ORDER BY sort_order ASC LOOP
@@ -1870,8 +1883,8 @@ BEGIN
     RAISE EXCEPTION 'Source production order not found';
   END IF;
 
-  INSERT INTO production_orders (client_id, product_name, variants, total_qty, due_date, notes)
-  VALUES (v_source.client_id, v_source.product_name, v_source.variants, v_source.total_qty, NULL, 'Cloned from ' || v_source.order_no)
+  INSERT INTO production_orders (client_id, product_name, variants, total_qty, order_date, due_date, notes)
+  VALUES (v_source.client_id, v_source.product_name, v_source.variants, v_source.total_qty, CURRENT_DATE, NULL, 'Cloned from ' || v_source.order_no)
   RETURNING * INTO v_new_order;
 
   FOR v_alloc IN SELECT * FROM material_allocations WHERE order_id = p_source_order_id ORDER BY sort_order ASC LOOP
@@ -1886,9 +1899,9 @@ BEGIN
 END;
 $$;
 
--- Explicit RPC execution grants for anon and authenticated roles
-GRANT EXECUTE ON FUNCTION create_production_order_with_allocations TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION repeat_production_order TO anon, authenticated;
+-- Explicit RPC execution grants for anon and authenticated roles (hardened later in Part 31/32)
+GRANT EXECUTE ON FUNCTION create_production_order_with_allocations(uuid, text, jsonb, integer, date, text, date) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION repeat_production_order(uuid) TO anon, authenticated;
 
 
 -- ============================================================
@@ -3342,18 +3355,22 @@ CREATE TRIGGER trg_guard_material_allocations_update
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_material_allocations_update();
 
+DROP FUNCTION IF EXISTS public.create_production_order_with_allocations(uuid, text, jsonb, integer, date, text);
+
 CREATE OR REPLACE FUNCTION public.create_production_order_with_allocations(
   p_client_id uuid,
   p_product_name text,
   p_variants jsonb DEFAULT '[]'::jsonb,
   p_total_qty integer DEFAULT 0,
   p_due_date date DEFAULT NULL,
-  p_notes text DEFAULT NULL
+  p_notes text DEFAULT NULL,
+  p_order_date date DEFAULT CURRENT_DATE
 ) RETURNS public.production_orders LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
   v_order public.production_orders;
   v_cat RECORD;
   v_trimmed_name text;
+  v_order_date date;
   v_is_direct_client_call boolean;
 BEGIN
   v_is_direct_client_call := (
@@ -3379,8 +3396,18 @@ BEGIN
     RAISE EXCEPTION 'Total quantity must be at least 1.';
   END IF;
 
-  INSERT INTO public.production_orders (client_id, product_name, variants, total_qty, due_date, notes)
-  VALUES (p_client_id, v_trimmed_name, COALESCE(p_variants, '[]'::jsonb), p_total_qty, p_due_date, NULLIF(TRIM(p_notes), ''))
+  v_order_date := COALESCE(p_order_date, CURRENT_DATE);
+
+  IF p_due_date IS NULL THEN
+    RAISE EXCEPTION 'Target due date is required.';
+  END IF;
+
+  IF p_due_date < v_order_date THEN
+    RAISE EXCEPTION 'Target due date cannot be earlier than order date.';
+  END IF;
+
+  INSERT INTO public.production_orders (client_id, product_name, variants, total_qty, order_date, due_date, notes)
+  VALUES (p_client_id, v_trimmed_name, COALESCE(p_variants, '[]'::jsonb), p_total_qty, v_order_date, p_due_date, NULLIF(TRIM(p_notes), ''))
   RETURNING * INTO v_order;
 
   FOR v_cat IN SELECT name, sort_order FROM public.bom_categories ORDER BY sort_order ASC LOOP
@@ -3428,8 +3455,8 @@ BEGIN
     ELSE 'Cloned from ' || v_source.order_no
   END;
 
-  INSERT INTO public.production_orders (client_id, product_name, variants, total_qty, due_date, notes)
-  VALUES (v_source.client_id, v_source.product_name, v_source.variants, GREATEST(COALESCE(v_source.total_qty, 1), 1), NULL, v_cloned_notes)
+  INSERT INTO public.production_orders (client_id, product_name, variants, total_qty, order_date, due_date, notes)
+  VALUES (v_source.client_id, v_source.product_name, v_source.variants, GREATEST(COALESCE(v_source.total_qty, 1), 1), CURRENT_DATE, NULL, v_cloned_notes)
   RETURNING * INTO v_new_order;
 
   FOR v_alloc IN SELECT * FROM public.material_allocations WHERE order_id = p_source_order_id ORDER BY sort_order ASC LOOP
@@ -4328,8 +4355,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.create_production_order_with_allocations(uuid, text, jsonb, integer, date, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.create_production_order_with_allocations(uuid, text, jsonb, integer, date, text) TO authenticated;
+REVOKE ALL ON FUNCTION public.create_production_order_with_allocations(uuid, text, jsonb, integer, date, text, date) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_production_order_with_allocations(uuid, text, jsonb, integer, date, text, date) TO authenticated;
 
 REVOKE ALL ON FUNCTION public.repeat_production_order(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.repeat_production_order(uuid) TO authenticated;

@@ -489,6 +489,12 @@ export function OrderHistoryView({
                             {order.total_qty.toLocaleString()} units
                           </span>
 
+                          {order.order_date && (
+                            <span className="text-slate-500">
+                              Ordered {formatDate(order.order_date)}
+                            </span>
+                          )}
+
                           {order.completed_at && (
                             <span className="text-slate-500">
                               Completed on {formatDate(order.completed_at)}
@@ -991,6 +997,11 @@ export function OrderHistoryView({
               <div className="inline-block px-3 py-1 bg-slate-950 text-white font-mono text-lg font-bold rounded">
                 {printOrder.order_no}
               </div>
+              {printOrder.order_date && (
+                <p className="text-xs text-slate-600 mt-1 font-mono">
+                  Order Date: {formatDate(printOrder.order_date)}
+                </p>
+              )}
               <p className="text-xs text-slate-600 mt-1 font-mono">
                 Completed: {printOrder.completed_at ? formatDate(printOrder.completed_at) : 'N/A'}
               </p>

@@ -504,7 +504,7 @@ export function UnifiedOrderCard({
             )}
 
             <span className="text-[11px] text-slate-400 whitespace-nowrap">
-              Created {formatDate(order.created_at)}
+              Order Date: {formatDate(order.order_date || order.created_at)}
             </span>
           </div>
 
