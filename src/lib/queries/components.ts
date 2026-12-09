@@ -9,7 +9,7 @@ import type {
   ComponentStockSummary,
   ItemStockReceipt,
 } from '../types/database';
-import { viewQuery } from './core';
+import { fetchPagedRows, viewQuery } from './core';
 import { fetchItems, fetchItemStockReceipts } from './items';
 import { fetchStages } from './stages';
 import { fetchBatches } from './batches';
@@ -31,19 +31,23 @@ export async function fetchLocationStock(): Promise<LocationStock[]> {
 
     // Fallback: computed locally (used until the migration is applied).
     const [batches, dispatches] = await Promise.all([
-      supabase.from('inward_batches').select('id, location, qty_received'),
-      supabase.from('dispatches').select('batch_id, qty'),
+      fetchPagedRows<Pick<InwardBatch, 'id' | 'location' | 'qty_received'>>('inward_batches', {
+        select: 'id, location, qty_received',
+        order: { column: 'id', ascending: true },
+      }),
+      fetchPagedRows<Pick<Dispatch, 'batch_id' | 'qty'>>('dispatches', {
+        select: 'batch_id, qty',
+        order: { column: 'id', ascending: true },
+      }),
     ]);
-    if (batches.error) throw batches.error;
-    if (dispatches.error) throw dispatches.error;
 
     const dispatchedByBatch = new Map<string, number>();
-    for (const d of (dispatches.data ?? []) as Pick<Dispatch, 'batch_id' | 'qty'>[]) {
+    for (const d of dispatches) {
       dispatchedByBatch.set(d.batch_id, (dispatchedByBatch.get(d.batch_id) ?? 0) + d.qty);
     }
 
     const byLocation = new Map<string, number>();
-    for (const b of (batches.data ?? []) as Pick<InwardBatch, 'id' | 'location' | 'qty_received'>[]) {
+    for (const b of batches) {
       const inFactory = b.qty_received - (dispatchedByBatch.get(b.id) ?? 0);
       if (inFactory <= 0) continue;
       byLocation.set(b.location, (byLocation.get(b.location) ?? 0) + inFactory);

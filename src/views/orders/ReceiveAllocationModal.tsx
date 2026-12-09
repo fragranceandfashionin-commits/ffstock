@@ -6,7 +6,12 @@ import { fetchUnassignedBottleBatches } from '@/lib/queries';
 import type { InwardBatch, Item, Supplier } from '@/lib/types/database';
 import { formatDate } from '@/lib/utils';
 import { AddItemModal } from '../items/AddItemModal';
-import { getCategoryForComponent, isServiceComponent } from './orderBomUtils';
+import {
+  getCategoryForComponent,
+  groupItemsByCategory,
+  isServiceComponent,
+  normalizePrintingDetails,
+} from './orderBomUtils';
 import type { ReceiveModalTarget } from './useUnifiedOrdersData';
 
 export type ReceiveAllocationModalProps = {
@@ -209,12 +214,31 @@ export function ReceiveAllocationModal({
             </div>
           )}
 
-          {alloc.description && (
-            <div className="p-2.5 rounded-xl bg-indigo-50/50 border border-indigo-100 text-slate-700">
-              <span className="font-bold text-indigo-900 block mb-0.5">Specification / Note:</span>
-              {alloc.description}
-            </div>
-          )}
+          {(() => {
+            const printingLines = normalizePrintingDetails(alloc.printing_details);
+            if (printingLines.length === 0 && !alloc.description) return null;
+            return (
+              <div className="p-2.5 rounded-xl bg-indigo-50/50 border border-indigo-100 text-slate-700 space-y-1">
+                <span className="font-bold text-indigo-900 block">
+                  {printingLines.length > 0 ? 'Printing Breakdown:' : 'Specification / Note:'}
+                </span>
+                {printingLines.map((b, bIdx) => (
+                  <div key={bIdx} className="text-[11px] leading-snug">
+                    {b.bottle_name && <strong className="text-slate-900">{b.bottle_name}: </strong>}
+                    <span>
+                      {b.variants
+                        .map((v) => {
+                          const head = [v.variant_name, v.process].filter(Boolean).join(' — ');
+                          return head ? `${head} (${v.qty.toLocaleString()})` : v.qty.toLocaleString();
+                        })
+                        .join(' | ')}
+                    </span>
+                  </div>
+                ))}
+                {alloc.description && <div className="text-[11px]">{alloc.description}</div>}
+              </div>
+            );
+          })()}
 
           {!isService && (
             <div>
@@ -251,11 +275,39 @@ export function ReceiveAllocationModal({
                 <option value="__CREATE_NEW_SKU__" className="text-indigo-600 font-semibold">
                   + Create New SKU...
                 </option>
-                {itemsCatalog.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name} {item.color ? `[${item.color}]` : ''} ({item.category || 'General'})
-                  </option>
-                ))}
+                {(() => {
+                  const { expectedCategory, suggested, others } = groupItemsByCategory(
+                    itemsCatalog,
+                    alloc.component_name
+                  );
+                  if (suggested.length === 0) {
+                    return itemsCatalog.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name} {item.color ? `[${item.color}]` : ''} ({item.category || 'General'})
+                      </option>
+                    ));
+                  }
+                  return (
+                    <>
+                      <optgroup label={`Suggested (${expectedCategory})`}>
+                        {suggested.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name} {item.color ? `[${item.color}]` : ''} ({item.category || 'General'})
+                          </option>
+                        ))}
+                      </optgroup>
+                      {others.length > 0 && (
+                        <optgroup label="All Other SKUs">
+                          {others.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name} {item.color ? `[${item.color}]` : ''} ({item.category || 'General'})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </>
+                  );
+                })()}
               </select>
             </div>
           )}

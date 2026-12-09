@@ -9,9 +9,24 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
-import type { Item, MaterialAllocation, Supplier, UnifiedProductionOrder } from '@/lib/types/database';
+import type {
+  Item,
+  MaterialAllocation,
+  PrintingBottleEntry,
+  Supplier,
+  UnifiedProductionOrder,
+} from '@/lib/types/database';
 import { classNames, getTodayDateString } from '@/lib/utils';
-import { getCategoryForComponent, isAllocationDeletable, isServiceComponent } from './orderBomUtils';
+import { PrintingDetailsEditor } from './PrintingDetailsEditor';
+import {
+  getCategoryForComponent,
+  getSpecPlaceholderForComponent,
+  groupItemsByCategory,
+  isAllocationDeletable,
+  isPrintingComponent,
+  isServiceComponent,
+  sumPrintingDetailsQty,
+} from './orderBomUtils';
 import type { AllocationDraftOverride } from './useUnifiedOrdersData';
 
 export type BomAllocationRowProps = {
@@ -28,11 +43,12 @@ export type BomAllocationRowProps = {
   isArchived: boolean;
   isDuplicating: boolean;
   layout?: 'table' | 'card';
+  printingTableMode?: boolean;
   today?: string;
   onFieldChange: (
     allocationId: string,
     field: keyof MaterialAllocation,
-    value: string | number | null
+    value: string | number | PrintingBottleEntry[] | null
   ) => Promise<boolean>;
   onDuplicateRow: (orderId: string, alloc: MaterialAllocation) => void;
   onDeleteRow: (allocationId: string, componentName: string) => void;
@@ -70,6 +86,7 @@ export function BomAllocationRow({
   isArchived,
   isDuplicating,
   layout = 'table',
+  printingTableMode = false,
   today,
   onFieldChange,
   onDuplicateRow,
@@ -84,8 +101,10 @@ export function BomAllocationRow({
   const isReadOnly = !canEditOrders || isArchived;
   const canReceiveRow = !isArchived && (canEditOrders || (alloc.source === 'stock' && canAllocateStockBom));
   const isService = isServiceComponent(alloc.component_name);
+  const isPrintingRow = isPrintingComponent(alloc.component_name);
   const assignedItem = items.find((i) => i.id === alloc.stock_item_id);
   const effectiveToday = today ?? getTodayDateString();
+  const printingDraftGetterRef = useRef<(() => PrintingBottleEntry[] | undefined) | null>(null);
 
   // Draft-isolated state for qty, description, timeline, location
   const savedQtyStr = String(alloc.qty && alloc.qty > 0 ? alloc.qty : order.total_qty || 1);
@@ -137,6 +156,15 @@ export function BomAllocationRow({
       if (trimmedDesc !== synced.desc && trimmedDesc !== (cur.alloc.description ?? '')) {
         synced.desc = trimmedDesc;
         void cur.onFieldChange(cur.alloc.id, 'description', trimmedDesc || null);
+      }
+      if (cur.draftTimeline === '' || /^\d{4}-\d{2}-\d{2}$/.test(cur.draftTimeline)) {
+        if (
+          cur.draftTimeline !== synced.timeline &&
+          cur.draftTimeline !== (cur.alloc.timeline ?? '')
+        ) {
+          synced.timeline = cur.draftTimeline;
+          void cur.onFieldChange(cur.alloc.id, 'timeline', cur.draftTimeline || null);
+        }
       }
       if (!cur.isReceived) {
         const parsedQty = parseInt(cur.draftQty, 10);
@@ -204,10 +232,13 @@ export function BomAllocationRow({
   }, [savedLocation, draftLocation]);
 
   const getCurrentDrafts = (): AllocationDraftOverride => {
+    const printingDraft = isPrintingRow ? printingDraftGetterRef.current?.() : undefined;
+    const printingSum = printingDraft ? sumPrintingDetailsQty(printingDraft) : 0;
     const parsedQty = parseInt(draftQty, 10);
     return {
-      qty: Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : undefined,
+      qty: printingSum > 0 ? printingSum : (Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : undefined),
       description: draftDesc.trim() || null,
+      ...(printingDraft !== undefined ? { printing_details: printingDraft } : {}),
       timeline: draftTimeline || null,
       location: draftLocation.trim() || 'Raw Stock Bay A',
     };
@@ -290,12 +321,12 @@ export function BomAllocationRow({
   const isDeletable = isAllocationDeletable(alloc, allAllocations) && !isReadOnly;
 
   const sourceControl = (
-    <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[11px] font-semibold">
+    <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[10px] font-semibold">
       <button
         type="button"
         disabled={isReceived || isReadOnly}
         className={classNames(
-          'px-2.5 py-1 sm:px-2 sm:py-0.5 rounded-md transition min-h-[34px] sm:min-h-0',
+          'px-2 py-0.5 sm:px-1.5 rounded-md transition min-h-[32px] sm:min-h-0',
           alloc.source === 'vendor'
             ? 'bg-indigo-600 text-white shadow-2xs'
             : 'text-slate-600 hover:text-slate-900',
@@ -309,7 +340,7 @@ export function BomAllocationRow({
         type="button"
         disabled={isReceived || isReadOnly}
         className={classNames(
-          'px-2.5 py-1 sm:px-2 sm:py-0.5 rounded-md transition min-h-[34px] sm:min-h-0',
+          'px-2 py-0.5 sm:px-1.5 rounded-md transition min-h-[32px] sm:min-h-0',
           alloc.source === 'stock'
             ? 'bg-emerald-600 text-white shadow-2xs'
             : 'text-slate-600 hover:text-slate-900',
@@ -323,15 +354,15 @@ export function BomAllocationRow({
   );
 
   const qtyControl = (
-    <div className="inline-flex flex-col items-start lg:items-center gap-0.5 w-full lg:w-auto">
-      <div className="inline-flex items-center gap-1 w-full lg:w-auto lg:justify-center">
+    <div className="inline-flex flex-col items-start lg:items-center gap-0.5 w-full min-w-0">
+      <div className="inline-flex items-center gap-1 w-full min-w-0 lg:justify-center">
         <input
           type="number"
           min="1"
           step="1"
           disabled={isReceived || isReadOnly}
           value={draftQty}
-          aria-label={`Planned quantity for ${alloc.component_name}`}
+          aria-label={`Quantity for ${alloc.component_name}`}
           onFocus={() => {
             focusedFieldRef.current = 'qty';
           }}
@@ -344,7 +375,7 @@ export function BomAllocationRow({
             }
           }}
           className={classNames(
-            'w-full lg:w-20 text-xs px-2.5 py-1.5 lg:px-2 lg:py-1 rounded border border-slate-200 bg-white font-mono lg:text-center focus:border-indigo-500 min-h-[38px] lg:min-h-0',
+            'w-full min-w-0 text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white font-mono lg:text-center focus:border-indigo-500 min-h-[38px] lg:min-h-0',
             (isReceived || isReadOnly) && 'bg-slate-50 text-slate-500 cursor-not-allowed'
           )}
         />
@@ -353,12 +384,29 @@ export function BomAllocationRow({
         )}
       </div>
       {hasQtyMismatch && (
-        <span
-          className="text-[10px] font-mono font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded"
-          title={`Row planned qty (${alloc.qty}) differs from order total (${order.total_qty})`}
-        >
-          Qty ≠ Order
-        </span>
+        <div className="flex flex-wrap items-center justify-center gap-1 max-w-full">
+          <span
+            className="text-[10px] font-mono font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1 py-0.2 rounded truncate"
+            title={`Row planned qty (${alloc.qty}) differs from order total (${order.total_qty})`}
+          >
+            Qty ≠ Order
+          </span>
+          {!isReceived && !isReadOnly && order.total_qty > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const nextQtyStr = String(order.total_qty);
+                setDraftQty(nextQtyStr);
+                lastSyncedRef.current.qty = nextQtyStr;
+                void onFieldChange(alloc.id, 'qty', order.total_qty);
+              }}
+              className="text-[10px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+              title={`Sync quantity to order total (${order.total_qty.toLocaleString()})`}
+            >
+              Sync {order.total_qty.toLocaleString()}
+            </button>
+          )}
+        </div>
       )}
       {isReceived && alloc.qty_received != null && alloc.qty_received !== alloc.qty && (
         <span className="text-[10px] font-mono font-bold text-emerald-700">
@@ -372,9 +420,9 @@ export function BomAllocationRow({
     <input
       type="text"
       value={draftDesc}
-      placeholder="e.g. Amber 100ml bottle"
+      placeholder={getSpecPlaceholderForComponent(alloc.component_name)}
       disabled={isReadOnly}
-      aria-label={`Specification for ${alloc.component_name}`}
+      aria-label={`Spec / Notes for ${alloc.component_name}`}
       onFocus={() => {
         focusedFieldRef.current = 'desc';
       }}
@@ -387,26 +435,31 @@ export function BomAllocationRow({
         }
       }}
       className={classNames(
-        'w-full text-xs px-2.5 py-1.5 lg:px-2 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 min-h-[38px] lg:min-h-0',
+        'w-full min-w-0 text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 min-h-[38px] lg:min-h-0',
         isReadOnly && 'bg-slate-50 text-slate-500 cursor-not-allowed'
       )}
     />
   );
 
+  const { expectedCategory, suggested: suggestedSkus, others: otherSkus } = groupItemsByCategory(
+    items,
+    alloc.component_name
+  );
+
   const skuControl = isService ? (
     <span
-      className="inline-flex items-center text-[11px] text-indigo-700 font-semibold bg-indigo-50 border border-indigo-200 px-2 py-1 rounded"
+      className="inline-flex items-center text-[11px] text-indigo-700 font-semibold bg-indigo-50 border border-indigo-200 px-2 py-1 rounded max-w-full truncate"
       title="Uses the order's inwarded bottles — no separate stock SKU or inward entry needed"
     >
-      Uses Order Bottles • No Inward
+      Uses Order Bottles
     </span>
   ) : (
-    <div className="flex items-center gap-1.5">
+    <div className="flex items-center gap-1 w-full min-w-0">
       <select
-        className="w-full text-xs px-2.5 py-1.5 lg:px-2 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 text-slate-800 disabled:bg-slate-50 disabled:text-slate-500 min-h-[38px] lg:min-h-0"
+        className="flex-1 min-w-0 max-w-full truncate text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 text-slate-800 disabled:bg-slate-50 disabled:text-slate-500 min-h-[38px] lg:min-h-0"
         value={alloc.stock_item_id || ''}
         disabled={isReceived || isReadOnly}
-        aria-label={`Warehouse SKU for ${alloc.component_name}`}
+        aria-label={`Stock SKU for ${alloc.component_name}`}
         onChange={(e) => {
           if (e.target.value === '__CREATE_NEW_SKU__') {
             handleOpenSku();
@@ -421,17 +474,38 @@ export function BomAllocationRow({
             + Create New SKU...
           </option>
         )}
-        {items.map((i) => (
-          <option key={i.id} value={i.id}>
-            {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
-          </option>
-        ))}
+        {suggestedSkus.length === 0 ? (
+          items.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
+            </option>
+          ))
+        ) : (
+          <>
+            <optgroup label={`Suggested (${expectedCategory})`}>
+              {suggestedSkus.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
+                </option>
+              ))}
+            </optgroup>
+            {otherSkus.length > 0 && (
+              <optgroup label="All Other SKUs">
+                {otherSkus.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </>
+        )}
       </select>
       {!isReadOnly && !isReceived && (
         <button
           type="button"
           onClick={handleOpenSku}
-          className="shrink-0 min-w-[38px] min-h-[38px] lg:min-w-0 lg:min-h-0 p-1.5 rounded border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 transition-colors cursor-pointer flex items-center justify-center"
+          className="shrink-0 min-w-[38px] min-h-[38px] lg:min-w-0 lg:min-h-0 p-1.5 lg:p-1 rounded border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 transition-colors cursor-pointer flex items-center justify-center"
           title={`Create and link new SKU for ${alloc.component_name}`}
           aria-label={`Create new SKU for ${alloc.component_name}`}
         >
@@ -444,7 +518,7 @@ export function BomAllocationRow({
   const supplierControl = (
     <select
       className={classNames(
-        'w-full text-xs px-2.5 py-1.5 lg:px-2 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 text-slate-800 min-h-[38px] lg:min-h-0',
+        'w-full min-w-0 max-w-full truncate text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 text-slate-800 min-h-[38px] lg:min-h-0',
         (alloc.source === 'stock' || isReceived || isReadOnly) &&
           'opacity-70 bg-slate-50 cursor-not-allowed text-slate-500'
       )}
@@ -469,12 +543,12 @@ export function BomAllocationRow({
   );
 
   const timelineControl = (
-    <div className="inline-flex flex-col items-start lg:items-center gap-0.5 w-full lg:w-auto">
+    <div className="inline-flex flex-col items-start gap-0.5 min-w-0 max-w-full">
       <input
         type="date"
         value={draftTimeline}
         disabled={isReadOnly}
-        aria-label={`Expected due date for ${alloc.component_name}`}
+        aria-label={`Due date for ${alloc.component_name}`}
         onFocus={() => {
           focusedFieldRef.current = 'timeline';
         }}
@@ -488,7 +562,7 @@ export function BomAllocationRow({
           commitTimelineValue(draftTimeline);
         }}
         className={classNames(
-          'w-full lg:w-auto text-xs px-2.5 py-1.5 lg:px-2 lg:py-1 rounded border bg-white focus:border-indigo-500 font-mono text-slate-800 min-h-[38px] lg:min-h-0',
+          'w-full lg:w-[116px] max-w-full text-[11px] px-1.5 py-1.5 lg:py-1 rounded border bg-white focus:border-indigo-500 font-mono text-slate-800 min-h-[38px] lg:min-h-0',
           isOverdue ? 'border-rose-300 bg-rose-50/40 text-rose-800' : 'border-slate-200',
           isReadOnly && 'bg-slate-50 text-slate-500 cursor-not-allowed'
         )}
@@ -503,14 +577,14 @@ export function BomAllocationRow({
   );
 
   const locationControl = isService ? (
-    <span className="text-[11px] text-slate-400 italic">Uses Order Batch</span>
+    <span className="text-[11px] text-slate-400 italic truncate">Uses Order Batch</span>
   ) : (
     <input
       type="text"
       value={draftLocation}
       disabled={isReceived || isReadOnly}
-      placeholder="Raw Stock Bay A"
-      aria-label={`Storage bay for ${alloc.component_name}`}
+      placeholder="Bay A"
+      aria-label={`Location for ${alloc.component_name}`}
       onFocus={() => {
         focusedFieldRef.current = 'location';
       }}
@@ -523,7 +597,7 @@ export function BomAllocationRow({
         }
       }}
       className={classNames(
-        'w-full text-xs px-2.5 py-1.5 lg:px-2 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 min-h-[38px] lg:min-h-0',
+        'w-full min-w-0 text-[11px] px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 min-h-[38px] lg:min-h-0',
         (isReceived || isReadOnly) && 'bg-slate-50 text-slate-500 cursor-not-allowed'
       )}
     />
@@ -570,7 +644,7 @@ export function BomAllocationRow({
           title="Verified in warehouse stock — deducted when bottles move on the factory floor"
         >
           <CheckCircle2 className="h-3 w-3" />
-          Stock Verified • Floor Move
+          Stock Verified
         </span>
       )}
 
@@ -592,12 +666,12 @@ export function BomAllocationRow({
       Pending
     </span>
   ) : (
-    <div className="inline-flex items-center gap-1.5">
+    <div className="inline-flex items-center gap-1">
       <button
         type="button"
         onClick={() => onInitiateReceive(alloc, order, isReadOnly ? undefined : getCurrentDrafts())}
         className={classNames(
-          'inline-flex items-center gap-1 px-3 py-1.5 lg:px-2.5 lg:py-1 rounded-lg text-xs font-bold text-white shadow-2xs transition cursor-pointer whitespace-nowrap min-h-[40px] lg:min-h-0',
+          'inline-flex items-center gap-1 px-3 py-1.5 lg:px-2 lg:py-1 rounded-lg text-xs font-bold text-white shadow-2xs transition cursor-pointer whitespace-nowrap min-h-[40px] lg:min-h-0',
           isService
             ? 'bg-indigo-600 hover:bg-indigo-700'
             : alloc.source === 'stock'
@@ -620,7 +694,7 @@ export function BomAllocationRow({
       <button
         type="button"
         onClick={() => onOpenCustomReceive(alloc, order, isReadOnly ? undefined : getCurrentDrafts())}
-        className="min-w-[40px] min-h-[40px] lg:min-w-0 lg:min-h-0 p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer flex items-center justify-center"
+        className="min-w-[40px] min-h-[40px] lg:min-w-0 lg:min-h-0 p-1.5 lg:p-1 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer flex items-center justify-center"
         title={
           isService
             ? 'Custom Processed Qty / Finishing Vendor'
@@ -678,47 +752,81 @@ export function BomAllocationRow({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-          <div>
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-              Specification
-            </span>
-            {specControl}
+        {isPrintingRow ? (
+          <div className="space-y-2.5 text-xs">
+            <PrintingDetailsEditor
+              layout="card"
+              alloc={alloc}
+              allAllocations={allAllocations}
+              order={order}
+              items={items}
+              isReadOnly={isReadOnly}
+              isReceived={isReceived}
+              draftGetterRef={printingDraftGetterRef}
+              onCommitPrintingDetails={(nextDetails) =>
+                onFieldChange(alloc.id, 'printing_details', nextDetails)
+              }
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Supplier
+                </span>
+                {supplierControl}
+              </div>
+              <div>
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Due Date
+                </span>
+                {timelineControl}
+              </div>
+            </div>
           </div>
-          <div>
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-              Planned Qty
-            </span>
-            {qtyControl}
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <div>
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                Spec / Notes
+              </span>
+              {specControl}
+            </div>
+            <div>
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                Qty
+              </span>
+              {qtyControl}
+            </div>
+            <div>
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                Stock SKU
+              </span>
+              {skuControl}
+            </div>
+            <div>
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                Supplier
+              </span>
+              {supplierControl}
+            </div>
+            <div>
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                Due Date
+              </span>
+              {timelineControl}
+            </div>
+            {!isService && (
+              <div>
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Location
+                </span>
+                {locationControl}
+              </div>
+            )}
           </div>
-          <div>
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-              Warehouse SKU
-            </span>
-            {skuControl}
-          </div>
-          <div>
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-              Supplier
-            </span>
-            {supplierControl}
-          </div>
-          <div>
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-              Expected Due Date
-            </span>
-            {timelineControl}
-          </div>
-          <div>
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-              Storage Location
-            </span>
-            {locationControl}
-          </div>
-        </div>
+        )}
 
         <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold text-slate-500">Status &amp; Intake</span>
+          <span className="text-[11px] font-semibold text-slate-500">Status</span>
           {statusActionControl}
         </div>
       </div>
@@ -728,55 +836,93 @@ export function BomAllocationRow({
   return (
     <tr
       className={classNames(
-        'transition-colors',
+        'transition-colors align-top',
         isReceived ? 'bg-emerald-50/35' : 'hover:bg-slate-50/80'
       )}
     >
-      <td className="py-2 px-2.5 text-center text-slate-400 font-mono">{index + 1}</td>
-      <td className="py-2 px-2.5">
-        <div className="flex items-center justify-between gap-1.5">
-          <span className="font-semibold text-slate-900">{alloc.component_name}</span>
-          {!isReadOnly && (
+      <td className="py-1.5 px-1.5 text-center text-slate-400 font-mono">{index + 1}</td>
+      <td className="py-1.5 px-1.5">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center justify-between gap-1 min-w-0">
+            <span className="font-semibold text-slate-900 truncate" title={alloc.component_name}>
+              {alloc.component_name}
+            </span>
+            {!isReadOnly && (
+              <button
+                type="button"
+                disabled={isDuplicating}
+                onClick={() => onDuplicateRow(order.id, alloc)}
+                className={classNames(
+                  'shrink-0 p-0.5 rounded text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 border border-transparent hover:border-indigo-200 transition-colors cursor-pointer',
+                  isDuplicating && 'opacity-50 cursor-wait'
+                )}
+                title={`Add another ${alloc.component_name} line`}
+                aria-label={`Add another ${alloc.component_name} line`}
+              >
+                <Plus className={classNames('h-3.5 w-3.5', isDuplicating && 'animate-spin')} />
+              </button>
+            )}
+          </div>
+          <div>{sourceControl}</div>
+        </div>
+      </td>
+      {printingTableMode && isPrintingRow ? (
+        <td colSpan={4} className="py-1.5 px-1.5 align-top">
+          <PrintingDetailsEditor
+            layout="table"
+            alloc={alloc}
+            allAllocations={allAllocations}
+            order={order}
+            items={items}
+            isReadOnly={isReadOnly}
+            isReceived={isReceived}
+            draftGetterRef={printingDraftGetterRef}
+            onCommitPrintingDetails={(nextDetails) =>
+              onFieldChange(alloc.id, 'printing_details', nextDetails)
+            }
+          />
+        </td>
+      ) : (
+        <>
+          <td className="py-1.5 px-1.5 text-center">{qtyControl}</td>
+          <td className="py-1.5 px-1.5">{specControl}</td>
+          <td className="py-1.5 px-1.5">{skuControl}</td>
+        </>
+      )}
+      <td className="py-1.5 px-1.5">
+        <div className="space-y-1 min-w-0">
+          {alloc.source === 'stock' ? (
+            <div className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+              In-House Stock
+            </div>
+          ) : (
+            supplierControl
+          )}
+          <div className="flex flex-wrap xl:flex-nowrap items-start gap-1 min-w-0">
+            {timelineControl}
+            {!isService && <div className="flex-1 min-w-[68px]">{locationControl}</div>}
+          </div>
+        </div>
+      </td>
+      <td className="py-1.5 px-1.5 text-right">
+        <div className="inline-flex flex-wrap items-center justify-end gap-1 max-w-full">
+          {statusActionControl}
+          {isDeletable && (
             <button
               type="button"
-              disabled={isDuplicating}
-              onClick={() => onDuplicateRow(order.id, alloc)}
+              disabled={isReceived}
+              onClick={() => onDeleteRow(alloc.id, alloc.component_name)}
               className={classNames(
-                'shrink-0 p-1 rounded-md text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 border border-transparent hover:border-indigo-200 transition-colors cursor-pointer',
-                isDuplicating && 'opacity-50 cursor-wait'
+                'p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition shrink-0',
+                isReceived ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'
               )}
-              title={`Add another ${alloc.component_name} line`}
-              aria-label={`Add another ${alloc.component_name} line`}
+              title={isReceived ? 'Cannot delete received allocation' : 'Delete component row'}
+              aria-label={`Delete ${alloc.component_name}`}
             >
-              <Plus className={classNames('h-3.5 w-3.5', isDuplicating && 'animate-spin')} />
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
-      </td>
-      <td className="py-2 px-2.5">{sourceControl}</td>
-      <td className="py-2 px-2.5 text-center">{qtyControl}</td>
-      <td className="py-2 px-2.5">{specControl}</td>
-      <td className="py-2 px-2.5">{skuControl}</td>
-      <td className="py-2 px-2.5">{supplierControl}</td>
-      <td className="py-2 px-2.5 text-center">{timelineControl}</td>
-      <td className="py-2 px-2.5">{locationControl}</td>
-      <td className="py-2 px-2.5 text-center">{statusActionControl}</td>
-      <td className="py-2 px-2 text-center">
-        {isDeletable && (
-          <button
-            type="button"
-            disabled={isReceived}
-            onClick={() => onDeleteRow(alloc.id, alloc.component_name)}
-            className={classNames(
-              'p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition',
-              isReceived ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'
-            )}
-            title={isReceived ? 'Cannot delete received allocation' : 'Delete component row'}
-            aria-label={`Delete ${alloc.component_name}`}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        )}
       </td>
     </tr>
   );

@@ -1,7 +1,14 @@
 import type { NavigationContext } from '@/components/AppShell';
 import type { View } from '@/lib/types';
-import type { Item, MaterialAllocation, Supplier, UnifiedProductionOrder } from '@/lib/types/database';
+import type {
+  Item,
+  MaterialAllocation,
+  PrintingBottleEntry,
+  Supplier,
+  UnifiedProductionOrder,
+} from '@/lib/types/database';
 import { BomAllocationRow } from './BomAllocationRow';
+import { isPrintingComponent } from './orderBomUtils';
 import type { AllocationDraftOverride } from './useUnifiedOrdersData';
 
 export type BomAllocationListProps = {
@@ -22,7 +29,7 @@ export type BomAllocationListProps = {
   onFieldChange: (
     allocationId: string,
     field: keyof MaterialAllocation,
-    value: string | number | null
+    value: string | number | PrintingBottleEntry[] | null
   ) => Promise<boolean>;
   onDuplicateRow: (orderId: string, alloc: MaterialAllocation) => void;
   onDeleteRow: (allocationId: string, componentName: string) => void;
@@ -72,6 +79,8 @@ export function BomAllocationList({
 }: BomAllocationListProps) {
   if (allocations.length === 0) return null;
 
+  const isPrintingTable = allocations.every((a) => isPrintingComponent(a.component_name));
+
   const navigateToBatch = (batchNo: string) => {
     onViewChange?.('items', {
       batchId: batchNo,
@@ -115,27 +124,43 @@ export function BomAllocationList({
 
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-      <table className="w-full text-left text-xs border-collapse">
+      <table
+        className={
+          isPrintingTable
+            ? 'w-full table-fixed text-left text-xs border-collapse min-w-[1200px]'
+            : 'w-full table-fixed text-left text-xs border-collapse min-w-[960px]'
+        }
+      >
         <thead>
-          <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200">
-            <th className="py-2 px-2.5 w-8 text-center text-slate-400">#</th>
-            <th className="py-2 px-2.5 w-32">Component</th>
-            <th className="py-2 px-2.5 w-24">Source</th>
-            <th className="py-2 px-2.5 w-24 text-center">Qty</th>
-            <th className="py-2 px-2.5 min-w-[150px]">Specification</th>
-            <th className="py-2 px-2.5 min-w-[180px]">Warehouse SKU</th>
-            <th className="py-2 px-2.5 min-w-[160px]">Supplier</th>
-            <th className="py-2 px-2.5 w-28 text-center">Due Date</th>
-            <th className="py-2 px-2.5 w-28">Location</th>
-            <th className="py-2 px-2.5 w-36 text-center">Inward / Status</th>
-            <th className="py-2 px-2 w-8 text-center"></th>
-          </tr>
+          {isPrintingTable ? (
+            <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200 text-[11px]">
+              <th className="py-1.5 px-1.5 w-[3%] text-center text-slate-400">#</th>
+              <th className="py-1.5 px-1.5 w-[12%]">Component &amp; Source</th>
+              <th className="py-1.5 px-1.5 w-[17%]">Bottle Name</th>
+              <th className="py-1.5 px-1.5 w-[15%]">Variant Name</th>
+              <th className="py-1.5 px-1.5 w-[15%]">Process</th>
+              <th className="py-1.5 px-1.5 w-[9%] text-center">Quantity</th>
+              <th className="py-1.5 px-1.5 w-[14%]">Supplier &amp; Due</th>
+              <th className="py-1.5 px-1.5 w-[15%] text-right">Status &amp; Actions</th>
+            </tr>
+          ) : (
+            <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200 text-[11px]">
+              <th className="py-1.5 px-1.5 w-[3.5%] text-center text-slate-400">#</th>
+              <th className="py-1.5 px-1.5 w-[14.5%]">Component &amp; Source</th>
+              <th className="py-1.5 px-1.5 w-[10%] text-center">Qty</th>
+              <th className="py-1.5 px-1.5 w-[12%]">Spec / Notes</th>
+              <th className="py-1.5 px-1.5 w-[19%]">Stock SKU</th>
+              <th className="py-1.5 px-1.5 w-[22%]">Supplier, Bay &amp; Due</th>
+              <th className="py-1.5 px-1.5 w-[19%] text-right">Status &amp; Actions</th>
+            </tr>
+          )}
         </thead>
         <tbody className="divide-y divide-slate-100">
           {allocations.map((alloc, idx) => (
             <BomAllocationRow
               key={alloc.id}
               layout="table"
+              printingTableMode={isPrintingTable}
               today={today}
               index={displayIndexStart + idx}
               alloc={alloc}

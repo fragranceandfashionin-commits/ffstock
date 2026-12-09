@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { Card } from '@/components/ui';
 import { OrdersView } from '../../OrdersView';
+import { BomAllocationRow } from '../BomAllocationRow';
 import type {
   Client,
+  FollowUpStage,
   Item,
   MaterialAllocation,
   MaterialAllocationWithVendorRelations,
   OrderFollowUpStep,
-  Stage,
   Supplier,
   UnifiedProductionOrder,
 } from '@/lib/types/database';
@@ -87,7 +89,7 @@ const ITEMS: Item[] = [
   },
 ];
 
-const STAGES: Stage[] = [];
+const STAGES: FollowUpStage[] = [];
 
 function makeStep(status: 'yes' | 'no' | 'pending'): OrderFollowUpStep {
   return {
@@ -517,5 +519,523 @@ describe('OrdersView', () => {
     const rawMatCell = screen.getByText('Raw Material');
     const batchDetailsHeader = screen.getByText('Batch Details');
     assertBefore(rawMatCell, batchDetailsHeader);
+  });
+
+  it('surfaces migration warning in OrdersView and Section 4 when DB stages lack new sticker rows', async () => {
+    const legacyStages: FollowUpStage[] = [
+      {
+        id: 'st-1',
+        step_key: 'order_confirmed',
+        label: 'Order Confirmed',
+        group_name: 'Order & Box Keyline',
+        sort_order: 1,
+        party_type: 'client',
+        is_active: true,
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'st-15',
+        step_key: 'sticker_order_status',
+        label: 'Sticker Order Status',
+        group_name: 'Caps, Cards & Stickers',
+        sort_order: 15,
+        party_type: 'vendor',
+        is_active: true,
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    ];
+    const orderWithoutStickerSteps = makeOrder({
+      material_allocations: [makeAlloc({ id: 'alloc-sticker', component_name: 'Sticker', sort_order: 3 })],
+      follow_up_steps: [makeStep('pending')],
+    });
+    const hookVal = { ...buildHookValue([orderWithoutStickerSteps]), stages: legacyStages };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    expect(
+      await screen.findByText('Database Migration Required for New Sticker & Batch Details Rows')
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/20261208000000_update_order_sections_and_batch_details\.sql/).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('offers Sync Sticker Checkpoints in Section 4 when DB has sticker stages but order lacks them', async () => {
+    const modernStages: FollowUpStage[] = [
+      {
+        id: 'st-1',
+        step_key: 'order_confirmed',
+        label: 'Order Confirmed',
+        group_name: 'Order Confirmation',
+        sort_order: 1,
+        party_type: 'client',
+        is_active: true,
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'st-8',
+        step_key: 'sticker_dimension_to_party',
+        label: 'Sticker Dimension to Party',
+        group_name: 'Sticker & Labels',
+        sort_order: 8,
+        party_type: 'client',
+        is_active: true,
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'st-9',
+        step_key: 'sticker_design_received',
+        label: 'Sticker Design Received',
+        group_name: 'Sticker & Labels',
+        sort_order: 9,
+        party_type: 'client',
+        is_active: true,
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    ];
+    const orderMissingStickerSteps = makeOrder({
+      material_allocations: [makeAlloc({ id: 'alloc-sticker', component_name: 'Sticker', sort_order: 3 })],
+      follow_up_steps: [makeStep('pending')],
+    });
+    const hookVal = { ...buildHookValue([orderMissingStickerSteps]), stages: modernStages };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    const syncBtn = await screen.findByRole('button', { name: 'Sync Sticker Checkpoints' });
+    fireEvent.click(syncBtn);
+
+    await waitFor(() => {
+      expect(hookVal.handleInitFollowUpSteps).toHaveBeenCalledWith('ord-1');
+    });
+  });
+
+  it('removes cluttered labels (subtitles, Cards, Raw Material section label, gate/section toolbars) from order cards', async () => {
+    const hookVal = buildHookValue([
+      makeOrder({
+        material_allocations: [
+          makeAlloc({ id: 'a1', component_name: 'Bottles', sort_order: 1 }),
+          makeAlloc({ id: 'a3', component_name: 'Sticker', sort_order: 3 }),
+          makeAlloc({ id: 'a4', component_name: 'Box', sort_order: 4 }),
+          makeAlloc({ id: 'a9', component_name: 'Inner Outer', sort_order: 9 }),
+        ],
+      }),
+    ]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    expect(await screen.findByText('Inner/Outer & Cellophane')).toBeInTheDocument();
+    expect(screen.getByText('Batch Details & Custom')).toBeInTheDocument();
+
+    for (const removedUiText of [
+      'Cards, Inner/Outer & Cellophane',
+      'Raw Material & Custom Components',
+      'Commercial Confirmation Gate',
+      'Contextual Component Sections',
+      'Bottles, Coating & Printing BOM + Colour, Design & Positive Follow-Ups',
+      'Keyline & Box Design Follow-Ups + Box BOM',
+      'Atomizer & Cap BOM',
+      'Sticker Dimension & Design Follow-Ups + Sticker BOM',
+      'Inner Outer & Cellophane BOM',
+    ]) {
+      expect(screen.queryByText(removedUiText)).not.toBeInTheDocument();
+    }
+  });
+
+  it('lets users inspect and update Stickers, Bottles, and Boxes across all orders in By Component mode', async () => {
+    const order1 = makeOrder({
+      id: 'ord-1',
+      order_no: 'ORD-101',
+      product_name: 'Midnight Oud',
+      material_allocations: [
+        makeAlloc({ id: 'a1-bot', order_id: 'ord-1', component_name: 'Bottles', sort_order: 1 }),
+        makeAlloc({ id: 'a1-stk', order_id: 'ord-1', component_name: 'Sticker', sort_order: 3, description: 'Front Gold Sticker' }),
+        makeAlloc({ id: 'a1-box', order_id: 'ord-1', component_name: 'Box', sort_order: 4, description: 'Rigid Magnet Box' }),
+      ],
+      follow_up_steps: [
+        {
+          ...makeStep('pending'),
+          id: 's1-stk',
+          order_id: 'ord-1',
+          step_key: 'sticker_design_received',
+          label: 'Sticker Design Received',
+          group_name: 'Sticker & Labels',
+          sort_order: 9,
+        },
+        {
+          ...makeStep('pending'),
+          id: 's1-box',
+          order_id: 'ord-1',
+          step_key: 'box_design_received',
+          label: 'Box Design Received',
+          group_name: 'Box & Keyline',
+          sort_order: 4,
+        },
+      ],
+    });
+    const order2 = makeOrder({
+      id: 'ord-2',
+      order_no: 'ORD-102',
+      product_name: 'Velvet Rose',
+      material_allocations: [
+        makeAlloc({ id: 'a2-bot', order_id: 'ord-2', component_name: 'Bottles', sort_order: 1 }),
+        makeAlloc({ id: 'a2-stk', order_id: 'ord-2', component_name: 'Sticker', sort_order: 3, description: 'Matte Black Sticker' }),
+        makeAlloc({ id: 'a2-box', order_id: 'ord-2', component_name: 'Box', sort_order: 4 }),
+      ],
+      follow_up_steps: [
+        {
+          ...makeStep('yes'),
+          id: 's2-stk',
+          order_id: 'ord-2',
+          step_key: 'sticker_design_received',
+          label: 'Sticker Design Received',
+          group_name: 'Sticker & Labels',
+          sort_order: 9,
+        },
+      ],
+    });
+
+    const hookVal = buildHookValue([order1, order2]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    fireEvent.click(screen.getByRole('button', { name: /By Component/i }));
+
+    // Defaults to Sticker & Labels: both orders' sticker data visible together
+    expect(await screen.findByText('ORD-101')).toBeInTheDocument();
+    expect(screen.getByText('ORD-102')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Front Gold Sticker')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Matte Black Sticker')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Rigid Magnet Box')).not.toBeInTheDocument();
+
+    // Update a Sticker step inline from By Component
+    const stickerRadios = screen.getAllByRole('radio', { name: 'Yes' });
+    fireEvent.click(stickerRadios[0]);
+    expect(hookVal.handleStepStatusChange).toHaveBeenCalledWith('ord-1', 's1-stk', 'yes');
+
+    // Switch to Box & Keyline in 1 click
+    fireEvent.click(screen.getByRole('button', { name: /Box & Keyline/i }));
+    expect(await screen.findByDisplayValue('Rigid Magnet Box')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Front Gold Sticker')).not.toBeInTheDocument();
+
+    // Switch to Bottles & Finish in 1 click
+    fireEvent.click(screen.getByRole('button', { name: /Bottles & Finish/i }));
+    expect(screen.getAllByText('Bottles').length).toBe(2);
+
+    // Toggle Summary Table for 1-row-per-order comparison
+    fireEvent.click(screen.getByRole('button', { name: /Summary Table/i }));
+    expect(screen.getByRole('columnheader', { name: /Checkpoints/i })).toBeInTheDocument();
+    expect(screen.getByText('ORD-101')).toBeInTheDocument();
+    expect(screen.getByText('ORD-102')).toBeInTheDocument();
+  });
+
+  it('preserves By Component category & Summary Table layout across tab switches and shows step notes in Summary Table', async () => {
+    const order = makeOrder({
+      id: 'ord-1',
+      order_no: 'ORD-101',
+      product_name: 'Midnight Oud',
+      material_allocations: [
+        makeAlloc({ id: 'a1-box', order_id: 'ord-1', component_name: 'Box', sort_order: 4, description: 'Rigid Magnet Box' }),
+      ],
+      follow_up_steps: [
+        {
+          ...makeStep('pending'),
+          id: 's1-box',
+          order_id: 'ord-1',
+          step_key: 'box_design_received',
+          label: 'Box Design Received',
+          group_name: 'Box & Keyline',
+          sort_order: 4,
+          custom_message: 'Waiting for gold foil die line',
+        },
+      ],
+    });
+    const hookVal = buildHookValue([order]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    fireEvent.click(screen.getByRole('button', { name: /By Component/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Box & Keyline/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Summary Table/i }));
+
+    expect(await screen.findByText('Note: Waiting for gold foil die line')).toBeInTheDocument();
+    // Neutral '0' badge shown for categories with zero active items (e.g. Cap & Atomizer)
+    expect(screen.getByRole('button', { name: /Cap & Atomizer/i })).toHaveTextContent('0');
+
+    // Open order -> switches to By Order, then return to By Component -> Box & Keyline + Summary Table stays active
+    fireEvent.click(screen.getByRole('button', { name: /^Open$/i }));
+    expect(screen.getByPlaceholderText(/Search Order #, product, client, material, or step note/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /By Component/i }));
+    expect(await screen.findByText('Note: Waiting for gold foil die line')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Checkpoints/i })).toBeInTheDocument();
+  });
+
+  it('jumps directly from a section in By Order mode to that exact category in By Component mode', async () => {
+    const order = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a1', component_name: 'Bottles', sort_order: 1 }),
+        makeAlloc({ id: 'a2', component_name: 'Box', sort_order: 4, description: 'Rigid Gold Box' }),
+      ],
+    });
+    const hookVal = buildHookValue([order]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    const jumpBtn = await screen.findByTitle('Compare Box & Keyline across all active orders');
+    fireEvent.click(jumpBtn);
+
+    expect(await screen.findByDisplayValue('Rigid Gold Box')).toBeInTheDocument();
+  });
+
+  it('Card preserves p-5 for py-12 and sm:p-6 while allowing explicit p-0 and p-3.5 overrides', () => {
+    const { container } = render(
+      <div>
+        <Card className="py-12">Outward</Card>
+        <Card className="sm:p-6">Login</Card>
+        <Card className="p-0">Bleed</Card>
+        <Card className="p-3.5">Compact</Card>
+      </div>
+    );
+    const cards = Array.from(container.firstElementChild?.children ?? []) as HTMLElement[];
+    expect(cards[0].className).toContain('p-5');
+    expect(cards[1].className).toContain('p-5');
+    expect(cards[2].className).not.toContain('p-5');
+    expect(cards[3].className).not.toContain('p-5');
+  });
+
+  it('toggles KPI filters while preserving client selection and resets supplier filters on Overdue Vendor', async () => {
+    const order1 = makeOrder({
+      id: 'ord-1',
+      order_no: 'ORD-101',
+      client_id: 'cli-1',
+      follow_up_steps: [makeStep('yes')],
+    });
+    const order2 = makeOrder({
+      id: 'ord-2',
+      order_no: 'ORD-102',
+      client_id: 'cli-2',
+      client: { ...CLIENTS[0], id: 'cli-2', name: 'Maison Noir' },
+      follow_up_steps: [makeStep('pending')],
+    });
+    const hookVal = {
+      ...buildHookValue([order1, order2]),
+      clients: [CLIENTS[0], { ...CLIENTS[0], id: 'cli-2', name: 'Maison Noir' }],
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    const clientSelect = await screen.findByLabelText('Filter by Client');
+    fireEvent.change(clientSelect, { target: { value: 'cli-1' } });
+
+    const confirmedCard = screen.getByRole('button', { name: /Confirmed/i });
+    fireEvent.click(confirmedCard);
+    expect((screen.getByLabelText('Filter by Client') as HTMLSelectElement).value).toBe('cli-1');
+    expect(screen.getByText('ORD-101')).toBeInTheDocument();
+    expect(screen.queryByText('ORD-102')).not.toBeInTheDocument();
+
+    // Clicking active KPI card again toggles it back off
+    fireEvent.click(confirmedCard);
+    expect((screen.getByLabelText('Filter by Follow-Up Readiness') as HTMLSelectElement).value).toBe('all');
+
+    // Stale supplier search in By Supplier is cleared when clicking Overdue Vendor KPI
+    fireEvent.click(screen.getByRole('button', { name: /By Supplier/i }));
+    const supSearch = await screen.findByPlaceholderText(/Search by supplier, component/i);
+    fireEvent.change(supSearch, { target: { value: 'NonExistentVendor' } });
+    fireEvent.click(screen.getByRole('button', { name: /Overdue Vendor/i }));
+    expect(await screen.findByRole('heading', { name: 'Shree Glass Works' })).toBeInTheDocument();
+  });
+
+  it('supports deep-focus Back to Tracker breadcrumb, restores filters, and hides Back button on Reopen', async () => {
+    const order1 = makeOrder({ id: 'ord-1', order_no: 'ORD-101', status: 'planning' });
+    const order2 = makeOrder({
+      id: 'ord-2',
+      order_no: 'ORD-102',
+      status: 'in_progress',
+      material_allocations: [makeAlloc({ id: 'a2', order_id: 'ord-2', component_name: 'Box', sort_order: 4 })],
+    });
+    const hookVal = {
+      ...buildHookValue([order1, order2]),
+      handleReopenOrder: vi.fn().mockResolvedValue(order1),
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    // Apply Planning filter in By Order
+    fireEvent.click(await screen.findByRole('button', { name: /Planning \(1\)/i }));
+    expect(screen.getByText('ORD-101')).toBeInTheDocument();
+    expect(screen.queryByText('ORD-102')).not.toBeInTheDocument();
+
+    // Jump to By Component -> Box & Keyline -> Open ORD-102
+    fireEvent.click(screen.getByRole('button', { name: /By Component/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Box & Keyline/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Summary Table/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Open$/i }));
+
+    expect(await screen.findByText(/Focused on/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Back to Tracker/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /By Component/i })).toBeInTheDocument();
+
+    // Return to Tracker restores By Order filter snapshot on next visit to By Order
+    fireEvent.click(screen.getByRole('button', { name: /Back to Tracker/i }));
+    expect(await screen.findByRole('columnheader', { name: /Checkpoints/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /By Order/i }));
+    expect(screen.getByText('ORD-101')).toBeInTheDocument();
+    expect(screen.queryByText('ORD-102')).not.toBeInTheDocument();
+
+    // Reopen from inside By Order focuses without Back to Tracker
+    cleanup();
+    const archivedOrder = makeOrder({ id: 'ord-arch', order_no: 'ORD-900', status: 'completed' });
+    hookVal.orders = [archivedOrder, order2];
+    hookVal.handleReopenOrder.mockResolvedValue(archivedOrder);
+    render(<OrdersView />);
+    const reopenButtons = await screen.findAllByRole('button', { name: /Reopen/i });
+    fireEvent.click(reopenButtons[0]);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Yes, Reopen Order' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Show All Orders/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: /Back to Tracker/i })).not.toBeInTheDocument();
+  });
+
+  it('isolates expanded sections via jump pills and collapses completed sections cleanly', async () => {
+    const order = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a1', component_name: 'Bottles', sort_order: 1, status: 'pending' }),
+        makeAlloc({ id: 'a2', component_name: 'Box', sort_order: 4, status: 'received' }),
+      ],
+      follow_up_steps: [
+        makeStep('yes'),
+        {
+          ...makeStep('yes'),
+          id: 's-box',
+          step_key: 'box_design_received',
+          label: 'Box Design Received',
+          group_name: 'Box & Keyline',
+          sort_order: 4,
+        },
+      ],
+    });
+    useUnifiedOrdersDataMock.mockReturnValue(buildHookValue([order]));
+
+    render(<OrdersView />);
+
+    const bottlesPill = await screen.findByRole('button', { name: '1. Bottles' });
+    fireEvent.click(bottlesPill);
+    expect(screen.getByText('Bottles')).toBeInTheDocument();
+    expect(screen.queryByText('Box')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'All Sections' }));
+    expect(screen.getByText('Box')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Collapse Done/i }));
+    expect(screen.queryByText('Box')).not.toBeInTheDocument();
+    expect(screen.getByText('Bottles')).toBeInTheDocument();
+  });
+
+  it('persists By Supplier filters across mode switches and syncs on navKey / initialVendorId changes', async () => {
+    const order = makeOrder();
+    const hookVal = {
+      ...buildHookValue([order]),
+      suppliers: [
+        SUPPLIERS[0],
+        { id: 'sup-2', name: 'Crystal Caps Co', contact: '8888888888', created_at: '2026-12-01T00:00:00Z' },
+      ],
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    const { rerender } = render(<OrdersView initialOrdersMode="supplier-pending" navKey={1} />);
+
+    const supplierSelect = await screen.findByLabelText('Filter by Supplier');
+    fireEvent.change(supplierSelect, { target: { value: 'sup-1' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /By Order/i }));
+    fireEvent.click(screen.getByRole('button', { name: /By Supplier/i }));
+    expect((await screen.findByLabelText('Filter by Supplier') as HTMLSelectElement).value).toBe('sup-1');
+
+    rerender(<OrdersView initialOrdersMode="supplier-pending" initialVendorId="sup-2" navKey={2} />);
+    expect((await screen.findByLabelText('Filter by Supplier') as HTMLSelectElement).value).toBe('sup-2');
+  });
+
+  it('filters RecentlyInwardedPanel rows via SearchInput and flushes draftTimeline on BomAllocationRow unmount', async () => {
+    const order = makeOrder();
+    const receivedItem: MaterialAllocationWithVendorRelations = {
+      ...makeAlloc({ id: 'rec-1', component_name: 'Bottles', status: 'received', received_at: '2026-12-05T00:00:00Z' }),
+      order: { ...order, order_no: 'ORD-777', product_name: 'Saffron Velvet', client: CLIENTS[0] },
+      stock_item: { ...ITEMS[0], name: 'Crystal Vial 50ml' },
+    };
+    const hookVal = {
+      ...buildHookValue([order]),
+      recentlyReceived: [receivedItem],
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView initialOrdersMode="recent-inward" />);
+    const recentSearch = await screen.findByPlaceholderText(/Search Order #, product, component, SKU, or batch/i);
+    fireEvent.change(recentSearch, { target: { value: 'NoMatchQuery' } });
+    await waitFor(() => {
+      expect(screen.getByText(/No inwarded records match your search/i)).toBeInTheDocument();
+    });
+
+    const onFieldChange = vi.fn().mockResolvedValue(true);
+    const { unmount } = render(
+      <table>
+        <tbody>
+          <BomAllocationRow
+            index={0}
+            alloc={makeAlloc({ id: 'alloc-flush', timeline: '2026-12-10' })}
+            allAllocations={[makeAlloc({ id: 'alloc-flush', timeline: '2026-12-10' })]}
+            order={order}
+            items={ITEMS}
+            suppliers={SUPPLIERS}
+            canEditOrders={true}
+            canAllocateStockBom={true}
+            canReverseAllocation={true}
+            canAccessItems={true}
+            isArchived={false}
+            isDuplicating={false}
+            onFieldChange={onFieldChange}
+            onDuplicateRow={vi.fn()}
+            onDeleteRow={vi.fn()}
+            onInitiateReceive={vi.fn()}
+            onOpenCustomReceive={vi.fn()}
+            onRevertAllocation={vi.fn()}
+            onOpenNewSkuModal={vi.fn()}
+            onNavigateToBatch={vi.fn()}
+          />
+        </tbody>
+      </table>
+    );
+
+    const dateInput = screen.getByLabelText('Due date for Bottles') as HTMLInputElement;
+    // Simulate typing without triggering valid onChange commit yet, then changing to a valid date directly before unmount
+    fireEvent.focus(dateInput);
+    fireEvent.change(dateInput, { target: { value: '2026-12-20' } });
+    unmount();
+    expect(onFieldChange).toHaveBeenCalledWith('alloc-flush', 'timeline', '2026-12-20');
+  });
+
+  it('shows a dismissible active search chip when searching orders', async () => {
+    const hookVal = buildHookValue([makeOrder()]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    const searchInput = await screen.findByPlaceholderText(
+      /Search Order #, product, client, material, or step note/i
+    );
+    fireEvent.change(searchInput, { target: { value: 'ORD-101' } });
+
+    const searchChip = await screen.findByRole('button', { name: /Search: “ORD-101”/i });
+    fireEvent.click(searchChip);
+
+    expect(screen.queryByRole('button', { name: /Search: “ORD-101”/i })).not.toBeInTheDocument();
   });
 });

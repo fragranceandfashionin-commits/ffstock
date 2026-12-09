@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import { X, AlertCircle, AlertTriangle, Sparkles } from 'lucide-react';
 import { Button } from './Button';
 
@@ -34,6 +34,37 @@ function useDialogDismiss(isOpen: boolean, loading: boolean, onClose: () => void
   }, [isOpen, loading]);
 }
 
+function useDialogFocusManagement(
+  isOpen: boolean,
+  dialogRef: RefObject<HTMLDivElement | null>
+) {
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const active = document.activeElement;
+      if (!active || !dialog.contains(active)) {
+        dialog.focus({ preventScroll: true });
+      }
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      const prev = previousFocusRef.current;
+      if (prev && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+      previousFocusRef.current = null;
+    };
+  }, [isOpen, dialogRef]);
+}
+
 export function Modal({
   isOpen,
   onClose,
@@ -52,7 +83,9 @@ export function Modal({
   loading?: boolean;
 }) {
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
   useDialogDismiss(isOpen, loading, onClose);
+  useDialogFocusManagement(isOpen, dialogRef);
 
   if (!isOpen) return null;
 
@@ -66,10 +99,12 @@ export function Modal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`relative w-full ${maxWidthClass} rounded-2xl bg-white p-4 sm:p-6 shadow-2xl border border-slate-200 max-h-[92vh] sm:max-h-[90vh] flex flex-col`}
+        className={`relative w-full ${maxWidthClass} rounded-2xl bg-white p-4 sm:p-6 shadow-2xl border border-slate-200 max-h-[92vh] sm:max-h-[90vh] flex flex-col focus:outline-none`}
       >
         <div className="flex items-center justify-between border-b border-slate-100 pb-3 sm:pb-4 mb-3 sm:mb-4 shrink-0">
           <h3 id={titleId} className="text-base sm:text-lg font-bold text-slate-900 truncate pr-2">
@@ -121,7 +156,9 @@ export function ConfirmModal({
   zIndexClass?: string;
 }) {
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
   useDialogDismiss(isOpen, loading, onClose);
+  useDialogFocusManagement(isOpen, dialogRef);
 
   if (!isOpen) return null;
 
@@ -147,10 +184,12 @@ export function ConfirmModal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="relative w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200"
+        className="relative w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 focus:outline-none"
       >
         <div className="flex items-start gap-4">
           <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border ${bgIcons[variant]}`}>

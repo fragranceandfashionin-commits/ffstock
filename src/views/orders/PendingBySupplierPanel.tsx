@@ -25,6 +25,7 @@ import type {
   MaterialAllocationWithVendorRelations,
   Supplier,
 } from '@/lib/types/database';
+import { useMediaQuery } from '@/lib/useMediaQuery';
 import { formatDate, getTodayDateString, normalizePhoneForWhatsApp } from '@/lib/utils';
 import {
   getVendorOrderGroupKey,
@@ -32,7 +33,11 @@ import {
   type VendorPendingGroup,
 } from '../vendor-pending/vendorPendingGrouping';
 import { BulkVendorReceiveModal } from './BulkVendorReceiveModal';
-import { isServiceComponent } from './orderBomUtils';
+import {
+  formatPrintingSummary,
+  isServiceComponent,
+  matchesPrintingDetailsQuery,
+} from './orderBomUtils';
 
 export type PendingBySupplierPanelProps = {
   items: MaterialAllocationWithVendorRelations[];
@@ -41,12 +46,16 @@ export type PendingBySupplierPanelProps = {
   itemsCatalog: Item[];
   canEditOrders: boolean;
   canAccessClients: boolean;
-  initialVendorId?: string;
+  searchQuery: string;
+  onSearchQueryChange: (query: string) => void;
+  selectedVendorId: string;
+  onSelectedVendorIdChange: (vendorId: string) => void;
+  selectedClientId: string;
+  onSelectedClientIdChange: (clientId: string) => void;
+  urgencyFilter: 'all' | 'overdue' | 'upcoming' | 'no_timeline';
+  onUrgencyFilterChange: (next: 'all' | 'overdue' | 'upcoming' | 'no_timeline') => void;
   initialOrderId?: string;
-  initialClientId?: string;
-  initialUrgencyFilter?: 'all' | 'overdue' | 'upcoming' | 'no_timeline';
-  urgencyFilterNonce?: number;
-  navKey?: number;
+  expansionResetNonce?: number;
   onFocusOrder: (orderId: string) => void;
   onOpenClient: (clientId: string) => void;
   onInitiateReceive: (alloc: MaterialAllocationWithVendorRelations) => void;
@@ -69,12 +78,16 @@ export function PendingBySupplierPanel({
   itemsCatalog,
   canEditOrders,
   canAccessClients,
-  initialVendorId,
+  searchQuery,
+  onSearchQueryChange,
+  selectedVendorId,
+  onSelectedVendorIdChange,
+  selectedClientId,
+  onSelectedClientIdChange,
+  urgencyFilter,
+  onUrgencyFilterChange,
   initialOrderId,
-  initialClientId,
-  initialUrgencyFilter,
-  urgencyFilterNonce,
-  navKey,
+  expansionResetNonce,
   onFocusOrder,
   onOpenClient,
   onInitiateReceive,
@@ -85,14 +98,8 @@ export function PendingBySupplierPanel({
   onPrintVendorSheet,
 }: PendingBySupplierPanelProps) {
   const toast = useToast();
+  const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
   const today = getTodayDateString();
-
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedVendorId, setSelectedVendorId] = useState<string>(initialVendorId || 'all');
-  const [selectedClientId, setSelectedClientId] = useState<string>(initialClientId || 'all');
-  const [urgencyFilter, setUrgencyFilter] = useState<
-    'all' | 'overdue' | 'upcoming' | 'no_timeline'
-  >(initialUrgencyFilter ?? 'all');
 
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(new Set());
   const [hasInitializedExpansion, setHasInitializedExpansion] = useState(false);
@@ -108,45 +115,21 @@ export function PendingBySupplierPanel({
   const [newVendorId, setNewVendorId] = useState('');
   const [reassigning, setReassigning] = useState(false);
 
-  const lastNavKeyRef = useRef<number | undefined>(navKey);
-  const lastUrgencyNonceRef = useRef<number | undefined>(urgencyFilterNonce);
+  const lastExpansionNonceRef = useRef<number | undefined>(expansionResetNonce);
 
   useEffect(() => {
-    if (urgencyFilterNonce !== undefined && urgencyFilterNonce !== lastUrgencyNonceRef.current) {
-      lastUrgencyNonceRef.current = urgencyFilterNonce;
-      if (initialUrgencyFilter) {
-        setUrgencyFilter(initialUrgencyFilter);
-      }
+    if (
+      expansionResetNonce !== undefined &&
+      expansionResetNonce !== lastExpansionNonceRef.current
+    ) {
+      lastExpansionNonceRef.current = expansionResetNonce;
       setHasInitializedExpansion(false);
     }
-  }, [initialUrgencyFilter, urgencyFilterNonce]);
-
-  useEffect(() => {
-    const navChanged = navKey !== undefined && navKey !== lastNavKeyRef.current;
-    if (navChanged) {
-      lastNavKeyRef.current = navKey;
-      setSelectedVendorId(initialVendorId || 'all');
-      setSelectedClientId(initialClientId || 'all');
-      setSearchQuery('');
-      setUrgencyFilter(initialUrgencyFilter ?? 'all');
-      setHasInitializedExpansion(false);
-      return;
-    }
-
-    if (initialVendorId) {
-      setSelectedVendorId(initialVendorId);
-    }
-    if (initialClientId) {
-      setSelectedClientId(initialClientId);
-    }
-    if (initialOrderId || initialVendorId) {
-      setHasInitializedExpansion(false);
-    }
-  }, [initialVendorId, initialClientId, initialOrderId, initialUrgencyFilter, navKey]);
+  }, [expansionResetNonce]);
 
   const unassignedCount = useMemo(() => items.filter((i) => !i.vendor_id).length, [items]);
 
-  const filteredItems = useMemo(() => {
+  const preUrgencyItems = useMemo(() => {
     return items.filter((item) => {
       if (selectedVendorId === 'unassigned') {
         if (item.vendor_id) return false;
@@ -157,13 +140,6 @@ export function PendingBySupplierPanel({
         const itemClientId = item.client?.id || item.order?.client_id;
         if (itemClientId !== selectedClientId) return false;
       }
-      if (urgencyFilter === 'overdue') {
-        if (!item.timeline || item.timeline >= today) return false;
-      } else if (urgencyFilter === 'upcoming') {
-        if (!item.timeline || item.timeline < today) return false;
-      } else if (urgencyFilter === 'no_timeline') {
-        if (item.timeline) return false;
-      }
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
@@ -171,7 +147,9 @@ export function PendingBySupplierPanel({
         const matchComp = item.component_name.toLowerCase().includes(q);
         const matchOrder = item.order?.order_no?.toLowerCase().includes(q);
         const matchProd = item.order?.product_name?.toLowerCase().includes(q);
-        const matchDesc = item.description?.toLowerCase().includes(q);
+        const matchDesc =
+          item.description?.toLowerCase().includes(q) ||
+          matchesPrintingDetailsQuery(item.printing_details, q);
         const matchClientName =
           item.client?.name?.toLowerCase().includes(q) ||
           item.order?.client?.name?.toLowerCase().includes(q);
@@ -191,7 +169,20 @@ export function PendingBySupplierPanel({
 
       return true;
     });
-  }, [items, selectedVendorId, selectedClientId, urgencyFilter, searchQuery, today]);
+  }, [items, selectedVendorId, selectedClientId, searchQuery]);
+
+  const filteredItems = useMemo(() => {
+    if (urgencyFilter === 'all') return preUrgencyItems;
+    return preUrgencyItems.filter((item) => {
+      if (urgencyFilter === 'overdue') {
+        return Boolean(item.timeline && item.timeline < today);
+      }
+      if (urgencyFilter === 'upcoming') {
+        return Boolean(item.timeline && item.timeline >= today);
+      }
+      return !item.timeline;
+    });
+  }, [preUrgencyItems, urgencyFilter, today]);
 
   const groupedByVendor = useMemo(
     () => groupVendorPendingAllocations(filteredItems, today),
@@ -225,11 +216,13 @@ export function PendingBySupplierPanel({
   useEffect(() => {
     if (searchQuery.trim()) {
       const searchKeys = new Set<string>();
-      groupedByVendor.forEach((vg) => {
-        vg.orderGroups.forEach((og) => {
+      for (const vg of groupedByVendor.slice(0, 3)) {
+        for (const og of vg.orderGroups) {
+          if (searchKeys.size >= 8) break;
           searchKeys.add(getVendorOrderGroupKey(vg.vendor.id, og.orderId));
-        });
-      });
+        }
+        if (searchKeys.size >= 8) break;
+      }
       setExpandedGroupKeys(searchKeys);
     }
   }, [searchQuery, groupedByVendor]);
@@ -280,7 +273,7 @@ export function PendingBySupplierPanel({
       year: 'numeric',
     });
     const lines = [
-      `*FRAGRANCE & FASHION - PENDING RAW MATERIALS STATUS*`,
+      `*FRAGRANCE & FASHION - PENDING MATERIALS STATUS*`,
       `Vendor: ${vendor.name}`,
       `Date: ${todayFormatted}`,
       ``,
@@ -293,7 +286,10 @@ export function PendingBySupplierPanel({
       const orderNo = item.order?.order_no || 'PO-XXXX';
       const prodName = item.order?.product_name || 'Product';
       const clientName = item.client?.name || item.order?.client?.name || 'Direct Order';
-      const desc = item.description ? ` (${item.description})` : '';
+      const summaryText = [formatPrintingSummary(item.printing_details), item.description]
+        .filter(Boolean)
+        .join(' — ');
+      const desc = summaryText ? ` (${summaryText})` : '';
       const qty = item.qty || item.order?.total_qty || 0;
       const due = item.timeline ? ` | Target Due: ${formatDate(item.timeline)}` : '';
       lines.push(`${idx + 1}. *${item.component_name}*${desc}`);
@@ -340,73 +336,74 @@ export function PendingBySupplierPanel({
     }
   };
 
-  const overdueCount = items.filter((i) => i.timeline && i.timeline < today).length;
-  const upcomingCount = items.filter((i) => i.timeline && i.timeline >= today).length;
-  const noTimelineCount = items.filter((i) => !i.timeline).length;
+  const overdueCount = preUrgencyItems.filter((i) => i.timeline && i.timeline < today).length;
+  const upcomingCount = preUrgencyItems.filter((i) => i.timeline && i.timeline >= today).length;
+  const noTimelineCount = preUrgencyItems.filter((i) => !i.timeline).length;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Search & Urgency Filter Bar */}
-      <Card className="p-4 bg-white/95 border border-slate-200/80 shadow-xs rounded-2xl">
-        <div className="flex flex-col xl:flex-row gap-3 items-stretch xl:items-center justify-between">
-          <div className="flex-1 max-w-lg">
+      <Card className="p-3 bg-white/95 border border-slate-200/80 shadow-xs rounded-2xl space-y-2.5">
+        <div className="flex flex-col xl:flex-row gap-2.5 items-stretch xl:items-center justify-between">
+          <div className="flex-1 min-w-0 xl:max-w-lg">
             <SearchInput
               value={searchQuery}
-              onChange={setSearchQuery}
+              onChange={onSearchQueryChange}
+              className="max-w-none"
               placeholder="Search by supplier, component, order #, product, or client..."
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 text-xs font-semibold text-slate-600">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-0.5 text-xs font-semibold text-slate-600">
               <button
                 type="button"
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                   urgencyFilter === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'hover:text-slate-900'
                 }`}
-                onClick={() => setUrgencyFilter('all')}
+                onClick={() => onUrgencyFilterChange('all')}
               >
-                All Pending ({items.length})
+                All Pending ({preUrgencyItems.length})
               </button>
               <button
                 type="button"
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                   urgencyFilter === 'overdue'
                     ? 'bg-white text-rose-700 shadow-sm'
                     : 'hover:text-slate-900'
                 }`}
-                onClick={() => setUrgencyFilter('overdue')}
+                onClick={() => onUrgencyFilterChange('overdue')}
               >
                 Overdue ({overdueCount})
               </button>
               <button
                 type="button"
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                   urgencyFilter === 'upcoming'
                     ? 'bg-white text-indigo-700 shadow-sm'
                     : 'hover:text-slate-900'
                 }`}
-                onClick={() => setUrgencyFilter('upcoming')}
+                onClick={() => onUrgencyFilterChange('upcoming')}
               >
                 Upcoming ({upcomingCount})
               </button>
               <button
                 type="button"
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                   urgencyFilter === 'no_timeline'
                     ? 'bg-white text-amber-700 shadow-sm'
                     : 'hover:text-slate-900'
                 }`}
-                onClick={() => setUrgencyFilter('no_timeline')}
+                onClick={() => onUrgencyFilterChange('no_timeline')}
               >
                 No Due Date ({noTimelineCount})
               </button>
             </div>
 
             <select
-              className="rounded-xl border border-slate-200 text-xs py-2 px-3 bg-white text-slate-800 min-h-[40px] sm:min-h-0"
+              className="w-full sm:w-auto max-w-full sm:max-w-[200px] rounded-xl border border-slate-200 text-xs py-1.5 px-2.5 bg-white text-slate-800 min-h-[36px] sm:min-h-0"
               value={selectedVendorId}
-              onChange={(e) => setSelectedVendorId(e.target.value)}
+              onChange={(e) => onSelectedVendorIdChange(e.target.value)}
               title="Filter by Supplier"
               aria-label="Filter by Supplier"
             >
@@ -420,9 +417,9 @@ export function PendingBySupplierPanel({
             </select>
 
             <select
-              className="rounded-xl border border-slate-200 text-xs py-2 px-3 bg-white text-slate-800 min-h-[40px] sm:min-h-0"
+              className="w-full sm:w-auto max-w-full sm:max-w-[200px] rounded-xl border border-slate-200 text-xs py-1.5 px-2.5 bg-white text-slate-800 min-h-[36px] sm:min-h-0"
               value={selectedClientId}
-              onChange={(e) => setSelectedClientId(e.target.value)}
+              onChange={(e) => onSelectedClientIdChange(e.target.value)}
               title="Filter by Client"
               aria-label="Filter by Client"
             >
@@ -464,6 +461,41 @@ export function PendingBySupplierPanel({
             </div>
           </div>
         </div>
+
+        {/* Supplier Quick-Jump Chip Strip */}
+        {groupedByVendor.length > 3 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-2 border-t border-slate-100">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0 mr-1">
+              Jump to:
+            </span>
+            {groupedByVendor.map(({ vendor, items: vItems }) => {
+              const vOverdue = vItems.filter((i) => i.timeline && i.timeline < today).length;
+              return (
+                <button
+                  key={`jump-v-${vendor.id}`}
+                  type="button"
+                  onClick={() =>
+                    document
+                      .getElementById(`vendor-card-${vendor.id}`)
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-200 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer transition"
+                >
+                  <span className="truncate max-w-[140px]">{vendor.name}</span>
+                  <span
+                    className={`font-mono text-[10px] px-1 rounded ${
+                      vOverdue > 0
+                        ? 'bg-rose-100 text-rose-700 font-bold'
+                        : 'bg-slate-200/80 text-slate-700'
+                    }`}
+                  >
+                    {vItems.length}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </Card>
 
       {/* Grouped Vendor Sections */}
@@ -481,7 +513,7 @@ export function PendingBySupplierPanel({
           }
         />
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {groupedByVendor.map(({ vendor, items: vItems, orderGroups }) => {
             const vendorOverdue = vItems.filter((i) => i.timeline && i.timeline < today).length;
             const isUnassigned = vendor.id === 'unassigned';
@@ -491,20 +523,21 @@ export function PendingBySupplierPanel({
             return (
               <Card
                 key={vendor.id}
-                className="overflow-hidden border border-slate-200 shadow-xs rounded-2xl bg-white"
+                className="overflow-hidden border border-slate-200 shadow-xs rounded-2xl bg-white p-0"
               >
+                <div id={`vendor-card-${vendor.id}`} className="scroll-mt-36" />
                 {isUnassigned && (
-                  <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5 flex items-center justify-between text-xs text-amber-800">
+                  <div className="bg-amber-50 border-b border-amber-200 px-3.5 py-2 flex items-center justify-between text-xs text-amber-800">
                     <span className="font-semibold flex items-center gap-1.5">
                       <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
                       {vItems.length} component(s) have no supplier assigned yet. Assign suppliers
-                      below to enable bulk intake.
+                      inline below to enable bulk intake.
                     </span>
                   </div>
                 )}
 
                 {/* Vendor Card Header */}
-                <div className="p-4 sm:p-5 bg-slate-50/80 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="p-3 sm:p-3.5 bg-slate-50/80 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div>
                     <div className="flex flex-wrap items-center gap-2.5">
                       <h3 className="text-base font-bold text-slate-900">{vendor.name}</h3>
@@ -529,7 +562,7 @@ export function PendingBySupplierPanel({
                         <Layers className="h-3.5 w-3.5 text-slate-400" />
                         <span>
                           {orderGroups.length}{' '}
-                          {orderGroups.length === 1 ? 'Order Sub-Group' : 'Order Sub-Groups'}
+                          {orderGroups.length === 1 ? 'Order' : 'Orders'}
                         </span>
                         {orderGroups.length > 1 && (
                           <button
@@ -593,7 +626,7 @@ export function PendingBySupplierPanel({
                 </div>
 
                 {/* Order Sub-Groups */}
-                <div className="p-4 sm:p-5 space-y-3.5 bg-slate-50/50">
+                <div className="p-3 sm:p-3.5 space-y-2.5 bg-slate-50/50">
                   {orderGroups.map((og) => {
                     const groupKey = getVendorOrderGroupKey(vendor.id, og.orderId);
                     const isExpanded = expandedGroupKeys.has(groupKey);
@@ -609,7 +642,7 @@ export function PendingBySupplierPanel({
                         }`}
                       >
                         <div
-                          className={`p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-pointer select-none transition-colors ${
+                          className={`p-3 sm:p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5 cursor-pointer select-none transition-colors ${
                             isExpanded
                               ? 'bg-gradient-to-r from-indigo-50/70 via-white to-indigo-50/30 border-b border-indigo-100/80'
                               : 'bg-white hover:bg-slate-50/90'
@@ -717,15 +750,20 @@ export function PendingBySupplierPanel({
                         </div>
 
                         {isExpanded && (
-                          <>
-                            {/* Mobile stacked cards (< md) */}
-                            <div className="md:hidden divide-y divide-slate-100 border-t border-slate-100 bg-white">
+                          !isDesktopLayout ? (
+                            <div className="divide-y divide-slate-100 border-t border-slate-100 bg-white">
                               {orderAllocations.map((item, idx) => {
                                 const isOverdue = item.timeline && item.timeline < today;
                                 const isService = isServiceComponent(item.component_name);
                                 const matchedSku =
                                   item.stock_item ||
                                   itemsCatalog.find((cat) => cat.id === item.stock_item_id);
+                                const detailText = [
+                                  formatPrintingSummary(item.printing_details),
+                                  item.description,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' • ');
 
                                 return (
                                   <div key={`m-${item.id}`} className="p-3.5 space-y-2.5 text-xs">
@@ -737,8 +775,8 @@ export function PendingBySupplierPanel({
                                         <span className="font-bold text-slate-900">
                                           {item.component_name}
                                         </span>
-                                        {item.description && (
-                                          <p className="text-slate-600 mt-0.5">{item.description}</p>
+                                        {detailText && (
+                                          <p className="text-slate-600 mt-0.5">{detailText}</p>
                                         )}
                                       </div>
                                       <span className="font-mono font-bold text-slate-800 shrink-0">
@@ -783,18 +821,23 @@ export function PendingBySupplierPanel({
                                     <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                                       {isUnassigned ? (
                                         canEditOrders ? (
-                                          <Button
-                                            variant="secondary"
-                                            size="sm"
-                                            className="min-h-[40px] bg-amber-100 text-amber-900 hover:bg-amber-200 border-amber-300"
-                                            onClick={() => {
-                                              setReassignItem(item);
-                                              setNewVendorId('');
+                                          <select
+                                            aria-label={`Assign supplier for ${item.component_name}`}
+                                            value=""
+                                            onChange={(e) => {
+                                              if (e.target.value) {
+                                                void onReassignVendor(item.id, e.target.value);
+                                              }
                                             }}
+                                            className="w-full min-w-0 max-w-full rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs font-semibold text-amber-950 min-h-[40px]"
                                           >
-                                            <ArrowRightLeft className="h-4 w-4" />
-                                            Assign Supplier
-                                          </Button>
+                                            <option value="">-- Assign Supplier --</option>
+                                            {suppliers.map((s) => (
+                                              <option key={s.id} value={s.id}>
+                                                {s.name}
+                                              </option>
+                                            ))}
+                                          </select>
                                         ) : (
                                           <span className="text-slate-400 text-xs italic">
                                             Unassigned
@@ -845,19 +888,17 @@ export function PendingBySupplierPanel({
                                 );
                               })}
                             </div>
-
-                            {/* Desktop table (>= md) */}
-                            <div className="hidden md:block overflow-x-auto border-t border-slate-100 bg-white">
-                              <table className="w-full text-left text-xs border-collapse">
+                          ) : (
+                            <div className="overflow-x-auto border-t border-slate-100 bg-white">
+                              <table className="w-full table-fixed text-left text-xs border-collapse min-w-[820px]">
                                 <thead>
-                                  <tr className="bg-slate-100/60 text-slate-600 font-semibold border-b border-slate-200/80">
-                                    <th className="py-2.5 px-3 w-10 text-center text-slate-400">#</th>
-                                    <th className="py-2.5 px-4 w-40">Component</th>
-                                    <th className="py-2.5 px-4 min-w-[180px]">Specification</th>
-                                    <th className="py-2.5 px-4 min-w-[180px]">Warehouse SKU</th>
-                                    <th className="py-2.5 px-4 w-24 text-center">Planned Qty</th>
-                                    <th className="py-2.5 px-4 w-28 text-center">Expected Due</th>
-                                    <th className="py-2.5 px-4 w-48 text-right">Quick Actions</th>
+                                  <tr className="bg-slate-100/60 text-slate-600 font-semibold border-b border-slate-200/80 text-[11px]">
+                                    <th className="py-2 px-2 w-[4%] text-center text-slate-400">#</th>
+                                    <th className="py-2 px-2.5 w-[23%]">Component &amp; Spec</th>
+                                    <th className="py-2 px-2.5 w-[23%]">Stock SKU</th>
+                                    <th className="py-2 px-2.5 w-[10%] text-center">Qty</th>
+                                    <th className="py-2 px-2.5 w-[15%] text-center">Due Date</th>
+                                    <th className="py-2 px-2.5 w-[25%] text-right">Quick Actions</th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
@@ -867,29 +908,43 @@ export function PendingBySupplierPanel({
                                     const matchedSku =
                                       item.stock_item ||
                                       itemsCatalog.find((cat) => cat.id === item.stock_item_id);
+                                    const detailText = [
+                                      formatPrintingSummary(item.printing_details),
+                                      item.description,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' • ');
 
                                     return (
-                                      <tr key={item.id} className="hover:bg-slate-50/80 transition">
-                                        <td className="py-2.5 px-3 text-center text-slate-400 font-mono">
+                                      <tr key={item.id} className="hover:bg-slate-50/80 transition align-top">
+                                        <td className="py-2 px-2 text-center text-slate-400 font-mono">
                                           {idx + 1}
                                         </td>
-                                        <td className="py-2.5 px-4 font-bold text-slate-900">
-                                          {item.component_name}
+                                        <td className="py-2 px-2.5 min-w-0">
+                                          <div className="font-bold text-slate-900 truncate" title={item.component_name}>
+                                            {item.component_name}
+                                          </div>
+                                          <div
+                                            className="text-[11px] text-slate-500 truncate mt-0.5"
+                                            title={detailText || 'No details specified'}
+                                          >
+                                            {detailText || (
+                                              <span className="italic text-slate-400">
+                                                No details specified
+                                              </span>
+                                            )}
+                                          </div>
                                         </td>
-                                        <td className="py-2.5 px-4 text-slate-600">
-                                          {item.description || (
-                                            <span className="italic text-slate-400">
-                                              No details specified
-                                            </span>
-                                          )}
-                                        </td>
-                                        <td className="py-2.5 px-4">
+                                        <td className="py-2 px-2.5 min-w-0">
                                           {isService ? (
-                                            <span className="text-[11px] text-indigo-700 font-medium bg-indigo-50 border border-indigo-200/80 px-2 py-0.5 rounded">
-                                              Uses Order Bottles (No Inward)
+                                            <span className="inline-block text-[11px] text-indigo-700 font-medium bg-indigo-50 border border-indigo-200/80 px-2 py-0.5 rounded max-w-full truncate">
+                                              Uses Order Bottles
                                             </span>
                                           ) : matchedSku ? (
-                                            <div className="text-slate-800">
+                                            <div
+                                              className="text-slate-800 truncate"
+                                              title={`${matchedSku.name}${matchedSku.color ? ` [${matchedSku.color}]` : ''}`}
+                                            >
                                               <span className="font-semibold">{matchedSku.name}</span>
                                               {matchedSku.color && (
                                                 <span className="text-[10px] text-slate-500 ml-1">
@@ -898,15 +953,15 @@ export function PendingBySupplierPanel({
                                               )}
                                             </div>
                                           ) : (
-                                            <span className="text-[11px] text-amber-700 font-semibold bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
-                                              Not Linked (Prompt on Receive)
+                                            <span className="inline-block text-[11px] text-amber-700 font-semibold bg-amber-50 border border-amber-200 px-2 py-0.5 rounded max-w-full truncate">
+                                              Not Linked
                                             </span>
                                           )}
                                         </td>
-                                        <td className="py-2.5 px-4 text-center font-mono font-semibold text-slate-700">
+                                        <td className="py-2 px-2.5 text-center font-mono font-semibold text-slate-700">
                                           {(item.qty || og.order?.total_qty || 1).toLocaleString()}
                                         </td>
-                                        <td className="py-2.5 px-4 text-center">
+                                        <td className="py-2 px-2.5 text-center">
                                           {item.timeline ? (
                                             <span
                                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[11px] font-semibold ${
@@ -916,7 +971,7 @@ export function PendingBySupplierPanel({
                                               }`}
                                             >
                                               {isOverdue && (
-                                                <AlertTriangle className="h-3 w-3 text-rose-600" />
+                                                <AlertTriangle className="h-3 w-3 text-rose-600 shrink-0" />
                                               )}
                                               {formatDate(item.timeline)}
                                             </span>
@@ -924,22 +979,27 @@ export function PendingBySupplierPanel({
                                             <span className="text-slate-400">-</span>
                                           )}
                                         </td>
-                                        <td className="py-2.5 px-4 text-right">
-                                          <div className="flex items-center justify-end gap-1.5">
+                                        <td className="py-2 px-2.5 text-right min-w-0">
+                                          <div className="flex items-center justify-end gap-1 min-w-0">
                                             {isUnassigned ? (
                                               canEditOrders ? (
-                                                <Button
-                                                  variant="secondary"
-                                                  size="sm"
-                                                  className="bg-amber-100 text-amber-900 hover:bg-amber-200 border-amber-300"
-                                                  onClick={() => {
-                                                    setReassignItem(item);
-                                                    setNewVendorId('');
+                                                <select
+                                                  aria-label={`Assign supplier for ${item.component_name}`}
+                                                  value=""
+                                                  onChange={(e) => {
+                                                    if (e.target.value) {
+                                                      void onReassignVendor(item.id, e.target.value);
+                                                    }
                                                   }}
+                                                  className="w-full min-w-0 max-w-full truncate rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-950 focus:border-indigo-500 cursor-pointer"
                                                 >
-                                                  <ArrowRightLeft className="h-4 w-4" />
-                                                  Assign Supplier
-                                                </Button>
+                                                  <option value="">-- Assign Supplier --</option>
+                                                  {suppliers.map((s) => (
+                                                    <option key={s.id} value={s.id}>
+                                                      {s.name}
+                                                    </option>
+                                                  ))}
+                                                </select>
                                               ) : (
                                                 <span className="text-slate-400 text-xs italic">
                                                   Unassigned
@@ -949,34 +1009,36 @@ export function PendingBySupplierPanel({
                                               <>
                                                 <button
                                                   type="button"
-                                                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                                                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer shrink-0"
                                                   onClick={() => {
                                                     setReassignItem(item);
                                                     setNewVendorId(item.vendor_id || '');
                                                   }}
                                                   title="Reassign to another vendor"
+                                                  aria-label={`Reassign supplier for ${item.component_name}`}
                                                 >
-                                                  <ArrowRightLeft className="h-4 w-4" />
+                                                  <ArrowRightLeft className="h-3.5 w-3.5" />
                                                 </button>
                                                 <button
                                                   type="button"
-                                                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                                                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer shrink-0"
                                                   onClick={() => onOpenCustomReceive(item)}
                                                   title="Custom Qty / Storage Bay / Link SKU"
+                                                  aria-label={`Custom receive options for ${item.component_name}`}
                                                 >
-                                                  <SlidersHorizontal className="h-4 w-4" />
+                                                  <SlidersHorizontal className="h-3.5 w-3.5" />
                                                 </button>
                                                 <Button
                                                   variant="primary"
                                                   size="sm"
-                                                  className={
+                                                  className={`px-2.5 py-1 whitespace-nowrap shrink-0 ${
                                                     isService
                                                       ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
                                                       : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                                  }
+                                                  }`}
                                                   onClick={() => onInitiateReceive(item)}
                                                 >
-                                                  <Check className="h-4 w-4" />
+                                                  <Check className="h-3.5 w-3.5" />
                                                   {isService ? 'Mark Done' : 'Receive'}
                                                 </Button>
                                               </>
@@ -993,7 +1055,7 @@ export function PendingBySupplierPanel({
                                 </tbody>
                               </table>
                             </div>
-                          </>
+                          )
                         )}
                       </div>
                     );

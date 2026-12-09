@@ -9,8 +9,7 @@ import type {
   Item,
 } from '../types/database';
 import {
-  QUERY_SAFETY_LIMIT,
-  checkRowLimitGuard,
+  fetchPagedRows,
   resilientInsert,
   resilientBatchInsert,
 } from './core';
@@ -18,76 +17,77 @@ import { fetchItems } from './items';
 import { fetchSuppliers } from './suppliers';
 import { fetchBatchStock } from './stages';
 
+type RawBatchJoinRow = InwardBatch & {
+  supplier: Supplier | null;
+  item: Item | null;
+  [key: string]: unknown;
+};
+
+async function enrichBatchComponents(rawBatches: RawBatchJoinRow[]): Promise<BatchWithRelations[]> {
+  const hasComponents = rawBatches.some((b) => b.cap_item_id || b.atomizer_item_id || b.box_item_id);
+  if (!hasComponents) {
+    return rawBatches as BatchWithRelations[];
+  }
+  try {
+    const items = await fetchItems();
+    const itemMap = new Map(items.map((i) => [i.id, i]));
+    return rawBatches.map((b) => ({
+      ...b,
+      cap_item: b.cap_item_id ? itemMap.get(b.cap_item_id as string) ?? null : null,
+      atomizer_item: b.atomizer_item_id ? itemMap.get(b.atomizer_item_id as string) ?? null : null,
+      box_item: b.box_item_id ? itemMap.get(b.box_item_id as string) ?? null : null,
+    })) as BatchWithRelations[];
+  } catch {
+    return rawBatches as BatchWithRelations[];
+  }
+}
+
 export async function fetchBatches(): Promise<BatchWithRelations[]> {
   return fetchWithCache('batches', async () => {
-    // 1. Try relational query
-    const res = await supabase
-      .from('inward_batches')
-      .select('*, supplier:suppliers(*), item:items!item_id(*)')
-      .order('received_on', { ascending: false })
-      .limit(QUERY_SAFETY_LIMIT);
-
-    if (!res.error && res.data) {
-      checkRowLimitGuard(res.data.length, 'inward_batches');
-      const rawBatches = res.data as (InwardBatch & { supplier: Supplier | null; item: Item | null; [key: string]: unknown })[];
-
-      // Check if any batch has cap_item_id, atomizer_item_id, or box_item_id to enrich in-memory
-      const hasComponents = rawBatches.some((b) => b.cap_item_id || b.atomizer_item_id || b.box_item_id);
-      if (hasComponents) {
-        try {
-          const items = await fetchItems();
-          const itemMap = new Map(items.map((i) => [i.id, i]));
-          return rawBatches.map((b) => ({
-            ...b,
-            cap_item: b.cap_item_id ? itemMap.get(b.cap_item_id as string) ?? null : null,
-            atomizer_item: b.atomizer_item_id ? itemMap.get(b.atomizer_item_id as string) ?? null : null,
-            box_item: b.box_item_id ? itemMap.get(b.box_item_id as string) ?? null : null,
-          })) as BatchWithRelations[];
-        } catch {
-          return rawBatches as BatchWithRelations[];
-        }
-      }
-      return rawBatches as BatchWithRelations[];
+    // 1. Try relational query (paginated in 1,000-row chunks)
+    try {
+      const rawBatches = await fetchPagedRows<RawBatchJoinRow>('inward_batches', {
+        select: '*, supplier:suppliers(*), item:items!item_id(*)',
+        order: [
+          { column: 'received_on', ascending: false },
+          { column: 'id', ascending: false },
+        ],
+      });
+      return await enrichBatchComponents(rawBatches);
+    } catch {
+      // Fall through to standard join
     }
 
     // 2. Fallback: If `items!item_id` hint fails or schema cache issue, try standard join
-    const fallbackJoinRes = await supabase
-      .from('inward_batches')
-      .select('*, supplier:suppliers(*), item:items(*)')
-      .order('received_on', { ascending: false })
-      .limit(QUERY_SAFETY_LIMIT);
-
-    if (!fallbackJoinRes.error && fallbackJoinRes.data) {
-      checkRowLimitGuard(fallbackJoinRes.data.length, 'inward_batches');
-      const rawBatches = fallbackJoinRes.data as (InwardBatch & { supplier: Supplier | null; item: Item | null; [key: string]: unknown })[];
-      try {
-        const items = await fetchItems();
-        const itemMap = new Map(items.map((i) => [i.id, i]));
-        return rawBatches.map((b) => ({
-          ...b,
-          cap_item: b.cap_item_id ? itemMap.get(b.cap_item_id as string) ?? null : null,
-          atomizer_item: b.atomizer_item_id ? itemMap.get(b.atomizer_item_id as string) ?? null : null,
-          box_item: b.box_item_id ? itemMap.get(b.box_item_id as string) ?? null : null,
-        })) as BatchWithRelations[];
-      } catch {
-        return rawBatches as BatchWithRelations[];
-      }
+    try {
+      const rawBatches = await fetchPagedRows<RawBatchJoinRow>('inward_batches', {
+        select: '*, supplier:suppliers(*), item:items(*)',
+        order: [
+          { column: 'received_on', ascending: false },
+          { column: 'id', ascending: false },
+        ],
+      });
+      return await enrichBatchComponents(rawBatches);
+    } catch {
+      // Fall through to manual in-memory join
     }
 
     // 3. Fallback: Manual in-memory join
-    const [rawRes, suppliers, items] = await Promise.all([
-      supabase.from('inward_batches').select('*').order('received_on', { ascending: false }).limit(QUERY_SAFETY_LIMIT),
+    const [rawRows, suppliers, items] = await Promise.all([
+      fetchPagedRows<Record<string, unknown>>('inward_batches', {
+        order: [
+          { column: 'received_on', ascending: false },
+          { column: 'id', ascending: false },
+        ],
+      }),
       fetchSuppliers().catch(() => []),
       fetchItems().catch(() => []),
     ]);
 
-    if (rawRes.error) throw rawRes.error;
-    checkRowLimitGuard(rawRes.data?.length, 'inward_batches');
-
     const suppMap = new Map(suppliers.map((s) => [s.id, s]));
     const itemMap = new Map(items.map((i) => [i.id, i]));
 
-    return (rawRes.data ?? []).map((b: Record<string, unknown>) => ({
+    return rawRows.map((b) => ({
       ...b,
       supplier: suppMap.get(b.supplier_id as string) ?? null,
       item: itemMap.get(b.item_id as string) ?? null,
@@ -245,27 +245,33 @@ export async function fetchUsedBatchIds(preloaded?: {
   }
 
   const [moves, disps, allocs, orderAllocs] = await Promise.all([
-    supabase.from('stage_movements').select('batch_id'),
-    supabase.from('dispatches').select('batch_id'),
-    Promise.resolve(
-      supabase.from('batch_allocations').select('source_batch_id, destination_batch_id')
-    ).catch(() => ({ data: [] as { source_batch_id?: string; destination_batch_id?: string }[], error: null })),
-    Promise.resolve(
-      supabase.from('material_allocations').select('inward_batch_id').not('inward_batch_id', 'is', null)
-    ).catch(() => ({ data: [] as { inward_batch_id?: string }[], error: null })),
+    fetchPagedRows<Pick<StageMovement, 'batch_id'>>('stage_movements', {
+      select: 'batch_id',
+      order: { column: 'id', ascending: true },
+    }),
+    fetchPagedRows<Pick<Dispatch, 'batch_id'>>('dispatches', {
+      select: 'batch_id',
+      order: { column: 'id', ascending: true },
+    }),
+    fetchPagedRows<{ source_batch_id?: string; destination_batch_id?: string }>('batch_allocations', {
+      select: 'source_batch_id, destination_batch_id',
+      order: { column: 'id', ascending: true },
+    }).catch(() => [] as { source_batch_id?: string; destination_batch_id?: string }[]),
+    fetchPagedRows<{ inward_batch_id?: string }>('material_allocations', {
+      select: 'inward_batch_id',
+      notNull: 'inward_batch_id',
+      order: { column: 'id', ascending: true },
+    }).catch(() => [] as { inward_batch_id?: string }[]),
   ]);
 
-  if (moves.error) throw moves.error;
-  if (disps.error) throw disps.error;
-
   const used = new Set<string>();
-  for (const m of (moves.data ?? []) as Pick<StageMovement, 'batch_id'>[]) used.add(m.batch_id);
-  for (const d of (disps.data ?? []) as Pick<Dispatch, 'batch_id'>[]) used.add(d.batch_id);
-  for (const a of (allocs.data ?? []) as { source_batch_id?: string; destination_batch_id?: string }[]) {
+  for (const m of moves) used.add(m.batch_id);
+  for (const d of disps) used.add(d.batch_id);
+  for (const a of allocs) {
     if (a.source_batch_id) used.add(a.source_batch_id);
     if (a.destination_batch_id) used.add(a.destination_batch_id);
   }
-  for (const oa of (orderAllocs.data ?? []) as { inward_batch_id?: string }[]) {
+  for (const oa of orderAllocs) {
     if (oa.inward_batch_id) used.add(oa.inward_batch_id);
   }
   return used;

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   getCategoryForComponent,
+  groupItemsByCategory,
   sortAllocations,
   isAllocationDeletable,
   isServiceComponent,
@@ -240,6 +241,20 @@ describe('Orders BOM SKU Creation & Smart Pre-fill', () => {
 
     it('returns false when bottle rows are received', () => {
       expect(hasPendingBottles([makeRow('Bottles', 'received'), makeRow('Coating', 'pending')])).toBe(false);
+    });
+  });
+
+  describe('groupItemsByCategory', () => {
+    it('groups matching singular and plural SKU categories ahead of other SKUs', () => {
+      const catalog = [
+        { id: '1', name: '100ml Amber Bottle', category: 'Bottle' },
+        { id: '2', name: 'Gold Crimp Cap', category: 'Cap' },
+        { id: '3', name: '50ml Frosted Bottle', category: 'Bottles' },
+      ];
+      const grouped = groupItemsByCategory(catalog, 'Bottles');
+      expect(grouped.expectedCategory).toBe('Bottle');
+      expect(grouped.suggested.map((i) => i.id)).toEqual(['1', '3']);
+      expect(grouped.others.map((i) => i.id)).toEqual(['2']);
     });
   });
 });

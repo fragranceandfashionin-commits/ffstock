@@ -2,7 +2,7 @@ import { supabase } from '../supabase';
 import { fetchWithCache, CACHE_TTL } from '../cache';
 import type { Stage, StageMovement, Dispatch, InwardBatch } from '../types/database';
 import type { StageStock, BatchStock } from '../types';
-import { viewQuery } from './core';
+import { fetchPagedRows, viewQuery } from './core';
 import { fetchBatches } from './batches';
 
 export async function fetchStages(): Promise<Stage[]> {
@@ -56,18 +56,21 @@ export async function fetchStageStock(): Promise<StageStock[]> {
 
   // Fallback: stock computed locally (used until the migration that creates
   // the views is applied). Mirrors the views' math exactly.
-  const [stages, batches, movements, dispatches] = await Promise.all([
+  const [stages, batches, rawMovements, rawDispatches] = await Promise.all([
     fetchStages(),
     fetchBatches(),
-    supabase.from('stage_movements').select('batch_id, from_stage_id, to_stage_id, qty_moved'),
-    supabase.from('dispatches').select('batch_id, qty'),
+    fetchPagedRows<Pick<StageMovement, 'batch_id' | 'from_stage_id' | 'to_stage_id' | 'qty_moved'>>(
+      'stage_movements',
+      {
+        select: 'batch_id, from_stage_id, to_stage_id, qty_moved',
+        order: { column: 'id', ascending: true },
+      }
+    ),
+    fetchPagedRows<Pick<Dispatch, 'batch_id' | 'qty'>>('dispatches', {
+      select: 'batch_id, qty',
+      order: { column: 'id', ascending: true },
+    }),
   ]);
-
-  if (movements.error) throw movements.error;
-  if (dispatches.error) throw dispatches.error;
-
-  const rawMovements = (movements.data ?? []) as Pick<StageMovement, 'batch_id' | 'from_stage_id' | 'to_stage_id' | 'qty_moved'>[];
-  const rawDispatches = (dispatches.data ?? []) as Pick<Dispatch, 'batch_id' | 'qty'>[];
 
   const stockByStage = new Map<string, number>();
   for (const stage of stages) stockByStage.set(stage.id, 0);
@@ -180,21 +183,33 @@ export async function fetchBatchesStock(batchIds: string[]): Promise<Map<string,
     stockMap.set(bId, []);
   }
 
-  // 1. Try querying v_batch_stock for all batches in a single roundtrip
-  const fromView = await viewQuery<BatchStock>(() =>
-    supabase
-      .from('v_batch_stock')
-      .select('batch_id, stage_id, stage_name, sequence_no, qty')
-      .in('batch_id', batchIds)
-  );
+  // 1. Try querying v_batch_stock in safe chunks (<= 100 batches per roundtrip)
+  const CHUNK_SIZE = 100;
+  let viewMissing = false;
 
-  if (fromView !== null) {
+  for (let i = 0; i < batchIds.length; i += CHUNK_SIZE) {
+    const chunk = batchIds.slice(i, i + CHUNK_SIZE);
+    const fromView = await viewQuery<BatchStock>(() =>
+      supabase
+        .from('v_batch_stock')
+        .select('batch_id, stage_id, stage_name, sequence_no, qty')
+        .in('batch_id', chunk)
+    );
+
+    if (fromView === null) {
+      viewMissing = true;
+      break;
+    }
+
     for (const row of fromView) {
       if (row.stage_name === 'Dispatched') continue;
       const bId = row.batch_id;
       if (!stockMap.has(bId)) stockMap.set(bId, []);
       stockMap.get(bId)!.push({ ...row, qty: Math.max(0, row.qty) });
     }
+  }
+
+  if (!viewMissing) {
     return stockMap;
   }
 

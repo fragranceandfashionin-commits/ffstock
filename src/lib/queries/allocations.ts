@@ -2,6 +2,7 @@ import { supabase } from '../supabase';
 import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import type { BatchAllocation, BatchAllocationWithRelations, Item } from '../types/database';
 import { getTodayDateString } from '../utils';
+import { fetchPagedRows } from './core';
 import { fetchBatches } from './batches';
 
 /**
@@ -99,20 +100,34 @@ export async function fetchBatchAllocations(batchId?: string): Promise<BatchAllo
   const cacheKey = batchId ? `allocations_${batchId}` : 'allocations';
   return fetchWithCache(cacheKey, async () => {
     try {
-      let query = supabase
-        .from('batch_allocations')
-        .select('*, item:items(*)')
-        .order('allocated_on', { ascending: false })
-        .order('created_at', { ascending: false });
-
+      let data: Array<BatchAllocation & { item: Item | null }>;
       if (batchId) {
-        query = query.or(`source_batch_id.eq.${batchId},destination_batch_id.eq.${batchId}`);
-      }
-
-      const { data, error } = await query;
-      if (error) {
-        if (error.code === 'PGRST205' || error.code === '42P01') return [];
-        throw error;
+        const res = await supabase
+          .from('batch_allocations')
+          .select('*, item:items(*)')
+          .or(`source_batch_id.eq.${batchId},destination_batch_id.eq.${batchId}`)
+          .order('allocated_on', { ascending: false })
+          .order('created_at', { ascending: false });
+        if (res.error) {
+          if (res.error.code === 'PGRST205' || res.error.code === '42P01') return [];
+          throw res.error;
+        }
+        data = (res.data ?? []) as Array<BatchAllocation & { item: Item | null }>;
+      } else {
+        try {
+          data = await fetchPagedRows<BatchAllocation & { item: Item | null }>('batch_allocations', {
+            select: '*, item:items(*)',
+            order: [
+              { column: 'allocated_on', ascending: false },
+              { column: 'created_at', ascending: false },
+              { column: 'id', ascending: false },
+            ],
+          });
+        } catch (err: unknown) {
+          const code = err && typeof err === 'object' ? (err as { code?: string }).code : undefined;
+          if (code === 'PGRST205' || code === '42P01') return [];
+          throw err;
+        }
       }
 
       if (!data || data.length === 0) return [];
@@ -120,7 +135,7 @@ export async function fetchBatchAllocations(batchId?: string): Promise<BatchAllo
       const batches = await fetchBatches().catch(() => []);
       const batchMap = new Map(batches.map((b) => [b.id, b]));
 
-      return (data as (BatchAllocation & { item: Item | null })[]).map((alloc) => ({
+      return data.map((alloc) => ({
         ...alloc,
         source_batch: batchMap.get(alloc.source_batch_id) || null,
         destination_batch: batchMap.get(alloc.destination_batch_id) || null,

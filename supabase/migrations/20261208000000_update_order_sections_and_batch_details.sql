@@ -31,6 +31,8 @@ BEGIN
       ) AS archived_notes
     FROM public.order_follow_up_steps s
     WHERE s.step_key IN (
+      'box_order_status',
+      'bottle_order_status',
       'bottle_colour_order_status',
       'bottle_printing_status',
       'cap_status',

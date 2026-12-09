@@ -46,6 +46,17 @@ export type BomCategory = {
 
 export type InwardBatchSummary = Pick<InwardBatch, 'id' | 'batch_no' | 'location'>;
 
+export type PrintingVariantEntry = {
+  variant_name: string;
+  process: string;
+  qty: number;
+};
+
+export type PrintingBottleEntry = {
+  bottle_name: string;
+  variants: PrintingVariantEntry[];
+};
+
 export type MaterialAllocation = {
   id: string;
   order_id: string;
@@ -53,6 +64,7 @@ export type MaterialAllocation = {
   sort_order: number;
   source: 'vendor' | 'stock';
   description: string | null;
+  printing_details?: PrintingBottleEntry[] | null;
   vendor_id: string | null;
   stock_item_id: string | null;
   timeline: string | null;

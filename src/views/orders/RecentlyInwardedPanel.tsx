@@ -1,8 +1,14 @@
+import { useMemo, useState } from 'react';
 import { CheckCircle2, ExternalLink, Package, RotateCcw } from 'lucide-react';
-import { Card } from '@/components/ui';
+import { Card, SearchInput } from '@/components/ui';
 import type { MaterialAllocationWithVendorRelations } from '@/lib/types/database';
+import { useMediaQuery } from '@/lib/useMediaQuery';
 import { formatDate } from '@/lib/utils';
-import { isServiceComponent } from './orderBomUtils';
+import {
+  formatPrintingSummary,
+  isServiceComponent,
+  matchesPrintingDetailsQuery,
+} from './orderBomUtils';
 
 export type RecentlyInwardedPanelProps = {
   items: MaterialAllocationWithVendorRelations[];
@@ -25,40 +31,70 @@ export function RecentlyInwardedPanel({
   onNavigateToBatch,
   onRevert,
 }: RecentlyInwardedPanelProps) {
+  const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((item) => {
+      return Boolean(
+        item.order?.order_no?.toLowerCase().includes(q) ||
+          item.order?.product_name?.toLowerCase().includes(q) ||
+          item.component_name.toLowerCase().includes(q) ||
+          item.stock_item?.name?.toLowerCase().includes(q) ||
+          item.description?.toLowerCase().includes(q) ||
+          matchesPrintingDetailsQuery(item.printing_details, q) ||
+          item.inward_batch?.batch_no?.toLowerCase().includes(q)
+      );
+    });
+  }, [items, searchQuery]);
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold text-slate-600">
-          {(['all', 'vendor', 'stock'] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => onSourceFilterChange(mode)}
-              className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer capitalize ${
-                sourceFilter === mode
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              {mode === 'all' ? 'All Sources' : mode === 'vendor' ? 'Vendor Deliveries' : 'In-House Stock'}
-            </button>
-          ))}
+    <div className="space-y-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+          <SearchInput
+            value={searchQuery}
+            onChange={setSearchQuery}
+            className="max-w-none sm:max-w-sm"
+            placeholder="Search Order #, product, component, SKU, or batch #..."
+          />
+
+          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold text-slate-600">
+            {(['all', 'vendor', 'stock'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onSourceFilterChange(mode)}
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer capitalize ${
+                  sourceFilter === mode
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'hover:text-slate-900'
+                }`}
+              >
+                {mode === 'all' ? 'All Sources' : mode === 'vendor' ? 'Vendor Deliveries' : 'In-House Stock'}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <span className="text-xs font-medium text-slate-500">
-          Showing latest {items.length} inwarded component record(s)
+        <span className="text-xs font-medium text-slate-500 shrink-0">
+          Showing {filteredItems.length} of {items.length} inwarded record(s)
         </span>
       </div>
 
       <Card className="overflow-hidden border border-slate-200 shadow-xs rounded-2xl bg-white p-0">
-        {/* Mobile stacked cards (< md) */}
-        <div className="md:hidden divide-y divide-slate-100">
-          {items.length === 0 ? (
-            <div className="py-10 px-4 text-center text-xs text-slate-400">
-              No materials have been inwarded for this filter yet.
-            </div>
-          ) : (
-            items.map((item) => {
+        {!isDesktopLayout ? (
+          <div className="divide-y divide-slate-100">
+            {filteredItems.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-slate-400">
+                {searchQuery.trim()
+                  ? 'No inwarded records match your search.'
+                  : 'No materials have been inwarded for this filter yet.'}
+              </div>
+            ) : (
+              filteredItems.map((item) => {
               const isOrderActive =
                 item.order?.status === 'planning' || item.order?.status === 'in_progress';
               const isService = isServiceComponent(item.component_name);
@@ -110,7 +146,13 @@ export function RecentlyInwardedPanel({
                   </div>
 
                   <p className="text-slate-600">
-                    SKU: <strong className="text-slate-800">{item.stock_item?.name || item.description || '-'}</strong>
+                    SKU:{' '}
+                    <strong className="text-slate-800">
+                      {formatPrintingSummary(item.printing_details) ||
+                        item.stock_item?.name ||
+                        item.description ||
+                        '-'}
+                    </strong>
                   </p>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -170,64 +212,72 @@ export function RecentlyInwardedPanel({
             })
           )}
         </div>
-
-        {/* Desktop table (>= md) */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
+        ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full table-fixed text-left text-xs border-collapse">
             <thead>
-              <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200">
-                <th className="py-2.5 px-4 w-36">Order #</th>
-                <th className="py-2.5 px-4 min-w-[160px]">Product</th>
-                <th className="py-2.5 px-4 w-36">Component</th>
-                <th className="py-2.5 px-4 w-24">Source</th>
-                <th className="py-2.5 px-4 min-w-[180px]">Warehouse SKU</th>
-                <th className="py-2.5 px-4 w-28 text-center">Inwarded Qty</th>
-                <th className="py-2.5 px-4 w-32">Received Date</th>
-                <th className="py-2.5 px-4 w-44">Batch / Receipt</th>
-                <th className="py-2.5 px-4 w-28 text-center">Action</th>
+              <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200 text-[11px]">
+                <th className="py-2 px-3 w-[19%]">Order &amp; Product</th>
+                <th className="py-2 px-3 w-[16%]">Component &amp; Source</th>
+                <th className="py-2 px-3 w-[24%]">Stock SKU</th>
+                <th className="py-2 px-3 w-[9%] text-right">Qty</th>
+                <th className="py-2 px-3 w-[22%]">Received &amp; Batch</th>
+                <th className="py-2 px-3 w-[10%] text-center">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {items.length === 0 ? (
+              {filteredItems.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-slate-400">
-                    No materials have been inwarded for this filter yet.
+                  <td colSpan={6} className="py-10 text-center text-slate-400">
+                    {searchQuery.trim()
+                      ? 'No inwarded records match your search.'
+                      : 'No materials have been inwarded for this filter yet.'}
                   </td>
                 </tr>
               ) : (
-                items.map((item) => {
+                filteredItems.map((item) => {
                   const isOrderActive =
                     item.order?.status === 'planning' || item.order?.status === 'in_progress';
                   const isService = isServiceComponent(item.component_name);
+                  const skuText =
+                    formatPrintingSummary(item.printing_details) ||
+                    item.stock_item?.name ||
+                    item.description ||
+                    '-';
 
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50/80 transition">
-                      <td className="py-2.5 px-4">
-                        {item.order_id ? (
-                          <button
-                            type="button"
-                            onClick={() => onFocusOrder(item.order_id)}
-                            className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700 hover:text-indigo-900 hover:underline cursor-pointer"
-                            title="Open order in Orders & Follow-Ups"
+                    <tr key={item.id} className="hover:bg-slate-50/80 transition align-top">
+                      <td className="py-2 px-3 min-w-0">
+                        <div className="min-w-0">
+                          {item.order_id ? (
+                            <button
+                              type="button"
+                              onClick={() => onFocusOrder(item.order_id)}
+                              className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700 hover:text-indigo-900 hover:underline cursor-pointer"
+                              title="Open order in By Order view"
+                            >
+                              {item.order?.order_no || 'PO-XXXX'}
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </button>
+                          ) : (
+                            <span className="font-mono font-bold text-slate-700">
+                              {item.order?.order_no || 'PO-XXXX'}
+                            </span>
+                          )}
+                          <div
+                            className="font-medium text-slate-900 truncate mt-0.5"
+                            title={item.order?.product_name || 'N/A'}
                           >
-                            {item.order?.order_no || 'PO-XXXX'}
-                            <ExternalLink className="h-3 w-3" />
-                          </button>
-                        ) : (
-                          <span className="font-mono font-bold text-slate-700">
-                            {item.order?.order_no || 'PO-XXXX'}
-                          </span>
-                        )}
+                            {item.order?.product_name || 'N/A'}
+                          </div>
+                        </div>
                       </td>
-                      <td className="py-2.5 px-4 font-medium text-slate-900">
-                        {item.order?.product_name || 'N/A'}
-                      </td>
-                      <td className="py-2.5 px-4 font-semibold text-slate-800">
-                        {item.component_name}
-                      </td>
-                      <td className="py-2.5 px-4">
+                      <td className="py-2 px-3 min-w-0">
+                        <div className="font-semibold text-slate-800 truncate" title={item.component_name}>
+                          {item.component_name}
+                        </div>
                         <span
-                          className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          className={`mt-0.5 inline-flex px-1.5 py-0.2 rounded text-[10px] font-bold uppercase ${
                             item.source === 'vendor'
                               ? 'bg-indigo-50 text-indigo-700'
                               : 'bg-emerald-50 text-emerald-700'
@@ -236,55 +286,57 @@ export function RecentlyInwardedPanel({
                           {item.source}
                         </span>
                       </td>
-                      <td className="py-2.5 px-4 text-slate-600">
-                        {item.stock_item?.name || item.description || '-'}
+                      <td className="py-2 px-3 text-slate-600 min-w-0">
+                        <div className="truncate" title={skuText}>
+                          {skuText}
+                        </div>
                       </td>
-                      <td className="py-2.5 px-4 text-center font-mono font-bold">
+                      <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">
                         {(item.qty_received || item.qty || 1).toLocaleString()}
                       </td>
-                      <td className="py-2.5 px-4 font-mono text-slate-600">
-                        {item.received_at ? formatDate(item.received_at) : '-'}
-                      </td>
-                      <td className="py-2.5 px-4">
+                      <td className="py-2 px-3 min-w-0">
+                        <div className="font-mono text-[11px] text-slate-600 mb-1">
+                          {item.received_at ? formatDate(item.received_at) : '-'}
+                        </div>
                         {isService ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
-                            Finishing Done (No Inward)
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 max-w-full truncate">
+                            Finishing Done
                           </span>
                         ) : item.inward_batch?.batch_no ? (
                           canAccessItems ? (
                             <button
                               type="button"
                               onClick={() => onNavigateToBatch(item.inward_batch!.batch_no)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition cursor-pointer max-w-full truncate"
                               title="Open Inward Batches ledger and focus batch"
                             >
-                              <Package className="h-3 w-3" />
-                              Batch {item.inward_batch.batch_no}
+                              <Package className="h-3 w-3 shrink-0" />
+                              <span className="truncate">Batch {item.inward_batch.batch_no}</span>
                             </button>
                           ) : (
                             <span
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 max-w-full truncate"
                               title="Batch created in Items & Stock"
                             >
-                              <Package className="h-3 w-3" />
-                              Batch {item.inward_batch.batch_no}
+                              <Package className="h-3 w-3 shrink-0" />
+                              <span className="truncate">Batch {item.inward_batch.batch_no}</span>
                             </span>
                           )
                         ) : item.receipt_id ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="h-3 w-3" />
-                            Physical Receipt Logged
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                            Physical Receipt
                           </span>
                         ) : (
                           <span
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-teal-50 text-teal-700 border border-teal-200"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-teal-50 text-teal-700 border border-teal-200"
                             title="Stock verified; deducted when bottles move on the factory floor"
                           >
-                            Stock Verified (Floor Move)
+                            Stock Verified
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-4 text-center">
+                      <td className="py-2 px-3 text-center">
                         {canReverseAllocation && isOrderActive ? (
                           <button
                             type="button"
@@ -307,6 +359,7 @@ export function RecentlyInwardedPanel({
             </tbody>
           </table>
         </div>
+        )}
       </Card>
     </div>
   );

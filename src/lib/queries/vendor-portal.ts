@@ -1,7 +1,7 @@
 import { supabase } from '../supabase';
 import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import { getErrorMessage } from '../utils';
-import { sortAllocations } from '@/views/orders/orderBomUtils';
+import { normalizePrintingDetails, sortAllocations } from '@/views/orders/orderBomUtils';
 import { sortFollowUpSteps } from '@/views/follow-up/followUpUtils';
 import { sortBatchDetails } from '@/views/orders/orderContextualSections';
 import type {
@@ -12,6 +12,7 @@ import type {
   OrderBatchDetailVariant,
   OrderFollowUpStep,
   OrderReservedStockRow,
+  PrintingBottleEntry,
   ProductionOrder,
   ProductionOrderWithRelations,
   MaterialAllocation,
@@ -19,16 +20,19 @@ import type {
   UnifiedProductionOrder,
 } from '../types/database';
 
+import { fetchPagedRows } from './core';
+
 // --------------- CLIENTS ---------------
 
 export async function fetchClients(): Promise<Client[]> {
   return fetchWithCache('clients', async () => {
-    const { data, error } = await supabase
-      .from('clients')
-      .select('*')
-      .order('name');
-    if (error) throw error;
-    return (data ?? []) as Client[];
+    return await fetchPagedRows<Client>('clients', {
+      select: '*',
+      order: [
+        { column: 'name', ascending: true },
+        { column: 'id', ascending: true },
+      ],
+    });
   }, CACHE_TTL.SHORT);
 }
 
@@ -96,18 +100,16 @@ export async function fetchBomCategories(): Promise<BomCategory[]> {
 export async function fetchProductionOrders(
   statusFilter?: string
 ): Promise<ProductionOrderWithRelations[]> {
-  let query = supabase
-    .from('production_orders')
-    .select('*, client:clients(*), material_allocations(*)')
-    .order('created_at', { ascending: false });
-
-  if (statusFilter && statusFilter !== 'all') {
-    query = query.eq('status', statusFilter);
-  }
-
-  const { data, error } = await query;
-  if (error) throw error;
-  return (data ?? []) as ProductionOrderWithRelations[];
+  return await fetchPagedRows<ProductionOrderWithRelations>('production_orders', {
+    select: '*, client:clients(*), material_allocations(*)',
+    order: [
+      { column: 'created_at', ascending: false },
+      { column: 'id', ascending: false },
+    ],
+    ...(statusFilter && statusFilter !== 'all'
+      ? { eq: { column: 'status', value: statusFilter } }
+      : {}),
+  });
 }
 
 export async function createProductionOrder(payload: {
@@ -242,17 +244,39 @@ export async function deleteProductionOrder(id: string): Promise<void> {
 
 // --------------- MATERIAL ALLOCATIONS ---------------
 
+function isMissingPrintingDetailsColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown };
+  const code = typeof errObj.code === 'string' ? errObj.code : '';
+  const msg = typeof errObj.message === 'string' ? errObj.message : '';
+  return (
+    (code === 'PGRST204' || code === '42703') &&
+    msg.includes('printing_details')
+  );
+}
+
 export async function updateMaterialAllocation(
   id: string,
   payload: Partial<Omit<MaterialAllocation, 'id' | 'order_id' | 'created_at'>>
 ): Promise<MaterialAllocation> {
+  const body = { ...payload };
+  if (body.printing_details !== undefined) {
+    body.printing_details = normalizePrintingDetails(body.printing_details);
+  }
   const { data, error } = await supabase
     .from('material_allocations')
-    .update(payload)
+    .update(body)
     .eq('id', id)
     .select()
     .single();
-  if (error) throw error;
+  if (error) {
+    if (isMissingPrintingDetailsColumnError(error)) {
+      throw new Error(
+        'Database migration 20261209000000_add_printing_details_to_allocations.sql is required before saving structured printing details.'
+      );
+    }
+    throw error;
+  }
   return data as MaterialAllocation;
 }
 
@@ -407,24 +431,30 @@ export async function addAllocationRow(payload: {
   source?: 'vendor' | 'stock';
   qty?: number;
   description?: string | null;
+  printing_details?: PrintingBottleEntry[];
   location?: string | null;
   stock_item_id?: string | null;
   vendor_id?: string | null;
 }): Promise<MaterialAllocation> {
+  const insertBody: Record<string, unknown> = {
+    order_id: payload.order_id,
+    component_name: payload.component_name.trim(),
+    sort_order: payload.sort_order ?? 99,
+    source: payload.source || 'vendor',
+    status: 'pending',
+    qty: payload.qty ?? 0,
+    description: payload.description?.trim() || null,
+    location: payload.location?.trim() || 'Raw Stock Bay A',
+    stock_item_id: payload.stock_item_id || null,
+    vendor_id: payload.vendor_id || null,
+  };
+  const normalizedPrinting = normalizePrintingDetails(payload.printing_details);
+  if (normalizedPrinting.length > 0) {
+    insertBody.printing_details = normalizedPrinting;
+  }
   const { data, error } = await supabase
     .from('material_allocations')
-    .insert({
-      order_id: payload.order_id,
-      component_name: payload.component_name.trim(),
-      sort_order: payload.sort_order ?? 99,
-      source: payload.source || 'vendor',
-      status: 'pending',
-      qty: payload.qty ?? 0,
-      description: payload.description?.trim() || null,
-      location: payload.location?.trim() || 'Raw Stock Bay A',
-      stock_item_id: payload.stock_item_id || null,
-      vendor_id: payload.vendor_id || null,
-    })
+    .insert(insertBody)
     .select()
     .single();
   if (error) throw error;

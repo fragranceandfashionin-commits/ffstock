@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   CONTEXTUAL_SECTIONS,
+  buildOrderComponentSlices,
   buildUnifiedOrdersCsvRows,
+  computeComponentCategorySummaries,
   computeUnifiedOrderKpis,
   filterUnifiedOrders,
   groupOrderIntoContextualSections,
@@ -505,6 +507,128 @@ describe('orderContextualSections', () => {
       const { rows } = buildUnifiedOrdersCsvRows([batchOnlyOrd]);
       expect(rows).toHaveLength(1);
       expect(rows[0][8]).toBe('BATCH_DETAIL');
+    });
+  });
+
+  describe('section labels & cross-order component slicing', () => {
+    it('removes obsolete Cards and Raw Material labels from section titles', () => {
+      const titles = CONTEXTUAL_SECTIONS.map((s) => s.title);
+      expect(titles).toEqual([
+        'Bottles & Bottle Finish',
+        'Box & Keyline',
+        'Cap & Atomizer',
+        'Sticker & Labels',
+        'Inner/Outer & Cellophane',
+        'Batch Details & Custom',
+      ]);
+      for (const title of titles) {
+        expect(title).not.toMatch(/cards/i);
+        expect(title).not.toMatch(/raw material/i);
+      }
+    });
+
+    it('computes category summaries and slices across orders for Sticker, Bottles, and Box', () => {
+      const ordReadySticker = makeUnifiedOrder('1', {
+        status: 'in_progress',
+        material_allocations: [
+          makeAlloc('s1', 'Sticker', 3, { status: 'received' }),
+          makeAlloc('b1', 'Bottles', 1, { status: 'pending', description: 'Amber 50ml' }),
+        ],
+        follow_up_steps: make9CanonicalSteps({
+          sticker_dimension_to_party: 'yes',
+          sticker_design_received: 'yes',
+          bottle_colour_approval: 'no',
+        }),
+      });
+      const ordPendingSticker = makeUnifiedOrder('2', {
+        status: 'planning',
+        material_allocations: [
+          makeAlloc('s2', 'Sticker', 3, { status: 'pending', description: 'Gold foil sticker' }),
+        ],
+        follow_up_steps: make9CanonicalSteps({
+          sticker_dimension_to_party: 'yes',
+          sticker_design_received: 'pending',
+        }),
+      });
+
+      const summaries = computeComponentCategorySummaries([ordReadySticker, ordPendingSticker]);
+      expect(summaries.sticker_labels.actionOrdersCount).toBe(1);
+      expect(summaries.sticker_labels.doneOrdersCount).toBe(1);
+      expect(summaries.bottles_finish.blockedOrdersCount).toBe(1);
+
+      const allStickers = buildOrderComponentSlices(
+        [ordReadySticker, ordPendingSticker],
+        'sticker_labels'
+      );
+      expect(allStickers.map((sl) => sl.order.id)).toEqual(['1', '2']);
+
+      const pendingStickers = buildOrderComponentSlices(
+        [ordReadySticker, ordPendingSticker],
+        'sticker_labels',
+        { status: 'action_needed' }
+      );
+      expect(pendingStickers.map((sl) => sl.order.id)).toEqual(['2']);
+
+      const searchGold = buildOrderComponentSlices(
+        [ordReadySticker, ordPendingSticker],
+        'sticker_labels',
+        { searchQuery: 'Gold foil' }
+      );
+      expect(searchGold.map((sl) => sl.order.id)).toEqual(['2']);
+
+      const blockedBottles = buildOrderComponentSlices(
+        [ordReadySticker, ordPendingSticker],
+        'bottles_finish',
+        { status: 'blocked' }
+      );
+      expect(blockedBottles.map((sl) => sl.order.id)).toEqual(['1']);
+
+      const completedOrder = makeUnifiedOrder('3', {
+        status: 'completed',
+        material_allocations: [makeAlloc('s3', 'Sticker', 3, { status: 'pending' })],
+      });
+      expect(
+        buildOrderComponentSlices([ordReadySticker, completedOrder], 'sticker_labels').map(
+          (sl) => sl.order.id
+        )
+      ).toEqual(['1']);
+      expect(
+        buildOrderComponentSlices([ordReadySticker, completedOrder], 'sticker_labels', {
+          includeArchived: true,
+        }).map((sl) => sl.order.id)
+      ).toEqual(['1', '3']);
+    });
+
+    it('matches printing_details across search, component slices, and CSV export', () => {
+      const ordWithPrinting = makeUnifiedOrder('p1', {
+        material_allocations: [
+          makeAlloc('print-1', 'Printing', 8, {
+            qty: 900,
+            printing_details: [
+              {
+                bottle_name: '100ml Fluted Clear',
+                variants: [
+                  { variant_name: '50ml', process: 'Gold Foil Stamping', qty: 400 },
+                  { variant_name: '100ml', process: 'Silk Screen Black', qty: 500 },
+                ],
+              },
+            ],
+          }),
+        ],
+      });
+
+      expect(filterUnifiedOrders([ordWithPrinting], { searchQuery: 'Fluted Clear' })).toHaveLength(1);
+      expect(filterUnifiedOrders([ordWithPrinting], { searchQuery: 'Gold Foil Stamping' })).toHaveLength(1);
+      expect(
+        buildOrderComponentSlices([ordWithPrinting], 'bottles_finish', {
+          searchQuery: 'Silk Screen Black',
+        })
+      ).toHaveLength(1);
+
+      const { rows } = buildUnifiedOrdersCsvRows([ordWithPrinting]);
+      const printingRow = rows.find((r) => r[10] === 'Printing');
+      expect(printingRow?.[15]).toContain('100ml Fluted Clear');
+      expect(printingRow?.[15]).toContain('Gold Foil Stamping: 400');
     });
   });
 });

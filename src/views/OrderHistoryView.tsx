@@ -42,7 +42,12 @@ import { classNames, getErrorMessage, formatDate } from '@/lib/utils';
 import { useAuth } from '@/lib/auth';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { computeOrderFollowUpStats, sortFollowUpSteps } from './follow-up/followUpUtils';
-import { isServiceComponent, sortAllocations } from './orders/orderBomUtils';
+import {
+  formatPrintingSummary,
+  isServiceComponent,
+  matchesPrintingDetailsQuery,
+  sortAllocations,
+} from './orders/orderBomUtils';
 import { sortBatchDetails } from './orders/orderContextualSections';
 
 export type OrderHistoryViewProps = {
@@ -250,13 +255,19 @@ export function OrderHistoryView({
         const matchClient = order.client?.name.toLowerCase().includes(q);
         const matchCompany = order.client?.company_name?.toLowerCase().includes(q);
         const matchNotes = order.notes?.toLowerCase().includes(q);
+        const matchBom = (order.material_allocations ?? []).some(
+          (a) =>
+            a.component_name.toLowerCase().includes(q) ||
+            (a.description ?? '').toLowerCase().includes(q) ||
+            matchesPrintingDetailsQuery(a.printing_details, q)
+        );
         const matchBatchDetails = (order.batch_details ?? []).some(
           (bd) =>
             bd.fragrance_name.toLowerCase().includes(q) ||
             (bd.party_name ?? '').toLowerCase().includes(q) ||
             (bd.variants ?? []).some((v) => v.variant.toLowerCase().includes(q))
         );
-        return matchNo || matchProd || matchClient || matchCompany || matchNotes || matchBatchDetails;
+        return matchNo || matchProd || matchClient || matchCompany || matchNotes || matchBom || matchBatchDetails;
       }
       return true;
     });
@@ -615,7 +626,10 @@ export function OrderHistoryView({
                                     <p>
                                       SKU:{' '}
                                       <strong className="text-slate-800">
-                                        {alloc.stock_item?.name || alloc.description || '-'}
+                                        {formatPrintingSummary(alloc.printing_details) ||
+                                          alloc.stock_item?.name ||
+                                          alloc.description ||
+                                          '-'}
                                       </strong>
                                     </p>
                                     <p>
@@ -718,7 +732,10 @@ export function OrderHistoryView({
                                       </td>
                                       <td className="py-2 px-3 text-slate-700">
                                         <span className="font-medium text-slate-900">
-                                          {alloc.stock_item?.name || alloc.description || '-'}
+                                          {formatPrintingSummary(alloc.printing_details) ||
+                                            alloc.stock_item?.name ||
+                                            alloc.description ||
+                                            '-'}
                                         </span>
                                         {alloc.stock_item?.name && alloc.description && (
                                           <span className="block text-[11px] text-slate-500">
@@ -1027,7 +1044,10 @@ export function OrderHistoryView({
                     {(alloc.qty_received ?? alloc.qty ?? printOrder.total_qty).toLocaleString()}
                   </td>
                   <td className="p-2 border-r border-slate-200">
-                    {alloc.stock_item?.name || alloc.description || '-'}
+                    {formatPrintingSummary(alloc.printing_details) ||
+                      alloc.stock_item?.name ||
+                      alloc.description ||
+                      '-'}
                   </td>
                   <td className="p-2 border-r border-slate-200 font-mono">
                     {alloc.inward_batch?.batch_no || '-'}

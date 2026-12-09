@@ -4,7 +4,12 @@ import { Button, Modal, inputClass } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import type { Item, MaterialAllocationWithVendorRelations, Supplier } from '@/lib/types/database';
 import { AddItemModal } from '../items/AddItemModal';
-import { getCategoryForComponent, isServiceComponent } from './orderBomUtils';
+import {
+  formatPrintingSummary,
+  getCategoryForComponent,
+  groupItemsByCategory,
+  isServiceComponent,
+} from './orderBomUtils';
 
 export type BulkVendorReceiveModalProps = {
   target: {
@@ -146,8 +151,10 @@ export function BulkVendorReceiveModal({
                       <span className="text-xs font-bold text-slate-900">
                         {item.component_name}
                       </span>
-                      {item.description && (
-                        <span className="text-xs text-slate-500 truncate">({item.description})</span>
+                      {(formatPrintingSummary(item.printing_details) || item.description) && (
+                        <span className="text-xs text-slate-500 truncate">
+                          ({[formatPrintingSummary(item.printing_details), item.description].filter(Boolean).join(' • ')})
+                        </span>
                       )}
                     </div>
                     <span className="text-xs font-mono font-semibold text-slate-700 shrink-0">
@@ -156,13 +163,16 @@ export function BulkVendorReceiveModal({
                   </div>
 
                   {isService ? (
-                    <div className="text-[11px] text-indigo-700 font-medium">
-                      ✓ Finishing Stage — uses order&apos;s inwarded bottles (No duplicate stock inward)
+                    <div className="inline-flex items-center gap-1 text-[11px] text-indigo-700 font-medium">
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Finishing Stage — uses order&apos;s inwarded bottles (No duplicate stock inward)
+                      </span>
                     </div>
                   ) : (
                     <div className="flex items-center gap-2 mt-1">
                       <select
-                        className={`${inputClass} flex-1 py-1.5 text-xs ${
+                        className={`${inputClass} flex-1 min-w-0 max-w-full truncate py-1.5 text-xs ${
                           !currentSkuId ? 'border-amber-400 bg-amber-50 font-semibold' : ''
                         }`}
                         value={currentSkuId}
@@ -178,11 +188,39 @@ export function BulkVendorReceiveModal({
                         <option value="__CREATE_NEW_SKU__" className="text-indigo-600 font-semibold">
                           + Create New SKU...
                         </option>
-                        {itemsCatalog.map((i) => (
-                          <option key={i.id} value={i.id}>
-                            {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
-                          </option>
-                        ))}
+                        {(() => {
+                          const { expectedCategory, suggested, others } = groupItemsByCategory(
+                            itemsCatalog,
+                            item.component_name
+                          );
+                          if (suggested.length === 0) {
+                            return itemsCatalog.map((i) => (
+                              <option key={i.id} value={i.id}>
+                                {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
+                              </option>
+                            ));
+                          }
+                          return (
+                            <>
+                              <optgroup label={`Suggested (${expectedCategory})`}>
+                                {suggested.map((i) => (
+                                  <option key={i.id} value={i.id}>
+                                    {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
+                                  </option>
+                                ))}
+                              </optgroup>
+                              {others.length > 0 && (
+                                <optgroup label="All Other SKUs">
+                                  {others.map((i) => (
+                                    <option key={i.id} value={i.id}>
+                                      {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </>
+                          );
+                        })()}
                       </select>
 
                       <button

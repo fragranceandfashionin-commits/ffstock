@@ -1,10 +1,8 @@
-import { supabase } from '../supabase';
 import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import type { Dispatch } from '../types/database';
 import { getTodayDateString } from '../utils';
 import {
-  QUERY_SAFETY_LIMIT,
-  checkRowLimitGuard,
+  fetchPagedRows,
   resilientInsert,
   resilientBatchInsert,
   normalizeRawDispatchRecord,
@@ -115,17 +113,16 @@ export async function insertMultiVariantDispatches(payload: {
 export async function fetchDispatches(batchId?: string): Promise<Dispatch[]> {
   const cacheKey = batchId ? `dispatches_${batchId}` : 'dispatches';
   return fetchWithCache(cacheKey, async () => {
-    let query = supabase
-      .from('dispatches')
-      .select('*')
-      .order('dispatched_on', { ascending: false })
-      .order('created_at', { ascending: false })
-      .limit(QUERY_SAFETY_LIMIT);
-    if (batchId) query = query.eq('batch_id', batchId);
-    const { data, error } = await query;
-    if (error) throw error;
-    checkRowLimitGuard(data?.length, 'dispatches');
-    return (data ?? []).map((d: Record<string, unknown>) => normalizeRawDispatchRecord(d)) as Dispatch[];
+    const data = await fetchPagedRows<Record<string, unknown>>('dispatches', {
+      select: '*',
+      order: [
+        { column: 'dispatched_on', ascending: false },
+        { column: 'created_at', ascending: false },
+        { column: 'id', ascending: false },
+      ],
+      ...(batchId ? { eq: { column: 'batch_id', value: batchId } } : {}),
+    });
+    return data.map((d) => normalizeRawDispatchRecord(d)) as Dispatch[];
   }, CACHE_TTL.SHORT);
 }
 

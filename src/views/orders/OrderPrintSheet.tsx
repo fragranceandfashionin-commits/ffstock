@@ -6,7 +6,11 @@ import type {
   UnifiedProductionOrder,
 } from '@/lib/types/database';
 import { formatDate, getTodayDateString } from '@/lib/utils';
-import { isServiceComponent } from './orderBomUtils';
+import {
+  formatPrintingSummary,
+  isServiceComponent,
+  normalizePrintingDetails,
+} from './orderBomUtils';
 import {
   groupOrderIntoContextualSections,
   sortBatchDetails,
@@ -83,6 +87,23 @@ function renderPrintBomTable(
                     {assignedItem.name} {assignedItem.color ? `[${assignedItem.color}]` : ''}
                   </span>
                 ) : null}
+                {normalizePrintingDetails(alloc.printing_details).length > 0 && (
+                  <div className="mt-0.5 space-y-0.5 text-[11px] text-slate-700">
+                    {normalizePrintingDetails(alloc.printing_details).map((b, bIdx) => (
+                      <div key={bIdx}>
+                        {b.bottle_name && <strong className="text-slate-900">{b.bottle_name}: </strong>}
+                        <span>
+                          {b.variants
+                            .map((v) => {
+                              const head = [v.variant_name, v.process].filter(Boolean).join(' — ');
+                              return head ? `${head} (${v.qty.toLocaleString()})` : v.qty.toLocaleString();
+                            })
+                            .join(' | ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {alloc.description && (
                   <span className="text-slate-600 text-[11px] block">{alloc.description}</span>
                 )}
@@ -222,9 +243,9 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
                       <tr className="bg-slate-200 text-slate-900 font-bold border-b border-slate-300">
                         <th className="p-1.5 border-r border-slate-300 w-10 text-center">#</th>
                         <th className="p-1.5 border-r border-slate-300 w-40">Component</th>
-                        <th className="p-1.5 border-r border-slate-300">Description / Specification</th>
-                        <th className="p-1.5 border-r border-slate-300 w-24 text-center">Planned Qty</th>
-                        <th className="p-1.5 w-28 text-center">Expected Due</th>
+                        <th className="p-1.5 border-r border-slate-300">Spec / Notes</th>
+                        <th className="p-1.5 border-r border-slate-300 w-24 text-center">Qty</th>
+                        <th className="p-1.5 w-28 text-center">Due Date</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -237,7 +258,11 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
                             {item.component_name}
                           </td>
                           <td className="p-1.5 border-r border-slate-200 text-slate-700">
-                            {item.description || item.remarks || '-'}
+                            {[formatPrintingSummary(item.printing_details), item.description]
+                              .filter(Boolean)
+                              .join(' — ') ||
+                              item.remarks ||
+                              '-'}
                           </td>
                           <td className="p-1.5 border-r border-slate-200 text-center font-mono font-bold">
                             {(item.qty || og.order?.total_qty || 1).toLocaleString()}
@@ -269,7 +294,7 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
       ? 'Factory Production Job Card • Traveler Sheet'
       : mode === 'follow_up'
       ? 'Production Order Follow-Up Checklist'
-      : 'Complete Production Order Dossier • BOM & Follow-Up';
+      : 'Complete Production Order Dossier • Materials & Follow-Up';
 
   return (
     <div data-print-sheet className="hidden print:block bg-white p-6 text-black">
@@ -362,7 +387,6 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
                 <span>
                   {section.number}. {section.title}
                 </span>
-                <span className="text-[10px] font-normal text-slate-300">{section.subtitle}</span>
               </div>
 
               {section.orderedSlots.map((slot) => {
@@ -424,7 +448,7 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
       {mode === 'job_card' && (
         <div className="mb-8 space-y-4">
           <h2 className="text-sm font-black uppercase tracking-wider text-slate-950">
-            Bill of Materials (BOM) &bull; Contextual Section Matrix
+            Materials &bull; Section Matrix
           </h2>
           {grouped.sections.map((section) => {
             const hasBomSlots = section.orderedSlots.some(

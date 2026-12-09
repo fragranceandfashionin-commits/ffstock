@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -10,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
   UserPlus,
   X,
@@ -37,6 +39,7 @@ import { computeOrderFollowUpStats, normalizeFollowUpItems } from './follow-up/f
 import type { FollowUpReadinessFilter } from './follow-up/followUpUtils';
 import { AddItemModal } from './items/AddItemModal';
 import { OrderPrintSheet, type OrderPrintJob } from './orders/OrderPrintSheet';
+import { ComponentTrackerPanel } from './orders/ComponentTrackerPanel';
 import { PendingBySupplierPanel } from './orders/PendingBySupplierPanel';
 import { ReceiveAllocationModal } from './orders/ReceiveAllocationModal';
 import { RecentlyInwardedPanel } from './orders/RecentlyInwardedPanel';
@@ -54,6 +57,8 @@ import {
   buildUnifiedOrdersCsvRows,
   computeUnifiedOrderKpis,
   filterUnifiedOrders,
+  type ComponentCategoryStatusFilter,
+  type ContextualSectionId,
   type UnifiedOrderBomFilter,
   type UnifiedOrderStatusFilter,
 } from './orders/orderContextualSections';
@@ -61,7 +66,7 @@ import { useUnifiedOrdersData, type AllocationDraftOverride } from './orders/use
 
 export type OrderBatchItem = BatchOrderLineDraft;
 
-export type OrdersWorkspaceMode = 'orders' | 'supplier-pending' | 'recent-inward';
+export type OrdersWorkspaceMode = 'orders' | 'by-component' | 'supplier-pending' | 'recent-inward';
 
 const createEmptyBatchItem = (): OrderBatchItem => ({
   tempId: crypto.randomUUID(),
@@ -153,22 +158,47 @@ export function OrdersView({
     collapseAllOrders,
   } = useUnifiedOrdersData(initialOrderId);
 
-  // Active sub-workspace mode & supplier urgency deep-link
+  // Active sub-workspace mode & supplier tracker filters (lifted for tab continuity)
   const [activeMode, setActiveMode] = useState<OrdersWorkspaceMode>(
     initialOrdersMode ?? 'orders'
+  );
+  const [supplierSearchQuery, setSupplierSearchQuery] = useState('');
+  const [supplierSelectedVendorId, setSupplierSelectedVendorId] = useState<string>(
+    initialVendorId || 'all'
+  );
+  const [supplierSelectedClientId, setSupplierSelectedClientId] = useState<string>(
+    initialClientId || 'all'
   );
   const [supplierUrgencyFilter, setSupplierUrgencyFilter] = useState<
     'all' | 'overdue' | 'upcoming' | 'no_timeline'
   >('all');
   const [supplierUrgencyNonce, setSupplierUrgencyNonce] = useState(0);
+  const [supplierExpansionNonce, setSupplierExpansionNonce] = useState(0);
+  const [componentCategory, setComponentCategory] = useState<ContextualSectionId>('sticker_labels');
+  const [componentStatusFilter, setComponentStatusFilter] =
+    useState<ComponentCategoryStatusFilter>('all');
+  const [componentSearchQuery, setComponentSearchQuery] = useState('');
+  const [componentClientId, setComponentClientId] = useState('all');
+  const [componentViewLayout, setComponentViewLayout] = useState<'edit' | 'summary'>('edit');
 
-  // Unified Order Filters
+  // Unified Order Filters & Focus Breadcrumb
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<UnifiedOrderStatusFilter>('all');
   const [selectedClientId, setSelectedClientId] = useState<string>(initialClientId || 'all');
   const [readinessFilter, setReadinessFilter] = useState<FollowUpReadinessFilter>('all');
   const [stepFilter, setStepFilter] = useState('all');
   const [bomFilter, setBomFilter] = useState<UnifiedOrderBomFilter>('all');
+  const [showMobileSecondaryFilters, setShowMobileSecondaryFilters] = useState(false);
+  const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
+  const [returnMode, setReturnMode] = useState<OrdersWorkspaceMode>('orders');
+  const savedOrderFiltersRef = useRef<{
+    searchQuery: string;
+    statusFilter: UnifiedOrderStatusFilter;
+    selectedClientId: string;
+    readinessFilter: FollowUpReadinessFilter;
+    stepFilter: string;
+    bomFilter: UnifiedOrderBomFilter;
+  } | null>(null);
 
   // Modals & Print
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -249,9 +279,35 @@ export function OrdersView({
     return () => window.removeEventListener('afterprint', handleAfterPrint);
   }, []);
 
+  const lastNavKeyRef = useRef<number | undefined>(navKey);
+
   // Sync navigation context on navKey / initial props
   useEffect(() => {
     setActiveMode(initialOrdersMode ?? 'orders');
+    setFocusedOrderId(null);
+    setReturnMode('orders');
+    savedOrderFiltersRef.current = null;
+
+    const navChanged = navKey !== undefined && navKey !== lastNavKeyRef.current;
+    if (navChanged) {
+      lastNavKeyRef.current = navKey;
+      setSupplierSearchQuery('');
+      setSupplierSelectedVendorId(initialVendorId || 'all');
+      setSupplierSelectedClientId(initialClientId || 'all');
+      setSupplierUrgencyFilter('all');
+      setSupplierExpansionNonce((n) => n + 1);
+    } else {
+      if (initialVendorId) {
+        setSupplierSelectedVendorId(initialVendorId);
+        setSupplierExpansionNonce((n) => n + 1);
+      }
+      if (initialClientId && initialClientId !== 'all') {
+        setSupplierSelectedClientId(initialClientId);
+      }
+      if (initialOrderId) {
+        setSupplierExpansionNonce((n) => n + 1);
+      }
+    }
 
     if (initialOrderId) {
       hasInitializedExpansionRef.current = true;
@@ -278,7 +334,15 @@ export function OrdersView({
       setStepFilter('all');
       setBomFilter('all');
     }
-  }, [initialOrdersMode, initialOrderId, initialClientId, navKey, hasInitializedExpansionRef, setExpandedOrderIds]);
+  }, [
+    initialOrdersMode,
+    initialOrderId,
+    initialClientId,
+    initialVendorId,
+    navKey,
+    hasInitializedExpansionRef,
+    setExpandedOrderIds,
+  ]);
 
   const hasCompletedLoaded = useMemo(
     () => includeCompleted || orders.some((o) => o.status === 'completed'),
@@ -309,8 +373,49 @@ export function OrdersView({
     }, 250);
   }, []);
 
+  const clearFocusIsolation = useCallback(() => {
+    setFocusedOrderId(null);
+    setReturnMode('orders');
+    savedOrderFiltersRef.current = null;
+  }, []);
+
+  const restoreSavedOrderFilters = useCallback(() => {
+    const snap = savedOrderFiltersRef.current;
+    if (snap) {
+      setSearchQuery(snap.searchQuery);
+      setStatusFilter(snap.statusFilter);
+      setSelectedClientId(snap.selectedClientId);
+      setReadinessFilter(snap.readinessFilter);
+      setStepFilter(snap.stepFilter);
+      setBomFilter(snap.bomFilter);
+    }
+    clearFocusIsolation();
+  }, [clearFocusIsolation]);
+
+  const handleModeSwitch = useCallback(
+    (nextMode: OrdersWorkspaceMode) => {
+      if (focusedOrderId !== null) {
+        restoreSavedOrderFilters();
+      }
+      setActiveMode(nextMode);
+    },
+    [focusedOrderId, restoreSavedOrderFilters]
+  );
+
   const handleFocusOrder = useCallback(
     (orderId: string) => {
+      if (focusedOrderId === null) {
+        savedOrderFiltersRef.current = {
+          searchQuery,
+          statusFilter,
+          selectedClientId,
+          readinessFilter,
+          stepFilter,
+          bomFilter,
+        };
+      }
+      setReturnMode(activeMode);
+      setFocusedOrderId(orderId);
       setActiveMode('orders');
       setSearchQuery('');
       setStatusFilter('all');
@@ -322,8 +427,26 @@ export function OrdersView({
       hasInitializedExpansionRef.current = true;
       setExpandedOrderIds(new Set([orderId]));
     },
-    [hasInitializedExpansionRef, setExpandedOrderIds, setPinnedOrderId]
+    [
+      activeMode,
+      bomFilter,
+      focusedOrderId,
+      hasInitializedExpansionRef,
+      readinessFilter,
+      searchQuery,
+      selectedClientId,
+      setExpandedOrderIds,
+      setPinnedOrderId,
+      statusFilter,
+      stepFilter,
+    ]
   );
+
+  const handleJumpToCategory = useCallback((sectionId: ContextualSectionId) => {
+    setComponentCategory(sectionId);
+    setComponentStatusFilter('all');
+    setActiveMode('by-component');
+  }, []);
 
   const handleRequestReceive = useCallback(
     (
@@ -370,7 +493,25 @@ export function OrdersView({
       }),
     [stages]
   );
+  const missingStickerStagesInDb = useMemo(
+    () =>
+      !loading &&
+      !error &&
+      stages.length > 0 &&
+      (!stages.some((s) => s.step_key === 'sticker_dimension_to_party') ||
+        !stages.some((s) => s.step_key === 'sticker_design_received')),
+    [loading, error, stages]
+  );
   const kpis = useMemo(() => computeUnifiedOrderKpis(orders, today), [orders, today]);
+  const blockedOrdersCount = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          (o.status === 'planning' || o.status === 'in_progress') &&
+          o.follow_up_steps.some((s) => s.status === 'no')
+      ).length,
+    [orders]
+  );
 
   const filteredOrders = useMemo(
     () =>
@@ -385,22 +526,45 @@ export function OrdersView({
     [orders, searchQuery, statusFilter, selectedClientId, readinessFilter, stepFilter, bomFilter]
   );
 
+  const focusedTargetOrder = useMemo(
+    () => (focusedOrderId ? orders.find((o) => o.id === focusedOrderId) ?? null : null),
+    [focusedOrderId, orders]
+  );
+
+  const displayedOrders = useMemo(
+    () => (focusedTargetOrder ? [focusedTargetOrder] : filteredOrders),
+    [focusedTargetOrder, filteredOrders]
+  );
+
   const hasActiveFilters = Boolean(
     searchQuery.trim() ||
       statusFilter !== 'all' ||
       selectedClientId !== 'all' ||
       readinessFilter !== 'all' ||
       stepFilter !== 'all' ||
-      bomFilter !== 'all'
+      bomFilter !== 'all' ||
+      includeCompleted ||
+      includeCancelled
   );
 
+  const activeSecondaryFilterCount =
+    (selectedClientId !== 'all' ? 1 : 0) +
+    (readinessFilter !== 'all' ? 1 : 0) +
+    (stepFilter !== 'all' ? 1 : 0) +
+    (bomFilter !== 'all' ? 1 : 0) +
+    (includeCompleted ? 1 : 0) +
+    (includeCancelled ? 1 : 0);
+
   const clearAllFilters = () => {
+    clearFocusIsolation();
     setSearchQuery('');
     setStatusFilter('all');
     setSelectedClientId('all');
     setReadinessFilter('all');
     setStepFilter('all');
     setBomFilter('all');
+    setIncludeCompleted(false);
+    setIncludeCancelled(false);
   };
 
   const sortedClients = useMemo(
@@ -420,6 +584,21 @@ export function OrdersView({
   };
 
   // Batch Modal Handlers
+  const commitBatchItemVariants = (idx: number) => {
+    setBatchItems((prev) =>
+      prev.map((it, i) => {
+        if (i !== idx) return it;
+        const cleaned = it.variantInput.trim().replace(/^,+|,+$/g, '');
+        if (!cleaned) return it;
+        return {
+          ...it,
+          variants: commitVariantTokens(it.variants, it.variantInput),
+          variantInput: '',
+        };
+      })
+    );
+  };
+
   const handleOpenCreateModal = () => {
     if (!batchClientId) {
       if (selectedClientId && selectedClientId !== 'all') {
@@ -455,7 +634,7 @@ export function OrdersView({
       if (failed.length === 0) {
         toast.success(
           succeeded.length === 1
-            ? `Order ${succeeded[0].order_no} created with BOM components & follow-up checkpoints!`
+            ? `Order ${succeeded[0].order_no} created with materials & follow-up steps!`
             : `Created ${succeeded.length} production orders!`
         );
         setShowCreateModal(false);
@@ -630,13 +809,14 @@ export function OrdersView({
     <>
       <div
         className={classNames(
-          'mx-auto max-w-7xl px-4 sm:px-6 py-6 space-y-6',
+          'space-y-3',
           printJob ? 'print:hidden' : undefined
         )}
       >
         <PageHeader
-          title="Orders & Procurement Hub"
-          subtitle="Manage active production orders, contextual component follow-ups, supplier deliveries, and direct inventory inwarding in one place."
+          compact
+          title="Orders"
+          subtitle="Track production orders, component approvals, supplier deliveries, and stock inwarding."
           action={
             <div className="flex flex-wrap items-center gap-2">
               {!canEditOrders && !canEditFollowUps && (
@@ -675,80 +855,518 @@ export function OrdersView({
           }
         />
 
-        {/* Segmented Workspace Mode Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex flex-wrap rounded-2xl border border-slate-200 bg-white p-1 shadow-2xs gap-1">
-            <button
-              type="button"
-              onClick={() => setActiveMode('orders')}
+        {/* Compact Single-Row KPI Strip (scrolls above sticky dock) */}
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMode('orders');
+              clearAllFilters();
+            }}
+            className={classNames(
+              'text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-slate-300 transition cursor-pointer flex items-center justify-between gap-2',
+              activeMode === 'orders' && !hasActiveFilters && !focusedTargetOrder
+                ? 'border-slate-400 ring-2 ring-slate-900/10'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block truncate">
+                Active Orders
+              </span>
+              <div className="flex items-baseline gap-1.5 mt-0.5">
+                <span className="text-lg font-black text-slate-900 font-mono leading-none">
+                  {kpis.activeOrders}
+                </span>
+                <span className="text-[10px] text-slate-500 truncate">In pipeline</span>
+              </div>
+            </div>
+            <ClipboardList className="h-4 w-4 text-slate-400 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              clearFocusIsolation();
+              setActiveMode('orders');
+              if (activeMode === 'orders' && readinessFilter === 'confirmed') {
+                setReadinessFilter('all');
+                return;
+              }
+              setSearchQuery('');
+              setStatusFilter('all');
+              setStepFilter('all');
+              setReadinessFilter('confirmed');
+              setBomFilter('all');
+            }}
+            className={classNames(
+              'text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-emerald-300 transition cursor-pointer flex items-center justify-between gap-2',
+              activeMode === 'orders' && readinessFilter === 'confirmed'
+                ? 'border-emerald-400 ring-2 ring-emerald-500/25'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block truncate">
+                Confirmed
+              </span>
+              <div className="flex items-baseline gap-1.5 mt-0.5">
+                <span className="text-lg font-black text-emerald-700 font-mono leading-none">
+                  {kpis.confirmedOrders}
+                </span>
+                <span className="text-[10px] text-slate-500 truncate">Party approved</span>
+              </div>
+            </div>
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              clearFocusIsolation();
+              setActiveMode('orders');
+              if (activeMode === 'orders' && readinessFilter === 'blocked') {
+                setReadinessFilter('all');
+                return;
+              }
+              setSearchQuery('');
+              setStatusFilter('all');
+              setStepFilter('all');
+              setReadinessFilter('blocked');
+              setBomFilter('all');
+            }}
+            className={classNames(
+              'text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-rose-300 transition cursor-pointer flex items-center justify-between gap-2',
+              activeMode === 'orders' && readinessFilter === 'blocked'
+                ? 'border-rose-400 ring-2 ring-rose-500/25'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 block truncate">
+                Blocked Steps
+              </span>
+              <div className="flex items-baseline gap-1.5 mt-0.5">
+                <span className="text-lg font-black text-rose-700 font-mono leading-none">
+                  {kpis.blockedStepsCount}
+                </span>
+                <span className="text-[10px] text-slate-500 truncate">
+                  {blockedOrdersCount} {blockedOrdersCount === 1 ? 'order' : 'orders'}
+                </span>
+              </div>
+            </div>
+            <ShieldAlert className="h-4 w-4 text-rose-600 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              clearFocusIsolation();
+              setActiveMode('orders');
+              if (activeMode === 'orders' && bomFilter === 'pending_bom') {
+                setBomFilter('all');
+                return;
+              }
+              setSearchQuery('');
+              setStatusFilter('all');
+              setStepFilter('all');
+              setBomFilter('pending_bom');
+              setReadinessFilter('all');
+            }}
+            className={classNames(
+              'text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-amber-300 transition cursor-pointer flex items-center justify-between gap-2',
+              activeMode === 'orders' && bomFilter === 'pending_bom'
+                ? 'border-amber-400 ring-2 ring-amber-500/25'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block truncate">
+                Pending Materials
+              </span>
+              <div className="flex items-baseline gap-1.5 mt-0.5">
+                <span className="text-lg font-black text-amber-700 font-mono leading-none">
+                  {kpis.pendingBomItems}
+                </span>
+                <span className="text-[10px] text-slate-500 truncate">Awaiting receipt</span>
+              </div>
+            </div>
+            <Clock className="h-4 w-4 text-amber-600 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              clearFocusIsolation();
+              setSupplierSearchQuery('');
+              setSupplierSelectedVendorId('all');
+              setSupplierSelectedClientId('all');
+              setSupplierUrgencyFilter('overdue');
+              setSupplierUrgencyNonce((n) => n + 1);
+              setSupplierExpansionNonce((n) => n + 1);
+              setActiveMode('supplier-pending');
+            }}
+            className={classNames(
+              'col-span-2 md:col-span-1 text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-rose-300 transition cursor-pointer flex items-center justify-between gap-2',
+              activeMode === 'supplier-pending'
+                ? 'border-rose-400 ring-2 ring-rose-500/25'
+                : 'border-slate-200'
+            )}
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 block truncate">
+                Overdue Vendor
+              </span>
+              <div className="flex items-baseline gap-1.5 mt-0.5">
+                <span
+                  className={classNames(
+                    'text-lg font-black font-mono leading-none',
+                    kpis.overdueVendorItems > 0 ? 'text-rose-600' : 'text-slate-900'
+                  )}
+                >
+                  {kpis.overdueVendorItems}
+                </span>
+                <span className="text-[10px] text-slate-500 truncate">Supplier queue &rarr;</span>
+              </div>
+            </div>
+            <AlertTriangle
               className={classNames(
-                'px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-2',
-                activeMode === 'orders'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                'h-4 w-4 shrink-0',
+                kpis.overdueVendorItems > 0 ? 'text-rose-600' : 'text-slate-400'
               )}
-            >
-              <span>Orders &amp; Follow-Ups</span>
-              <span
+            />
+          </button>
+        </div>
+
+        {/* Sticky Dock: Mode Switcher + Primary Order Toolbar */}
+        <div className="lg:sticky lg:top-16 lg:z-30 lg:bg-slate-50/95 lg:backdrop-blur-xs lg:py-1.5 space-y-2">
+          <div className="min-w-0 w-full flex items-center justify-between gap-2">
+            <div className="max-w-full overflow-x-auto scrollbar-none inline-flex flex-nowrap rounded-2xl border border-slate-200 bg-white p-1 shadow-2xs gap-1">
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('orders')}
                 className={classNames(
-                  'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
+                  'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
                   activeMode === 'orders'
-                    ? 'bg-slate-700 text-white'
-                    : 'bg-slate-100 text-slate-700'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                 )}
               >
-                {orders.length}
-              </span>
-            </button>
+                <span>By Order</span>
+                <span
+                  className={classNames(
+                    'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
+                    activeMode === 'orders'
+                      ? 'bg-slate-700 text-white'
+                      : 'bg-slate-100 text-slate-700'
+                  )}
+                >
+                  {orders.length}
+                </span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveMode('supplier-pending')}
-              className={classNames(
-                'px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-2',
-                activeMode === 'supplier-pending'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              )}
-            >
-              <span>Pending by Supplier</span>
-              <span
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('by-component')}
                 className={classNames(
-                  'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
-                  kpis.overdueVendorItems > 0
-                    ? 'bg-rose-600 text-white'
-                    : activeMode === 'supplier-pending'
-                    ? 'bg-slate-700 text-white'
-                    : 'bg-amber-100 text-amber-800'
+                  'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
+                  activeMode === 'by-component'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                 )}
               >
-                {pendingVendorAllocations.length}
-              </span>
-            </button>
+                <span>By Component</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveMode('recent-inward')}
-              className={classNames(
-                'px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-2',
-                activeMode === 'recent-inward'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              )}
-            >
-              <span>Recently Inwarded</span>
-              <span
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('supplier-pending')}
                 className={classNames(
-                  'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
+                  'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
+                  activeMode === 'supplier-pending'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                )}
+              >
+                <span>By Supplier</span>
+                <span
+                  className={classNames(
+                    'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
+                    kpis.overdueVendorItems > 0
+                      ? 'bg-rose-600 text-white'
+                      : activeMode === 'supplier-pending'
+                      ? 'bg-slate-700 text-white'
+                      : 'bg-amber-100 text-amber-800'
+                  )}
+                >
+                  {pendingVendorAllocations.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('recent-inward')}
+                className={classNames(
+                  'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
                   activeMode === 'recent-inward'
-                    ? 'bg-slate-700 text-white'
-                    : 'bg-emerald-100 text-emerald-800'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                 )}
               >
-                {recentlyReceived.length}
-              </span>
-            </button>
+                <span>Recent Inward</span>
+                <span
+                  className={classNames(
+                    'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
+                    activeMode === 'recent-inward'
+                      ? 'bg-slate-700 text-white'
+                      : 'bg-emerald-100 text-emerald-800'
+                  )}
+                >
+                  {recentlyReceived.length}
+                </span>
+              </button>
+            </div>
           </div>
+
+          {!loading && activeMode === 'orders' && (
+            <Card noPadding className="p-2 sm:p-2.5 bg-white/95 border border-slate-200/80 shadow-xs rounded-2xl space-y-2">
+              <div className="flex flex-col lg:flex-row gap-2 lg:items-center lg:justify-between">
+                <div className="flex-1 min-w-0 lg:max-w-lg flex items-center gap-2">
+                  <SearchInput
+                    value={searchQuery}
+                    onChange={(val) => {
+                      clearFocusIsolation();
+                      setSearchQuery(val);
+                    }}
+                    className="max-w-none"
+                    placeholder="Search Order #, product, client, material, or step note..."
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileSecondaryFilters((v) => !v)}
+                    aria-expanded={showMobileSecondaryFilters}
+                    className={classNames(
+                      'lg:hidden inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold shrink-0 cursor-pointer transition min-h-[38px]',
+                      showMobileSecondaryFilters || activeSecondaryFilterCount > 0
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    )}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>More Filters{activeSecondaryFilterCount > 0 ? ` (${activeSecondaryFilterCount})` : ''}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-0.5 text-xs font-semibold text-slate-600 gap-0.5">
+                    <button
+                      type="button"
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                        statusFilter === 'all'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'hover:text-slate-900'
+                      }`}
+                      onClick={() => {
+                        clearFocusIsolation();
+                        setStatusFilter('all');
+                      }}
+                    >
+                      {hasArchivedLoaded ? 'All Loaded' : 'All Active'} ({orders.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                        statusFilter === 'planning'
+                          ? 'bg-white text-amber-700 shadow-sm'
+                          : 'hover:text-slate-900'
+                      }`}
+                      onClick={() => {
+                        clearFocusIsolation();
+                        setStatusFilter('planning');
+                      }}
+                    >
+                      Planning ({orders.filter((o) => o.status === 'planning').length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                        statusFilter === 'in_progress'
+                          ? 'bg-white text-emerald-700 shadow-sm'
+                          : 'hover:text-slate-900'
+                      }`}
+                      onClick={() => {
+                        clearFocusIsolation();
+                        setStatusFilter('in_progress');
+                      }}
+                    >
+                      In Progress ({orders.filter((o) => o.status === 'in_progress').length})
+                    </button>
+                    {hasCompletedLoaded && (
+                      <button
+                        type="button"
+                        className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                          statusFilter === 'completed'
+                            ? 'bg-white text-emerald-800 shadow-sm'
+                            : 'hover:text-slate-900'
+                        }`}
+                        onClick={() => {
+                          clearFocusIsolation();
+                          setStatusFilter('completed');
+                        }}
+                      >
+                        Completed ({orders.filter((o) => o.status === 'completed').length})
+                      </button>
+                    )}
+                    {hasCancelledLoaded && (
+                      <button
+                        type="button"
+                        className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                          statusFilter === 'cancelled'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'hover:text-slate-900'
+                        }`}
+                        onClick={() => {
+                          clearFocusIsolation();
+                          setStatusFilter('cancelled');
+                        }}
+                      >
+                        Cancelled ({orders.filter((o) => o.status === 'cancelled').length})
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-2">
+                    <button
+                      type="button"
+                      className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer font-medium"
+                      onClick={() => expandOrders(displayedOrders.map((o) => o.id))}
+                    >
+                      Expand All
+                    </button>
+                    <button
+                      type="button"
+                      className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer font-medium"
+                      onClick={collapseAllOrders}
+                    >
+                      Collapse
+                    </button>
+                    <span className="text-[11px] font-mono font-semibold text-slate-500 px-1.5">
+                      {displayedOrders.length} / {orders.length}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Integrated Secondary Filters Row */}
+              <div
+                className={classNames(
+                  'border-t border-slate-100 pt-2 flex-wrap items-center gap-2 text-xs',
+                  showMobileSecondaryFilters ? 'flex' : 'hidden lg:flex'
+                )}
+              >
+                <select
+                  className={`${inputClass} w-full sm:w-auto max-w-full sm:max-w-[210px] py-1 text-xs`}
+                  value={selectedClientId}
+                  onChange={(e) => {
+                    clearFocusIsolation();
+                    setSelectedClientId(e.target.value);
+                  }}
+                  aria-label="Filter by Client"
+                >
+                  <option value="all">All Clients ({clients.length})</option>
+                  {sortedClients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} {c.company_name ? `(${c.company_name})` : ''}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  className={`${inputClass} w-full sm:w-auto max-w-full sm:max-w-[200px] py-1 text-xs`}
+                  value={readinessFilter}
+                  onChange={(e) => {
+                    clearFocusIsolation();
+                    setReadinessFilter(e.target.value as FollowUpReadinessFilter);
+                  }}
+                  aria-label="Filter by Follow-Up Readiness"
+                >
+                  <option value="all">All Step States</option>
+                  <option value="confirmed">Order Confirmed</option>
+                  <option value="unconfirmed">Unconfirmed Party</option>
+                  <option value="blocked">Has &quot;No&quot; Blockers</option>
+                  <option value="pending">Pending Steps</option>
+                  <option value="ready">All &quot;Yes&quot; Ready</option>
+                </select>
+
+                <select
+                  className={`${inputClass} w-full sm:w-auto max-w-full sm:max-w-[210px] py-1 text-xs`}
+                  value={stepFilter}
+                  onChange={(e) => {
+                    clearFocusIsolation();
+                    setStepFilter(e.target.value);
+                  }}
+                  aria-label="Filter by Stalled Follow-Up Step"
+                >
+                  <option value="all">All Steps</option>
+                  {normalizedStages.map((st) => (
+                    <option key={st.id} value={st.step_key}>
+                      Stalled: #{st.sort_order} {st.label}
+                    </option>
+                  ))}
+                </select>
+
+                <label
+                  className={classNames(
+                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition',
+                    includeCompleted
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={includeCompleted}
+                    onChange={(e) => {
+                      clearFocusIsolation();
+                      setIncludeCompleted(e.target.checked);
+                    }}
+                    className="rounded border-slate-300 text-slate-900"
+                  />
+                  Include Completed
+                </label>
+
+                <label
+                  className={classNames(
+                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition',
+                    includeCancelled
+                      ? 'border-slate-400 bg-slate-200 text-slate-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={includeCancelled}
+                    onChange={(e) => {
+                      clearFocusIsolation();
+                      setIncludeCancelled(e.target.checked);
+                    }}
+                    className="rounded border-slate-300 text-slate-900"
+                  />
+                  Include Cancelled
+                </label>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="ml-auto text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+                  >
+                    Clear All Filters
+                  </button>
+                )}
+              </div>
+            </Card>
+          )}
         </div>
 
         {error && (
@@ -762,153 +1380,91 @@ export function OrdersView({
           </div>
         )}
 
-        {/* Active-Only 5-Card KPI Strip */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveMode('orders');
-              clearAllFilters();
-            }}
-            className={classNames(
-              'text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-slate-300 transition cursor-pointer',
-              activeMode === 'orders' && !hasActiveFilters
-                ? 'border-slate-400 ring-2 ring-slate-900/10'
-                : 'border-slate-200'
-            )}
+        {missingStickerStagesInDb && (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-2xs"
           >
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              <span>Active Orders</span>
-              <ClipboardList className="h-4 w-4 text-slate-400" />
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold">
+                Database Migration Required for New Sticker &amp; Batch Details Rows
+              </p>
+              <p className="text-amber-900">
+                Your connected Supabase database is still on the legacy follow-up schema, so{' '}
+                <strong>Sticker Dimension to Party</strong>,{' '}
+                <strong>Sticker Design Received</strong>, and Section 6{' '}
+                <strong>Batch Details</strong> cannot appear or save until{' '}
+                <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
+                  20261206000000
+                </code>
+                ,{' '}
+                <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
+                  20261207000000
+                </code>
+                , and{' '}
+                <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
+                  20261208000000_update_order_sections_and_batch_details.sql
+                </code>{' '}
+                are executed in Supabase SQL Editor.
+              </p>
             </div>
-            <p className="mt-1.5 text-2xl font-black text-slate-900 font-mono">
-              {kpis.activeOrders}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">Planning &amp; In Progress</p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setActiveMode('orders');
-              setSearchQuery('');
-              setStatusFilter('all');
-              setSelectedClientId('all');
-              setStepFilter('all');
-              setReadinessFilter('confirmed');
-              setBomFilter('all');
-            }}
-            className={classNames(
-              'text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-emerald-300 transition cursor-pointer',
-              activeMode === 'orders' && readinessFilter === 'confirmed'
-                ? 'border-emerald-400 ring-2 ring-emerald-500/25'
-                : 'border-slate-200'
-            )}
-          >
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-              <span>Order Confirmed</span>
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-            </div>
-            <p className="mt-1.5 text-2xl font-black text-emerald-700 font-mono">
-              {kpis.confirmedOrders}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">Confirmed by party</p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setActiveMode('orders');
-              setSearchQuery('');
-              setStatusFilter('all');
-              setSelectedClientId('all');
-              setStepFilter('all');
-              setReadinessFilter('blocked');
-              setBomFilter('all');
-            }}
-            className={classNames(
-              'text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-rose-300 transition cursor-pointer',
-              activeMode === 'orders' && readinessFilter === 'blocked'
-                ? 'border-rose-400 ring-2 ring-rose-500/25'
-                : 'border-slate-200'
-            )}
-          >
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-rose-700">
-              <span>Blocked &quot;No&quot; Steps</span>
-              <ShieldAlert className="h-4 w-4 text-rose-600" />
-            </div>
-            <p className="mt-1.5 text-2xl font-black text-rose-700 font-mono">
-              {kpis.blockedStepsCount}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">Click to filter blockers</p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setActiveMode('orders');
-              setSearchQuery('');
-              setStatusFilter('all');
-              setSelectedClientId('all');
-              setStepFilter('all');
-              setBomFilter('pending_bom');
-              setReadinessFilter('all');
-            }}
-            className={classNames(
-              'text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-amber-300 transition cursor-pointer',
-              activeMode === 'orders' && bomFilter === 'pending_bom'
-                ? 'border-amber-400 ring-2 ring-amber-500/25'
-                : 'border-slate-200'
-            )}
-          >
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-amber-700">
-              <span>Pending BOM Items</span>
-              <Clock className="h-4 w-4 text-amber-600" />
-            </div>
-            <p className="mt-1.5 text-2xl font-black text-amber-700 font-mono">
-              {kpis.pendingBomItems}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">Awaiting inwarding</p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSupplierUrgencyFilter('overdue');
-              setSupplierUrgencyNonce((n) => n + 1);
-              setActiveMode('supplier-pending');
-            }}
-            className={classNames(
-              'col-span-2 md:col-span-1 text-left p-4 rounded-2xl border bg-white shadow-2xs hover:border-rose-300 transition cursor-pointer',
-              activeMode === 'supplier-pending'
-                ? 'border-rose-400 ring-2 ring-rose-500/25'
-                : 'border-slate-200'
-            )}
-          >
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-600">
-              <span>Overdue Vendor</span>
-              <AlertTriangle
-                className={classNames(
-                  'h-4 w-4',
-                  kpis.overdueVendorItems > 0 ? 'text-rose-600' : 'text-slate-400'
-                )}
-              />
-            </div>
-            <p
-              className={classNames(
-                'mt-1.5 text-2xl font-black font-mono',
-                kpis.overdueVendorItems > 0 ? 'text-rose-600' : 'text-slate-900'
-              )}
-            >
-              {kpis.overdueVendorItems}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">Open supplier queue &rarr;</p>
-          </button>
-        </div>
+          </div>
+        )}
 
         {/* Workspace Mode Body */}
         {loading ? (
           <TableSkeleton rows={6} cols={5} />
+        ) : activeMode === 'by-component' ? (
+          <ComponentTrackerPanel
+            orders={orders}
+            clients={sortedClients}
+            items={items}
+            suppliers={suppliers}
+            canEditOrders={canEditOrders}
+            canEditFollowUps={canEditFollowUps}
+            canAllocateStockBom={canAllocateStockBom}
+            canReverseAllocation={canReverseAllocation}
+            canAccessView={canAccessView}
+            duplicatingAllocId={duplicatingAllocId}
+            missingStickerStagesInDb={missingStickerStagesInDb}
+            selectedCategory={componentCategory}
+            onSelectedCategoryChange={setComponentCategory}
+            statusFilter={componentStatusFilter}
+            onStatusFilterChange={setComponentStatusFilter}
+            searchQuery={componentSearchQuery}
+            onSearchQueryChange={setComponentSearchQuery}
+            selectedClientId={componentClientId}
+            onSelectedClientIdChange={setComponentClientId}
+            viewLayout={componentViewLayout}
+            onViewLayoutChange={setComponentViewLayout}
+            onFocusOrder={handleFocusOrder}
+            onViewChange={onViewChange}
+            onStepStatusChange={handleStepStatusChange}
+            onStepMessageSave={handleStepMessageSave}
+            onAllocationFieldChange={handleAllocationFieldChange}
+            onDuplicateAllocationRow={handleDuplicateAllocationRow}
+            onAddCustomRow={handleAddCustomAllocationRow}
+            onDeleteAllocationRow={handleDeleteAllocationRow}
+            onAddBatchDetail={handleAddBatchDetail}
+            onUpdateBatchDetail={handleUpdateBatchDetail}
+            onDeleteBatchDetail={handleDeleteBatchDetail}
+            onInitiateReceive={(alloc, ord, drafts) =>
+              handleRequestReceive(alloc, ord, drafts, 'initiate')
+            }
+            onOpenCustomReceive={(alloc, ord, drafts) =>
+              handleRequestReceive(alloc, ord, drafts, 'custom')
+            }
+            onRevertAllocation={(alloc, status) =>
+              setRevertModalTarget({
+                alloc,
+                orderStatus: status,
+                orderNo: orders.find((o) => o.id === alloc.order_id)?.order_no,
+              })
+            }
+            onOpenNewSkuModal={setSkuTargetAllocation}
+            onInitFollowUpSteps={handleInitFollowUpSteps}
+          />
         ) : activeMode === 'supplier-pending' ? (
           <PendingBySupplierPanel
             items={pendingVendorAllocations}
@@ -917,12 +1473,16 @@ export function OrdersView({
             itemsCatalog={items}
             canEditOrders={canEditOrders}
             canAccessClients={canAccessView('clients')}
-            initialVendorId={initialVendorId}
+            searchQuery={supplierSearchQuery}
+            onSearchQueryChange={setSupplierSearchQuery}
+            selectedVendorId={supplierSelectedVendorId}
+            onSelectedVendorIdChange={setSupplierSelectedVendorId}
+            selectedClientId={supplierSelectedClientId}
+            onSelectedClientIdChange={setSupplierSelectedClientId}
+            urgencyFilter={supplierUrgencyFilter}
+            onUrgencyFilterChange={setSupplierUrgencyFilter}
             initialOrderId={initialOrderId}
-            initialClientId={initialClientId}
-            initialUrgencyFilter={supplierUrgencyFilter}
-            urgencyFilterNonce={supplierUrgencyNonce}
-            navKey={navKey}
+            expansionResetNonce={supplierUrgencyNonce + supplierExpansionNonce}
             onFocusOrder={handleFocusOrder}
             onOpenClient={(clientId) => onViewChange?.('clients', { clientId })}
             onInitiateReceive={(alloc) => {
@@ -963,196 +1523,151 @@ export function OrdersView({
           />
         ) : (
           /* Mode 1: Orders & Contextual Follow-Ups */
-          <div className="space-y-4">
-            {/* Unified Filter Bar */}
-            <Card className="p-4 space-y-3 bg-white/95 border border-slate-200/80 shadow-xs rounded-2xl">
-              <div className="flex flex-col lg:flex-row gap-3 lg:items-center lg:justify-between">
-                <div className="flex-1 max-w-lg">
-                  <SearchInput
-                    value={searchQuery}
-                    onChange={setSearchQuery}
-                    placeholder="Search Order #, product, client, BOM component, or follow-up note..."
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 text-xs font-semibold text-slate-600 gap-0.5">
-                    <button
-                      type="button"
-                      className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                        statusFilter === 'all'
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'hover:text-slate-900'
-                      }`}
-                      onClick={() => setStatusFilter('all')}
-                    >
-                      {hasArchivedLoaded ? 'All Loaded' : 'All Active'} ({orders.length})
-                    </button>
-                    <button
-                      type="button"
-                      className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                        statusFilter === 'planning'
-                          ? 'bg-white text-amber-700 shadow-sm'
-                          : 'hover:text-slate-900'
-                      }`}
-                      onClick={() => setStatusFilter('planning')}
-                    >
-                      Planning ({orders.filter((o) => o.status === 'planning').length})
-                    </button>
-                    <button
-                      type="button"
-                      className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                        statusFilter === 'in_progress'
-                          ? 'bg-white text-emerald-700 shadow-sm'
-                          : 'hover:text-slate-900'
-                      }`}
-                      onClick={() => setStatusFilter('in_progress')}
-                    >
-                      In Progress ({orders.filter((o) => o.status === 'in_progress').length})
-                    </button>
-                    {hasCompletedLoaded && (
-                      <button
-                        type="button"
-                        className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                          statusFilter === 'completed'
-                            ? 'bg-white text-emerald-800 shadow-sm'
-                            : 'hover:text-slate-900'
-                        }`}
-                        onClick={() => setStatusFilter('completed')}
-                      >
-                        Completed ({orders.filter((o) => o.status === 'completed').length})
-                      </button>
-                    )}
-                    {hasCancelledLoaded && (
-                      <button
-                        type="button"
-                        className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                          statusFilter === 'cancelled'
-                            ? 'bg-white text-slate-900 shadow-sm'
-                            : 'hover:text-slate-900'
-                        }`}
-                        onClick={() => setStatusFilter('cancelled')}
-                      >
-                        Cancelled ({orders.filter((o) => o.status === 'cancelled').length})
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1 border-l border-slate-200 pl-2">
-                    <button
-                      type="button"
-                      className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer font-medium"
-                      onClick={() => expandOrders(filteredOrders.map((o) => o.id))}
-                    >
-                      Expand All
-                    </button>
-                    <button
-                      type="button"
-                      className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer font-medium"
-                      onClick={collapseAllOrders}
-                    >
-                      Collapse
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 text-xs">
-                <select
-                  className={`${inputClass} w-auto min-w-[165px] py-1.5 text-xs`}
-                  value={selectedClientId}
-                  onChange={(e) => setSelectedClientId(e.target.value)}
-                  aria-label="Filter by Client"
-                >
-                  <option value="all">All Clients ({clients.length})</option>
-                  {sortedClients.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.company_name ? `(${c.company_name})` : ''}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  className={`${inputClass} w-auto min-w-[165px] py-1.5 text-xs`}
-                  value={readinessFilter}
-                  onChange={(e) => setReadinessFilter(e.target.value as FollowUpReadinessFilter)}
-                  aria-label="Filter by Follow-Up Readiness"
-                >
-                  <option value="all">All Readiness States</option>
-                  <option value="confirmed">Order Confirmed</option>
-                  <option value="unconfirmed">Unconfirmed Party</option>
-                  <option value="blocked">Has &quot;No&quot; Blockers</option>
-                  <option value="pending">Pending Steps</option>
-                  <option value="ready">All &quot;Yes&quot; Ready</option>
-                </select>
-
-                <select
-                  className={`${inputClass} w-auto min-w-[190px] py-1.5 text-xs`}
-                  value={stepFilter}
-                  onChange={(e) => setStepFilter(e.target.value)}
-                  aria-label="Filter by Stalled Follow-Up Step"
-                >
-                  <option value="all">All Follow-Up Steps</option>
-                  {normalizedStages.map((st) => (
-                    <option key={st.id} value={st.step_key}>
-                      Stalled: #{st.sort_order} {st.label}
-                    </option>
-                  ))}
-                </select>
-
-                <label className="inline-flex items-center gap-1.5 text-slate-600 font-medium cursor-pointer ml-1">
-                  <input
-                    type="checkbox"
-                    checked={includeCompleted}
-                    onChange={(e) => setIncludeCompleted(e.target.checked)}
-                    className="rounded border-slate-300 text-slate-900"
-                  />
-                  Include Completed
-                </label>
-
-                <label className="inline-flex items-center gap-1.5 text-slate-600 font-medium cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeCancelled}
-                    onChange={(e) => setIncludeCancelled(e.target.checked)}
-                    className="rounded border-slate-300 text-slate-900"
-                  />
-                  Include Cancelled
-                </label>
-
+          <div className="space-y-3">
+            {/* Active Filter Chips (always visible on mobile & desktop when filters active) */}
+            {hasActiveFilters && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {searchQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="inline-flex items-center gap-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 px-2.5 py-0.5 font-bold hover:bg-indigo-100 transition cursor-pointer"
+                  >
+                    <span>Search: &ldquo;{searchQuery.trim()}&rdquo;</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+                {statusFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter('all')}
+                    className="inline-flex items-center gap-1 rounded-full bg-slate-200 text-slate-800 border border-slate-300 px-2.5 py-0.5 font-bold hover:bg-slate-300 transition cursor-pointer"
+                  >
+                    <span>Status: {statusFilter.replace('_', ' ')}</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+                {selectedClientId !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedClientId('all')}
+                    className="inline-flex items-center gap-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 px-2.5 py-0.5 font-bold hover:bg-indigo-100 transition cursor-pointer"
+                  >
+                    <span>
+                      Client: {clients.find((c) => c.id === selectedClientId)?.name || 'Selected'}
+                    </span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+                {readinessFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setReadinessFilter('all')}
+                    className="inline-flex items-center gap-1 rounded-full bg-rose-50 text-rose-800 border border-rose-200 px-2.5 py-0.5 font-bold hover:bg-rose-100 transition cursor-pointer"
+                  >
+                    <span>Readiness: {readinessFilter}</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+                {stepFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setStepFilter('all')}
+                    className="inline-flex items-center gap-1 rounded-full bg-slate-100 text-slate-800 border border-slate-300 px-2.5 py-0.5 font-bold hover:bg-slate-200 transition cursor-pointer"
+                  >
+                    <span>
+                      Stalled: {normalizedStages.find((s) => s.step_key === stepFilter)?.label || stepFilter}
+                    </span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
                 {bomFilter === 'pending_bom' && (
                   <button
                     type="button"
                     onClick={() => setBomFilter('all')}
-                    className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-1 text-[11px] font-bold hover:bg-amber-200 transition cursor-pointer"
-                    title="Clear Pending BOM Items filter"
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-0.5 font-bold hover:bg-amber-200 transition cursor-pointer"
+                    title="Clear Pending Materials filter"
                   >
-                    <span>Pending BOM Items Only</span>
+                    <span>Pending Materials Only</span>
                     <X className="h-3 w-3" />
                   </button>
                 )}
-
-                {hasActiveFilters && (
+                {includeCompleted && (
                   <button
                     type="button"
-                    onClick={clearAllFilters}
-                    className="ml-auto text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+                    onClick={() => setIncludeCompleted(false)}
+                    className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 font-bold hover:bg-emerald-100 transition cursor-pointer"
                   >
-                    Clear All Filters
+                    <span>Including Completed</span>
+                    <X className="h-3 w-3" />
                   </button>
                 )}
+                {includeCancelled && (
+                  <button
+                    type="button"
+                    onClick={() => setIncludeCancelled(false)}
+                    className="inline-flex items-center gap-1 rounded-full bg-slate-100 text-slate-700 border border-slate-300 px-2.5 py-0.5 font-bold hover:bg-slate-200 transition cursor-pointer"
+                  >
+                    <span>Including Cancelled</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="lg:hidden ml-auto font-semibold text-indigo-600 hover:underline cursor-pointer"
+                >
+                  Clear All
+                </button>
               </div>
-            </Card>
+            )}
+
+            {/* Focused Order Breadcrumb */}
+            {focusedTargetOrder && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3 py-2 text-xs text-indigo-950">
+                <div className="flex items-center gap-2 font-semibold">
+                  <span>
+                    Focused on <strong className="font-mono">{focusedTargetOrder.order_no}</strong>
+                  </span>
+                  <span className="text-indigo-700 font-normal hidden sm:inline">
+                    &bull; {focusedTargetOrder.product_name}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {returnMode !== 'orders' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = returnMode;
+                        restoreSavedOrderFilters();
+                        setActiveMode(target);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white border border-indigo-200 px-2.5 py-1 font-bold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      Back to Tracker
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={restoreSavedOrderFilters}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-bold text-white hover:bg-indigo-700 transition cursor-pointer"
+                  >
+                    Show All Orders
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Orders List */}
-            {filteredOrders.length === 0 ? (
+            {displayedOrders.length === 0 ? (
               <EmptyState
                 icon={ClipboardList}
                 title="No production orders found"
                 description={
                   hasActiveFilters
                     ? 'No orders match your filter criteria. Try clearing filters.'
-                    : 'Create your first production order to track BOM materials, follow-ups, and direct inventory inwarding.'
+                    : 'Create your first production order to track materials, approvals, and direct stock inwarding.'
                 }
                 action={
                   hasActiveFilters ? (
@@ -1168,8 +1683,8 @@ export function OrdersView({
                 }
               />
             ) : (
-              <div className="space-y-4">
-                {filteredOrders.map((order) => (
+              <div className="space-y-3">
+                {displayedOrders.map((order) => (
                   <UnifiedOrderCard
                     key={order.id}
                     order={order}
@@ -1212,6 +1727,8 @@ export function OrdersView({
                       triggerPrint({ mode, order: targetOrder })
                     }
                     onInitFollowUpSteps={handleInitFollowUpSteps}
+                    missingStickerStagesInDb={missingStickerStagesInDb}
+                    onJumpToCategory={handleJumpToCategory}
                     onRequestEditOrder={openEditOrderModal}
                     onRequestCompleteOrder={setCompleteModalOrder}
                     onRequestCancelOrder={setCancelModalOrder}
@@ -1230,12 +1747,16 @@ export function OrdersView({
           isOpen={showCreateModal}
           onClose={() => setShowCreateModal(false)}
           loading={creatingBatch}
-          title="Create Production Orders (Multi-Order Batch Builder)"
+          title={
+            batchItems.length === 1
+              ? 'Create Production Order'
+              : `Create ${batchItems.length} Production Orders`
+          }
           maxWidthClass="max-w-4xl"
         >
           <p className="text-xs text-slate-500 -mt-2 mb-4">
             Configure one or more product orders under a single client. Each order automatically
-            seeds BOM component rows and follow-up checkpoints.
+            creates material rows and follow-up steps.
           </p>
 
           <form onSubmit={handleCreateBatchOrderSubmit} className="space-y-4">
@@ -1284,13 +1805,33 @@ export function OrdersView({
 
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                      Order Batch Lines ({batchItems.length})
-                    </h4>
-                    <span className="text-xs text-slate-500">
-                      Sequential advisory lock ensures contiguous order numbering
-                    </span>
-                  </div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Order Batch Lines ({batchItems.length})
+                </h4>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-slate-500">
+                    Each line creates an order with materials &amp; follow-up checkpoints
+                  </span>
+                  {(batchItems.length > 1 ||
+                    batchItems.some(
+                      (it) =>
+                        it.product_name.trim() ||
+                        it.total_qty !== '' ||
+                        it.variants.length > 0 ||
+                        it.due_date ||
+                        it.notes.trim()
+                    )) && (
+                    <button
+                      type="button"
+                      disabled={creatingBatch}
+                      onClick={() => setBatchItems([createEmptyBatchItem()])}
+                      className="text-xs font-semibold text-slate-500 hover:text-rose-600 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      Reset Form
+                    </button>
+                  )}
+                </div>
+              </div>
 
                   {batchItems.map((item, idx) => (
                     <div
@@ -1303,8 +1844,9 @@ export function OrdersView({
                             Line #{idx + 1}
                           </span>
                           {item.error && (
-                            <span className="text-xs text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
-                              ⚠️ {item.error}
+                            <span className="inline-flex items-center gap-1 text-xs text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                              {item.error}
                             </span>
                           )}
                         </div>
@@ -1401,7 +1943,7 @@ export function OrdersView({
                           <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                             Bottle Sizes / Variants
                           </label>
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
                             <span className="text-[11px] text-slate-400">Quick Add:</span>
                             {PRESET_SIZES.map((sz) => (
                               <button
@@ -1440,23 +1982,7 @@ export function OrdersView({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ',') {
                                 e.preventDefault();
-                                setBatchItems((prev) =>
-                                  prev.map((it, i) => {
-                                    if (i !== idx) return it;
-                                    const val = it.variantInput.trim().replace(/^,+|,+$/g, '');
-                                    if (!val) return it;
-                                    const tokens = val
-                                      .split(',')
-                                      .map((t) => t.trim())
-                                      .filter(Boolean);
-                                    const unique = tokens.filter((t) => !it.variants.includes(t));
-                                    return {
-                                      ...it,
-                                      variants: [...it.variants, ...unique],
-                                      variantInput: '',
-                                    };
-                                  })
-                                );
+                                commitBatchItemVariants(idx);
                               }
                             }}
                           />
@@ -1464,25 +1990,7 @@ export function OrdersView({
                             type="button"
                             variant="secondary"
                             size="sm"
-                            onClick={() =>
-                              setBatchItems((prev) =>
-                                prev.map((it, i) => {
-                                  if (i !== idx) return it;
-                                  const val = it.variantInput.trim().replace(/^,+|,+$/g, '');
-                                  if (!val) return it;
-                                  const tokens = val
-                                    .split(',')
-                                    .map((t) => t.trim())
-                                    .filter(Boolean);
-                                  const unique = tokens.filter((t) => !it.variants.includes(t));
-                                  return {
-                                    ...it,
-                                    variants: [...it.variants, ...unique],
-                                    variantInput: '',
-                                  };
-                                })
-                              )
-                            }
+                            onClick={() => commitBatchItemVariants(idx)}
                           >
                             Add
                           </Button>
@@ -1594,9 +2102,9 @@ export function OrdersView({
                     <Button type="submit" variant="primary" loading={creatingBatch}>
                       {creatingBatch && batchProgress
                         ? `Creating Order ${batchProgress.current} of ${batchProgress.total}...`
-                        : `Create ${batchItems.length} Production Order${
-                            batchItems.length > 1 ? 's' : ''
-                          }`}
+                        : batchItems.length === 1
+                        ? 'Create Production Order'
+                        : `Create ${batchItems.length} Production Orders`}
                     </Button>
                   </div>
                 </div>
@@ -1696,7 +2204,7 @@ export function OrdersView({
               <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-600">
                 Client: <strong className="text-slate-900">{editModalOrder.client?.name || 'Client'}</strong>
                 <span className="mx-1.5 text-slate-400">&bull;</span>
-                Editing header preserves individual BOM component quantities.
+                Editing header preserves individual material quantities.
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1731,7 +2239,7 @@ export function OrdersView({
                   <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                     Bottle Sizes / Variants
                   </label>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {PRESET_SIZES.map((sz) => (
                       <button
                         key={sz}
@@ -1824,8 +2332,8 @@ export function OrdersView({
                   className="mt-0.5 rounded border-slate-300 text-indigo-600"
                 />
                 <span>
-                  <strong className="text-slate-900">Sync pending BOM quantities</strong> to the
-                  updated Total Units (already-received BOM rows remain untouched)
+                  <strong className="text-slate-900">Sync pending material quantities</strong> to the
+                  updated Total Units (already-received material rows remain untouched)
                 </span>
               </label>
 
@@ -1903,7 +2411,7 @@ export function OrdersView({
           <ConfirmModal
             isOpen={Boolean(finishingConfirmTarget)}
             title={`Mark ${finishingConfirmTarget.alloc.component_name} Done Early?`}
-            message={`The "Bottles" BOM line on ${
+            message={`The "Bottles" material line on ${
               finishingConfirmTarget.order?.order_no || 'this order'
             } is still pending intake.\n\nFinishing services (${finishingConfirmTarget.alloc.component_name}) normally process the order's inwarded bottles. Do you still want to proceed?`}
             confirmText="Yes, Proceed Anyway"
@@ -1929,7 +2437,7 @@ export function OrdersView({
           const fStats = computeOrderFollowUpStats(completeModalOrder.follow_up_steps);
           const warnings: string[] = [];
           if (pendingBomCount > 0) {
-            warnings.push(`${pendingBomCount} BOM component(s) are still pending intake`);
+            warnings.push(`${pendingBomCount} material(s) are still pending receipt`);
           }
           if (fStats.noCount > 0) {
             warnings.push(`${fStats.noCount} follow-up checkpoint(s) are blocked ("No")`);
@@ -1948,7 +2456,7 @@ export function OrdersView({
               message={
                 warnings.length > 0
                   ? `Warning: ${warnings.join('; ')}.\n\nAre you sure you want to finalize this order and archive it to Order History?`
-                  : `All BOM components and follow-up checkpoints are complete! Completing this order will record completion time and move it to Order History.`
+                  : `All materials and follow-up steps are complete! Completing this order will record completion time and move it to Order History.`
               }
               confirmText={completing ? 'Completing...' : 'Yes, Complete Order'}
               loading={completing}
@@ -1966,7 +2474,7 @@ export function OrdersView({
             title={`Cancel Order ${cancelModalOrder.order_no}?`}
             message={
               cancelModalOrder.material_allocations.some((a) => a.status === 'received')
-                ? `Cancelling "${cancelModalOrder.product_name}" will archive it as Cancelled (read-only).\n\n⚠️ Note: ${
+                ? `Cancelling "${cancelModalOrder.product_name}" will archive it as Cancelled (read-only).\n\nNote: ${
                     cancelModalOrder.material_allocations.filter((a) => a.status === 'received')
                       .length
                   } component(s) have already been marked received and will remain in your inventory ledger unless reverted first.`
@@ -1985,7 +2493,7 @@ export function OrdersView({
           <ConfirmModal
             isOpen={Boolean(reopenModalOrder)}
             title={`Reopen Order ${reopenModalOrder.order_no}?`}
-            message={`This will restore "${reopenModalOrder.product_name}" back to active production status based on its BOM and batch progress.`}
+            message={`This will restore "${reopenModalOrder.product_name}" back to active production status based on its material and batch progress.`}
             confirmText={reopening ? 'Reopening...' : 'Yes, Reopen Order'}
             loading={reopening}
             variant="warning"
@@ -2001,7 +2509,7 @@ export function OrdersView({
             title={`Repeat Order ${repeatModalOrder.order_no}?`}
             message={`This will clone "${repeatModalOrder.product_name}" for "${
               repeatModalOrder.client?.name || 'Client'
-            }" into a new pending production order with all BOM component lines reset to pending.`}
+            }" into a new pending production order with all material lines reset to pending.`}
             confirmText={repeating ? 'Cloning Order...' : 'Yes, Repeat Order'}
             loading={repeating}
             variant="primary"
@@ -2043,10 +2551,10 @@ export function OrdersView({
               }
               message={
                 isProtectedByReceived
-                  ? `${receivedProtectionCount} BOM component(s) on "${deleteModalOrder.product_name}" have already been received/inwarded into inventory.\n\nTo protect inventory ledger integrity, orders with received components cannot be cascade-deleted. Either revert all received components first, or Cancel this order instead to archive it cleanly.`
+                  ? `${receivedProtectionCount} material(s) on "${deleteModalOrder.product_name}" have already been received into inventory.\n\nTo protect inventory ledger integrity, orders with received materials cannot be cascade-deleted. Either revert all received materials first, or Cancel this order instead to archive it cleanly.`
                   : `Are you sure you want to permanently delete order "${deleteModalOrder.product_name}" for client "${
                       deleteModalOrder.client?.name || 'Client'
-                    }" (${deleteModalOrder.total_qty.toLocaleString()} units)?\n\nAll pending BOM allocations and follow-up records will be permanently deleted via cascade.`
+                    }" (${deleteModalOrder.total_qty.toLocaleString()} units)?\n\nAll pending material allocations and follow-up records will be permanently deleted via cascade.`
               }
               confirmText={
                 isProtectedByReceived

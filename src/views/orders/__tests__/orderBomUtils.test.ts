@@ -1,7 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   commitVariantTokens,
+  formatPrintingSummary,
+  getSpecPlaceholderForComponent,
+  isPrintingComponent,
   mapFailedBatchOrderLines,
+  matchesPrintingDetailsQuery,
+  normalizePrintingDetails,
+  sumPrintingDetailsQty,
   validateAndBuildBatchOrderPayloads,
   type BatchOrderLineDraft,
 } from '../orderBomUtils';
@@ -79,5 +85,41 @@ describe('orderBomUtils batch validation & helpers', () => {
     expect(remaining[0].tempId).toBe('b');
     expect(remaining[0].status).toBe('error');
     expect(remaining[0].error).toBe('Duplicate SKU conflict on line 2');
+  });
+
+  it('normalizes, sums, formats, and searches printing_details and resolves component placeholders', () => {
+    expect(isPrintingComponent('Printing')).toBe(true);
+    expect(isPrintingComponent('Coating')).toBe(false);
+    expect(getSpecPlaceholderForComponent('Cap')).toMatch(/cap/i);
+    expect(getSpecPlaceholderForComponent('Sticker')).toMatch(/label/i);
+
+    const normalized = normalizePrintingDetails([
+      {
+        bottle_name: '  100ml Clear  ',
+        variants: [
+          { variant_name: ' 50ml ', process: ' Gold Foil ', qty: 300 },
+          { variant_name: '', process: '', qty: 100 }, // still kept because bottle_name is present
+          { variant_name: 'Bad', process: 'X', qty: 0 }, // dropped (qty < 1)
+        ],
+      },
+      {
+        bottle_name: '   ',
+        variants: [{ variant_name: '  ', process: '  ', qty: 50 }], // dropped (all text empty)
+      },
+    ]);
+
+    expect(normalized).toEqual([
+      {
+        bottle_name: '100ml Clear',
+        variants: [
+          { variant_name: '50ml', process: 'Gold Foil', qty: 300 },
+          { variant_name: '', process: '', qty: 100 },
+        ],
+      },
+    ]);
+    expect(sumPrintingDetailsQty(normalized)).toBe(400);
+    expect(formatPrintingSummary(normalized)).toBe('100ml Clear (50ml — Gold Foil: 300, 100)');
+    expect(matchesPrintingDetailsQuery(normalized, 'gold foil')).toBe(true);
+    expect(matchesPrintingDetailsQuery(normalized, 'silver')).toBe(false);
   });
 });

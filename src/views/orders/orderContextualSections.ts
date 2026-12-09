@@ -13,7 +13,11 @@ import {
   sortFollowUpSteps,
   type FollowUpReadinessFilter,
 } from '../follow-up/followUpUtils';
-import { sortAllocations } from './orderBomUtils';
+import {
+  formatPrintingSummary,
+  matchesPrintingDetailsQuery,
+  sortAllocations,
+} from './orderBomUtils';
 
 export type ContextualSectionId =
   | 'bottles_finish'
@@ -27,7 +31,7 @@ export type ContextualSectionMeta = {
   id: ContextualSectionId;
   number: number;
   title: string;
-  subtitle: string;
+  shortTitle: string;
 };
 
 export const CONTEXTUAL_SECTIONS: readonly ContextualSectionMeta[] = [
@@ -35,37 +39,37 @@ export const CONTEXTUAL_SECTIONS: readonly ContextualSectionMeta[] = [
     id: 'bottles_finish',
     number: 1,
     title: 'Bottles & Bottle Finish',
-    subtitle: 'Bottles, Coating & Printing BOM + Colour, Design & Positive Follow-Ups',
+    shortTitle: 'Bottles & Finish',
   },
   {
     id: 'box_keyline',
     number: 2,
     title: 'Box & Keyline',
-    subtitle: 'Keyline & Box Design Follow-Ups + Box BOM',
+    shortTitle: 'Box & Keyline',
   },
   {
     id: 'cap_atomizer',
     number: 3,
     title: 'Cap & Atomizer',
-    subtitle: 'Atomizer & Cap BOM',
+    shortTitle: 'Cap & Atomizer',
   },
   {
     id: 'sticker_labels',
     number: 4,
     title: 'Sticker & Labels',
-    subtitle: 'Sticker Dimension & Design Follow-Ups + Sticker BOM',
+    shortTitle: 'Sticker & Labels',
   },
   {
     id: 'cards_packaging',
     number: 5,
-    title: 'Cards, Inner/Outer & Cellophane',
-    subtitle: 'Inner Outer & Cellophane BOM',
+    title: 'Inner/Outer & Cellophane',
+    shortTitle: 'Inner/Outer & Cello',
   },
   {
     id: 'raw_material_custom',
     number: 6,
-    title: 'Raw Material & Custom Components',
-    subtitle: 'Raw Material BOM, Fragrance Batch Details & Ad-Hoc Custom Components',
+    title: 'Batch Details & Custom',
+    shortTitle: 'Batch & Custom',
   },
 ] as const;
 
@@ -419,6 +423,155 @@ export function groupOrderIntoContextualSections(
   };
 }
 
+export type ComponentCategoryStatusFilter = 'all' | 'action_needed' | 'blocked' | 'done';
+
+export type ComponentCategorySummary = {
+  id: ContextualSectionId;
+  actionOrdersCount: number;
+  blockedOrdersCount: number;
+  doneOrdersCount: number;
+  pendingCount: number;
+};
+
+export type OrderComponentSlice = {
+  order: UnifiedProductionOrder;
+  section: ContextualSectionGroup;
+  orderConfirmedStatus: 'yes' | 'no' | 'pending';
+};
+
+export function computeComponentCategorySummaries(
+  orders: UnifiedProductionOrder[]
+): Record<ContextualSectionId, ComponentCategorySummary> {
+  const summaries = {} as Record<ContextualSectionId, ComponentCategorySummary>;
+  for (const meta of CONTEXTUAL_SECTIONS) {
+    summaries[meta.id] = {
+      id: meta.id,
+      actionOrdersCount: 0,
+      blockedOrdersCount: 0,
+      doneOrdersCount: 0,
+      pendingCount: 0,
+    };
+  }
+
+  for (const order of orders) {
+    if (order.status !== 'planning' && order.status !== 'in_progress') {
+      continue;
+    }
+    const grouped = groupOrderIntoContextualSections(
+      order.material_allocations,
+      order.follow_up_steps
+    );
+    for (const sec of grouped.sections) {
+      const target = summaries[sec.id];
+      const hasContent =
+        sec.bomTotalCount > 0 ||
+        sec.stepsTotalCount > 0 ||
+        (sec.id === 'raw_material_custom' && (order.batch_details?.length ?? 0) > 0);
+      if (!hasContent) continue;
+
+      if (sec.hasActionNeeded) {
+        target.actionOrdersCount += 1;
+        target.pendingCount += sec.bomPendingCount + sec.stepsPendingCount + sec.stepsNoCount;
+      } else {
+        target.doneOrdersCount += 1;
+      }
+      if (sec.stepsNoCount > 0) {
+        target.blockedOrdersCount += 1;
+      }
+    }
+  }
+
+  return summaries;
+}
+
+export function buildOrderComponentSlices(
+  orders: UnifiedProductionOrder[],
+  sectionId: ContextualSectionId,
+  filters: {
+    searchQuery?: string;
+    clientId?: string;
+    status?: ComponentCategoryStatusFilter;
+    includeArchived?: boolean;
+  } = {}
+): OrderComponentSlice[] {
+  const query = (filters.searchQuery ?? '').trim().toLowerCase();
+  const clientId = filters.clientId && filters.clientId !== 'all' ? filters.clientId : '';
+  const statusFilter = filters.status ?? 'all';
+  const includeArchived = filters.includeArchived ?? false;
+
+  const result: OrderComponentSlice[] = [];
+
+  for (const order of orders) {
+    if (!includeArchived && order.status !== 'planning' && order.status !== 'in_progress') {
+      continue;
+    }
+    if (clientId && order.client_id !== clientId) continue;
+
+    const grouped = groupOrderIntoContextualSections(
+      order.material_allocations,
+      order.follow_up_steps
+    );
+    const section = grouped.sections.find((s) => s.id === sectionId);
+    if (!section) continue;
+
+    const hasContent =
+      section.bomTotalCount > 0 ||
+      section.stepsTotalCount > 0 ||
+      sectionId === 'raw_material_custom';
+    if (!hasContent) continue;
+
+    if (statusFilter === 'action_needed' && !section.hasActionNeeded) continue;
+    if (statusFilter === 'blocked' && section.stepsNoCount === 0) continue;
+    if (statusFilter === 'done' && section.hasActionNeeded) continue;
+
+    if (query) {
+      const matchOrderNo = order.order_no.toLowerCase().includes(query);
+      const matchProduct = order.product_name.toLowerCase().includes(query);
+      const matchClientName = (order.client?.name ?? '').toLowerCase().includes(query);
+      const matchCompanyName = (order.client?.company_name ?? '').toLowerCase().includes(query);
+      const matchAlloc = section.allocations.some(
+        (a) =>
+          a.component_name.toLowerCase().includes(query) ||
+          (a.description ?? '').toLowerCase().includes(query) ||
+          matchesPrintingDetailsQuery(a.printing_details, query)
+      );
+      const matchStep = section.steps.some(
+        (s) =>
+          s.label.toLowerCase().includes(query) ||
+          (s.custom_message ?? '').toLowerCase().includes(query)
+      );
+      const matchBatch =
+        sectionId === 'raw_material_custom' &&
+        (order.batch_details ?? []).some(
+          (bd) =>
+            bd.fragrance_name.toLowerCase().includes(query) ||
+            (bd.party_name ?? '').toLowerCase().includes(query) ||
+            (bd.variants ?? []).some((v) => v.variant.toLowerCase().includes(query))
+        );
+
+      if (
+        !matchOrderNo &&
+        !matchProduct &&
+        !matchClientName &&
+        !matchCompanyName &&
+        !matchAlloc &&
+        !matchStep &&
+        !matchBatch
+      ) {
+        continue;
+      }
+    }
+
+    result.push({
+      order,
+      section,
+      orderConfirmedStatus: grouped.orderConfirmationStep?.status ?? 'pending',
+    });
+  }
+
+  return result;
+}
+
 export type UnifiedOrderKpis = {
   activeOrders: number;
   confirmedOrders: number;
@@ -531,7 +684,8 @@ export function filterUnifiedOrders(
       const matchBom = (order.material_allocations ?? []).some(
         (a) =>
           a.component_name.toLowerCase().includes(query) ||
-          (a.description ?? '').toLowerCase().includes(query)
+          (a.description ?? '').toLowerCase().includes(query) ||
+          matchesPrintingDetailsQuery(a.printing_details, query)
       );
       const matchStepNote = steps.some((s) =>
         (s.custom_message ?? '').toLowerCase().includes(query)
@@ -642,6 +796,10 @@ export function buildUnifiedOrdersCsvRows(
         ? `${alloc.inward_batch.batch_no} (${alloc.location ?? 'Raw Stock Bay A'})`
         : (alloc.location ?? '');
 
+      const specText = [formatPrintingSummary(alloc.printing_details), alloc.description ?? '']
+        .filter(Boolean)
+        .join(' — ');
+
       rows.push([
         sanitizeCsvCell(order.order_no),
         sanitizeCsvCell(order.status),
@@ -658,7 +816,7 @@ export function buildUnifiedOrdersCsvRows(
         sanitizeCsvCell(alloc.status),
         sanitizeCsvCell(alloc.qty || order.total_qty || 0),
         sanitizeCsvCell(alloc.qty_received ?? ''),
-        sanitizeCsvCell(alloc.description ?? ''),
+        sanitizeCsvCell(specText),
         sanitizeCsvCell(skuName),
         sanitizeCsvCell(vendorName),
         sanitizeCsvCell(batchOrLoc),
@@ -679,7 +837,7 @@ export function buildUnifiedOrdersCsvRows(
         sanitizeCsvCell(order.total_qty),
         sanitizeCsvCell(order.due_date ?? ''),
         'BATCH_DETAIL',
-        sanitizeCsvCell(sectionTitleMap.get('raw_material_custom') ?? 'Raw Material & Custom Components'),
+        sanitizeCsvCell(sectionTitleMap.get('raw_material_custom') ?? 'Batch Details & Custom'),
         sanitizeCsvCell(bd.fragrance_name),
         sanitizeCsvCell(bd.party_name ?? order.client?.name ?? ''),
         'RECORDED',

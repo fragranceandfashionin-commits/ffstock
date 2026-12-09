@@ -187,4 +187,36 @@ describe('OrderPrintSheet', () => {
     expect(screen.queryByText('Cap Status')).not.toBeInTheDocument();
     expect(screen.queryByText('Sticker Order Status')).not.toBeInTheDocument();
   });
+
+  it('renders structured printing_details breakdown on combined and job_card sheets', () => {
+    const order = makeOrder();
+    order.material_allocations = order.material_allocations.map((a) =>
+      a.component_name === 'Printing'
+        ? {
+            ...a,
+            printing_details: [
+              {
+                bottle_name: '100ml Amber Bottle',
+                variants: [
+                  { variant_name: '50ml', process: 'Gold Foil Stamping', qty: 400 },
+                  { variant_name: '100ml', process: 'Silk Screen White', qty: 600 },
+                ],
+              },
+            ],
+          }
+        : a
+    );
+
+    render(
+      <OrderPrintSheet
+        printJob={{ mode: 'job_card', order }}
+        suppliers={SUPPLIERS}
+        items={ITEMS}
+      />
+    );
+
+    expect(screen.getByText(/100ml Amber Bottle:/)).toBeInTheDocument();
+    expect(screen.getByText(/50ml — Gold Foil Stamping \(400\)/)).toBeInTheDocument();
+    expect(screen.getByText(/100ml — Silk Screen White \(600\)/)).toBeInTheDocument();
+  });
 });

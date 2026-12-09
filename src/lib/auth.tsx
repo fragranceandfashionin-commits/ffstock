@@ -151,31 +151,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .eq('id', userId)
           .maybeSingle();
 
-        const timeoutPromise = new Promise<{ data: null; error: null }>((resolve) =>
-          setTimeout(() => resolve({ data: null, error: null }), 4000)
+        const timeoutPromise = new Promise<{ data: null; error: { message: string; code: string } }>((resolve) =>
+          setTimeout(
+            () => resolve({ data: null, error: { message: 'Profile lookup timed out', code: 'PROFILE_TIMEOUT' } }),
+            5000
+          )
         );
 
         const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
 
         if (error && error.code !== 'PGRST116') {
           console.warn('Could not load user profile:', error);
+          // Fail closed to read-only viewer when database profile verification fails or times out
+          const fallbackName =
+            (typeof userMetadata?.display_name === 'string' ? userMetadata.display_name : null) ||
+            (email ? email.split('@')[0] : 'Factory Operator');
+          return {
+            id: userId,
+            email: email || null,
+            display_name: fallbackName,
+            role: 'viewer',
+            is_active: true,
+            created_at: new Date().toISOString(),
+          };
         }
 
         if (data && data.role) {
           return resolveEffectiveUserProfile(data as UserProfile);
         }
 
-        // Determine fallback role from user metadata or known email patterns
+        // Fail closed in production when user_profiles row is missing; only use email heuristics in DEV
         let derivedRole: UserRole = 'viewer';
-        if (typeof userMetadata?.role === 'string' && userMetadata.role in ROLE_DEFINITIONS) {
-          derivedRole = userMetadata.role as UserRole;
-        } else if (email?.toLowerCase().startsWith('admin@')) {
-          derivedRole = 'admin';
-        } else if (email) {
-          const matched = Object.keys(ROLE_DEFINITIONS).find(
-            (r) => r !== 'viewer' && email.toLowerCase().includes(r.replace('_', ''))
-          ) as UserRole | undefined;
-          if (matched) derivedRole = matched;
+        if (import.meta.env.DEV) {
+          if (typeof userMetadata?.role === 'string' && userMetadata.role in ROLE_DEFINITIONS) {
+            derivedRole = userMetadata.role as UserRole;
+          } else if (email?.toLowerCase().startsWith('admin@')) {
+            derivedRole = 'admin';
+          } else if (email) {
+            const matched = Object.keys(ROLE_DEFINITIONS).find(
+              (r) => r !== 'viewer' && email.toLowerCase().includes(r.replace('_', ''))
+            ) as UserRole | undefined;
+            if (matched) derivedRole = matched;
+          }
         }
 
         const derivedName =
@@ -222,18 +239,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let isMounted = true;
 
-    // Safety fallback: Never keep the workstation stuck in loading state for more than 1.5 seconds
+    // Last-resort safety fallback: never deadlock the workstation if auth promises hang
     const safetyTimer = setTimeout(() => {
       if (isMounted) {
         setLoading(false);
       }
-    }, 1500);
+    }, 10500);
 
     async function initAuth() {
       try {
         const sessionPromise = supabase.auth.getSession();
         const timeoutPromise = new Promise<{ data: { session: null } }>((resolve) =>
-          setTimeout(() => resolve({ data: { session: null } }), 1200)
+          setTimeout(() => resolve({ data: { session: null } }), 5000)
         );
         const { data: { session: currentSession } } = await Promise.race([sessionPromise, timeoutPromise]);
         if (!isMounted) return;
@@ -267,6 +284,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         console.warn('Auth initialization error:', err);
       } finally {
+        clearTimeout(safetyTimer);
         if (isMounted) setLoading(false);
       }
     }
@@ -308,18 +326,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadProfile]);
 
   const switchRole = useCallback((newRole: UserRole) => {
+    if (!import.meta.env.DEV) return;
     setRole(newRole);
-    if (import.meta.env.DEV) {
-      localStorage.setItem(DEV_MOCK_ROLE_KEY, newRole);
-      setProfile({
-        id: `dev-${newRole}`,
-        email: `${newRole}@factory.local`,
-        display_name: ROLE_DEFINITIONS[newRole].name,
-        role: newRole,
-        is_active: true,
-        created_at: new Date().toISOString(),
-      });
-    }
+    localStorage.setItem(DEV_MOCK_ROLE_KEY, newRole);
+    setProfile({
+      id: `dev-${newRole}`,
+      email: `${newRole}@factory.local`,
+      display_name: ROLE_DEFINITIONS[newRole].name,
+      role: newRole,
+      is_active: true,
+      created_at: new Date().toISOString(),
+    });
   }, []);
 
   const signIn = useCallback(async (email: string, password?: string) => {

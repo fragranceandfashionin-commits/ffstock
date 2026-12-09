@@ -12,6 +12,8 @@ export function checkRowLimitGuard(count: number | undefined, tableName: string)
   }
 }
 
+export type FetchPagedOrder = { column: string; ascending?: boolean };
+
 /**
  * Safely fetches rows from a Supabase table with transparent chunked pagination
  * (1,000 rows per chunk) to overcome PostgREST default max-rows truncation limits.
@@ -20,16 +22,21 @@ export async function fetchPagedRows<T = Record<string, unknown>>(
   tableName: string,
   options?: {
     select?: string;
-    order?: { column: string; ascending?: boolean };
+    order?: FetchPagedOrder | FetchPagedOrder[];
     eq?: { column: string; value: unknown };
+    notNull?: string;
     limit?: number;
   }
 ): Promise<T[]> {
   const selectClause = options?.select || '*';
-  const orderCol = options?.order?.column;
-  const ascending = options?.order?.ascending ?? true;
+  const orders = options?.order
+    ? Array.isArray(options.order)
+      ? options.order
+      : [options.order]
+    : [];
   const eqCol = options?.eq?.column;
   const eqVal = options?.eq?.value;
+  const notNullCol = options?.notNull;
   const maxRows = options?.limit || QUERY_SAFETY_LIMIT;
 
   const PAGE_SIZE = 1000;
@@ -40,11 +47,14 @@ export async function fetchPagedRows<T = Record<string, unknown>>(
     const to = Math.min(from + PAGE_SIZE - 1, maxRows - 1);
     let query = supabase.from(tableName).select(selectClause).range(from, to);
 
-    if (orderCol) {
-      query = query.order(orderCol, { ascending });
+    for (const ord of orders) {
+      query = query.order(ord.column, { ascending: ord.ascending ?? true });
     }
     if (eqCol && eqVal !== undefined) {
       query = query.eq(eqCol, eqVal);
+    }
+    if (notNullCol) {
+      query = query.not(notNullCol, 'is', null);
     }
 
     const { data, error } = await query;

@@ -41,17 +41,25 @@ import type {
   OrderBatchDetail,
   OrderBatchDetailVariant,
   OrderFollowUpStep,
+  PrintingBottleEntry,
   ProductionOrder,
   Supplier,
   UnifiedProductionOrder,
 } from '@/lib/types/database';
 import { getErrorMessage } from '@/lib/utils';
-import { isServiceComponent, sortAllocations } from './orderBomUtils';
+import {
+  isServiceComponent,
+  normalizePrintingDetails,
+  serializePrintingDetails,
+  sortAllocations,
+  sumPrintingDetailsQty,
+} from './orderBomUtils';
 import { sortBatchDetails } from './orderContextualSections';
 
 export type AllocationDraftOverride = {
   qty?: number;
   description?: string | null;
+  printing_details?: PrintingBottleEntry[] | null;
   timeline?: string | null;
   location?: string | null;
 };
@@ -192,15 +200,22 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           return;
         }
 
-        // Gated fallback provisioning for unseeded active orders on non-silent loads
+        // Gated fallback provisioning for unseeded or partially-seeded active orders on non-silent loads
         let finalOrders = ordersData;
         if (!isSilent && canEditFollowUps) {
-          const missingActive = ordersData.filter(
-            (o) =>
-              (o.status === 'planning' || o.status === 'in_progress') &&
-              (o.follow_up_steps?.length ?? 0) === 0 &&
-              !attemptedInitOrderIdsRef.current.has(o.id)
-          );
+          const activeStageKeys = stagesData
+            .filter((s) => s.is_active)
+            .map((s) => s.step_key);
+
+          const missingActive = ordersData.filter((o) => {
+            if (o.status !== 'planning' && o.status !== 'in_progress') return false;
+            if (attemptedInitOrderIdsRef.current.has(o.id)) return false;
+            const existingSteps = o.follow_up_steps ?? [];
+            if (existingSteps.length === 0) return true;
+            if (activeStageKeys.length === 0) return false;
+            const existingKeys = new Set(existingSteps.map((st) => st.step_key));
+            return activeStageKeys.some((key) => !existingKeys.has(key));
+          });
 
           if (missingActive.length > 0) {
             missingActive.forEach((o) => attemptedInitOrderIdsRef.current.add(o.id));
@@ -554,7 +569,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     async (
       allocationId: string,
       field: keyof MaterialAllocation,
-      value: string | number | null
+      value: string | number | PrintingBottleEntry[] | null
     ): Promise<boolean> => {
       if (!canEditOrders) {
         toast.error('Permission denied: You do not have permission to modify order allocations.');
@@ -570,25 +585,50 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       }
 
       const targetAlloc = targetOrder?.material_allocations.find((a) => a.id === allocationId);
-      const prevVal = targetAlloc ? targetAlloc[field] : undefined;
       const fieldKey = `${allocationId}:${String(field)}`;
+
+      let updatePayload: Partial<MaterialAllocation>;
+      let rollbackPatch: Partial<MaterialAllocation>;
+      let trackedTarget: unknown = value;
+
+      if (field === 'printing_details') {
+        const normalizedDetails = normalizePrintingDetails(
+          Array.isArray(value) ? (value as PrintingBottleEntry[]) : []
+        );
+        const derivedQty = sumPrintingDetailsQty(normalizedDetails);
+        updatePayload =
+          derivedQty > 0
+            ? { printing_details: normalizedDetails, qty: derivedQty }
+            : { printing_details: normalizedDetails };
+        rollbackPatch = {
+          printing_details: targetAlloc?.printing_details ?? [],
+          qty: targetAlloc?.qty,
+        };
+        trackedTarget = serializePrintingDetails(normalizedDetails);
+      } else {
+        updatePayload = { [field]: value } as Partial<MaterialAllocation>;
+        rollbackPatch = {
+          [field]: targetAlloc ? targetAlloc[field] : undefined,
+        } as Partial<MaterialAllocation>;
+      }
+
       if (!inflightBaselineRef.current.has(fieldKey)) {
-        inflightBaselineRef.current.set(fieldKey, prevVal);
+        inflightBaselineRef.current.set(fieldKey, rollbackPatch);
       }
       const seq = (allocFieldSeqRef.current.get(fieldKey) ?? 0) + 1;
       allocFieldSeqRef.current.set(fieldKey, seq);
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
-      inFlightFieldTargetRef.current.set(fieldKey, value);
-      patchAllocationField(allocationId, { [field]: value } as Partial<MaterialAllocation>);
+      inFlightFieldTargetRef.current.set(fieldKey, trackedTarget);
+      patchAllocationField(allocationId, updatePayload);
 
       const promise = (async (): Promise<boolean> => {
         try {
           if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-            throw new Error('Workstation is offline. Reconnect before modifying BOM details.');
+            throw new Error('Workstation is offline. Reconnect before modifying material details.');
           }
-          await updateMaterialAllocation(allocationId, { [field]: value });
+          await updateMaterialAllocation(allocationId, updatePayload);
           if (!isMountedRef.current) return false;
           if (allocFieldSeqRef.current.get(fieldKey) === seq) {
             inflightBaselineRef.current.delete(fieldKey);
@@ -597,11 +637,11 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         } catch (err) {
           if (!isMountedRef.current) return false;
           if (allocFieldSeqRef.current.get(fieldKey) === seq) {
-            const rollbackVal = inflightBaselineRef.current.has(fieldKey)
-              ? inflightBaselineRef.current.get(fieldKey)
-              : prevVal;
+            const baselinePatch = inflightBaselineRef.current.has(fieldKey)
+              ? (inflightBaselineRef.current.get(fieldKey) as Partial<MaterialAllocation>)
+              : rollbackPatch;
             inflightBaselineRef.current.delete(fieldKey);
-            patchAllocationField(allocationId, { [field]: rollbackVal } as Partial<MaterialAllocation>);
+            patchAllocationField(allocationId, baselinePatch);
           }
           toast.error(getErrorMessage(err, 'Failed to update allocation'));
           return false;
@@ -862,22 +902,48 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       let nextAlloc = { ...alloc };
 
       const commitOrAwaitField = async (
-        field: 'description' | 'qty' | 'location' | 'timeline',
-        desiredVal: string | number | null,
-        currentSavedVal: string | number | null
+        field: 'description' | 'qty' | 'location' | 'timeline' | 'printing_details',
+        desiredVal: string | number | PrintingBottleEntry[] | null,
+        currentSavedVal: string | number | PrintingBottleEntry[] | null
       ): Promise<boolean> => {
         const fieldKey = `${alloc.id}:${field}`;
         const inFlightPromise = inFlightFieldPromiseRef.current.get(fieldKey);
         const inFlightTarget = inFlightFieldTargetRef.current.get(fieldKey);
+        const targetComparable =
+          field === 'printing_details'
+            ? serializePrintingDetails(desiredVal as PrintingBottleEntry[] | null)
+            : desiredVal;
+        const currentComparable =
+          field === 'printing_details'
+            ? serializePrintingDetails(currentSavedVal as PrintingBottleEntry[] | null)
+            : currentSavedVal;
 
-        if (inFlightPromise && inFlightTarget === desiredVal) {
+        if (inFlightPromise && inFlightTarget === targetComparable) {
           return await inFlightPromise;
         }
-        if (desiredVal === currentSavedVal) {
+        if (targetComparable === currentComparable) {
           return true;
         }
         return await handleAllocationFieldChange(alloc.id, field, desiredVal);
       };
+
+      let flushedPrinting = false;
+      if (drafts.printing_details !== undefined) {
+        const normalizedDetails = normalizePrintingDetails(drafts.printing_details);
+        const ok = await commitOrAwaitField(
+          'printing_details',
+          normalizedDetails,
+          alloc.printing_details ?? []
+        );
+        if (!ok) return { ok: false, alloc: nextAlloc };
+        const derivedQty = sumPrintingDetailsQty(normalizedDetails);
+        nextAlloc = {
+          ...nextAlloc,
+          printing_details: normalizedDetails,
+          ...(derivedQty > 0 ? { qty: derivedQty } : {}),
+        };
+        flushedPrinting = derivedQty > 0;
+      }
 
       if (drafts.description !== undefined) {
         const normalizedDesc = drafts.description?.trim() || null;
@@ -886,7 +952,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         nextAlloc = { ...nextAlloc, description: normalizedDesc };
       }
 
-      if (drafts.qty !== undefined && drafts.qty > 0) {
+      if (!flushedPrinting && drafts.qty !== undefined && drafts.qty > 0) {
         const ok = await commitOrAwaitField('qty', drafts.qty, alloc.qty ?? null);
         if (!ok) return { ok: false, alloc: nextAlloc };
         nextAlloc = { ...nextAlloc, qty: drafts.qty };
@@ -1223,6 +1289,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           source: sourceAlloc.source,
           qty: sourceAlloc.qty || order?.total_qty || 0,
           description: null,
+          printing_details: [],
           location: sourceAlloc.location || 'Raw Stock Bay A',
         });
         if (!isMountedRef.current) return;
@@ -1659,7 +1726,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
                   notes: updated.notes,
                   material_allocations: payload.syncPendingBomQty
                     ? o.material_allocations.map((a) =>
-                        a.status === 'pending' ? { ...a, qty: updated.total_qty } : a
+                        a.status === 'pending' && !(a.printing_details && a.printing_details.length > 0)
+                          ? { ...a, qty: updated.total_qty }
+                          : a
                       )
                     : o.material_allocations,
                 }
@@ -1668,7 +1737,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         );
         toast.success(
           payload.syncPendingBomQty
-            ? `Updated order ${updated.order_no} & synced pending BOM quantities`
+            ? `Updated order ${updated.order_no} & synced pending material quantities`
             : `Updated order ${updated.order_no}`
         );
         pendingSilentReloadRef.current = true;
@@ -1786,7 +1855,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         setPinnedOrderId(undefined);
         hasInitializedExpansionRef.current = true;
         setExpandedOrderIds(new Set([cloned.id]));
-        toast.success(`Order cloned as ${cloned.order_no} with all BOM rows reset to pending.`);
+        toast.success(`Order cloned as ${cloned.order_no} with all material rows reset to pending.`);
         release();
         await loadData(false);
         return cloned;

@@ -304,8 +304,9 @@ export function InwardStockModal({
     }
 
     if (imageFile) {
-      if (!imageFile.type.startsWith('image/')) {
-        setError('Please choose a valid image file (jpg, png, webp).');
+      const mimeType = imageFile.type.toLowerCase();
+      if (!mimeType.startsWith('image/') || mimeType === 'image/svg+xml') {
+        setError('Please choose a valid raster image file (jpg, png, webp, gif).');
         return;
       }
       if (imageFile.size > MAX_IMAGE_BYTES) {

@@ -1,13 +1,17 @@
 import { supabase } from '../supabase';
 import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import type { Item, ItemStockReceipt } from '../types/database';
-import { QUERY_SAFETY_LIMIT, checkRowLimitGuard } from './core';
+import { fetchPagedRows } from './core';
 
 export async function fetchItems(): Promise<Item[]> {
   return fetchWithCache('items', async () => {
-    const { data, error } = await supabase.from('items').select('*').order('name');
-    if (error) throw error;
-    return (data ?? []) as Item[];
+    return await fetchPagedRows<Item>('items', {
+      select: '*',
+      order: [
+        { column: 'name', ascending: true },
+        { column: 'id', ascending: true },
+      ],
+    });
   }, CACHE_TTL.ITEMS);
 }
 
@@ -181,16 +185,14 @@ export async function updateItem(
 export async function fetchItemStockReceipts(): Promise<ItemStockReceipt[]> {
   return fetchWithCache('item_stock_receipts', async () => {
     try {
-      const { data, error } = await supabase
-        .from('item_stock_receipts')
-        .select('*, item:items(*), supplier:suppliers(*)')
-        .order('received_on', { ascending: false })
-        .order('created_at', { ascending: false })
-        .limit(QUERY_SAFETY_LIMIT);
-      if (!error && data) {
-        checkRowLimitGuard(data.length, 'item_stock_receipts');
-        return data as ItemStockReceipt[];
-      }
+      return await fetchPagedRows<ItemStockReceipt>('item_stock_receipts', {
+        select: '*, item:items(*), supplier:suppliers(*)',
+        order: [
+          { column: 'received_on', ascending: false },
+          { column: 'created_at', ascending: false },
+          { column: 'id', ascending: false },
+        ],
+      });
     } catch {
       // Graceful fallback if table does not exist yet
     }

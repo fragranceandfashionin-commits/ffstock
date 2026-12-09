@@ -1,12 +1,17 @@
 import { supabase } from '../supabase';
 import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import type { Supplier, ExtendedSupplier } from '../types/database';
+import { fetchPagedRows } from './core';
 
 export async function fetchSuppliers(): Promise<Supplier[]> {
   return fetchWithCache('suppliers', async () => {
-    const { data, error } = await supabase.from('suppliers').select('*').order('name');
-    if (error) throw error;
-    return data ?? [];
+    return await fetchPagedRows<Supplier>('suppliers', {
+      select: '*',
+      order: [
+        { column: 'name', ascending: true },
+        { column: 'id', ascending: true },
+      ],
+    });
   }, CACHE_TTL.SUPPLIERS);
 }
 

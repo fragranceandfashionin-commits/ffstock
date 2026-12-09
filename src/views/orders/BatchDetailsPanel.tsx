@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, Droplets, Plus, Save, Trash2, X } from 'lucide-react';
+import { Check, Droplets, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui';
 import type {
   Item,
@@ -7,6 +7,7 @@ import type {
   OrderBatchDetailVariant,
   UnifiedProductionOrder,
 } from '@/lib/types/database';
+import { useMediaQuery } from '@/lib/useMediaQuery';
 import { classNames, formatDate } from '@/lib/utils';
 import { PRESET_SIZES } from './orderBomUtils';
 import { sortBatchDetails } from './orderContextualSections';
@@ -15,6 +16,7 @@ export type BatchDetailsPanelProps = {
   order: UnifiedProductionOrder;
   items: Item[];
   isReadOnly: boolean;
+  isDesktopLayout?: boolean;
   onAddBatchDetail: (
     orderId: string,
     payload: {
@@ -103,7 +105,156 @@ function serializeVariants(variants: OrderBatchDetailVariant[]): string {
   return JSON.stringify(variants.map((v) => ({ variant: v.variant.trim(), qty: Number(v.qty) })));
 }
 
-type PersistedBatchCardProps = {
+function sumDraftVariantQty(variants: DraftVariantInput[]): number {
+  return variants.reduce((sum, v) => {
+    const n = Number(v.qty);
+    return sum + (Number.isInteger(n) && n > 0 ? n : 0);
+  }, 0);
+}
+
+function applyQuickSizeToDrafts(
+  variants: DraftVariantInput[],
+  size: string
+): DraftVariantInput[] {
+  const emptyIdx = variants.findIndex((v) => !v.variant.trim());
+  if (emptyIdx >= 0) {
+    return variants.map((vr, idx) => (idx === emptyIdx ? { ...vr, variant: size } : vr));
+  }
+  return [...variants, { key: makeDraftVariantKey(), variant: size, qty: '' }];
+}
+
+type VariantRowsEditorProps = {
+  variants: DraftVariantInput[];
+  quickSizeOptions: string[];
+  isReadOnly?: boolean;
+  labelAriaPrefix: string;
+  qtyAriaPrefix: string;
+  removeAriaPrefix: string;
+  onLabelChange: (index: number, value: string) => void;
+  onQtyChange: (index: number, value: string) => void;
+  onAddRow: () => void;
+  onQuickSize: (size: string) => void;
+  onRemoveRow: (index: number) => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  extraActions?: React.ReactNode;
+};
+
+/**
+ * Horizontal wrapping inline variant & quantity chip editor reused by
+ * both persisted fragrance rows and unsaved new fragrance drafts.
+ */
+function VariantRowsEditor({
+  variants,
+  quickSizeOptions,
+  isReadOnly = false,
+  labelAriaPrefix,
+  qtyAriaPrefix,
+  removeAriaPrefix,
+  onLabelChange,
+  onQtyChange,
+  onAddRow,
+  onQuickSize,
+  onRemoveRow,
+  onFocus,
+  onBlur,
+  onKeyDown,
+  extraActions,
+}: VariantRowsEditorProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {variants.map((vRow, vIdx) => (
+        <div
+          key={vRow.key}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50/75 p-0.5"
+        >
+          <input
+            type="text"
+            maxLength={60}
+            disabled={isReadOnly}
+            value={vRow.variant}
+            aria-label={`${labelAriaPrefix} ${vIdx + 1}`}
+            placeholder="Size (50ml)"
+            onFocus={onFocus}
+            onChange={(e) => onLabelChange(vIdx, e.target.value)}
+            onBlur={onBlur}
+            onKeyDown={onKeyDown}
+            className={classNames(
+              'w-20 sm:w-24 rounded-md border border-slate-200 px-1.5 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[34px] lg:min-h-0',
+              isReadOnly ? 'bg-slate-50 text-slate-600 cursor-not-allowed' : 'bg-white'
+            )}
+          />
+
+          <input
+            type="number"
+            min="1"
+            step="1"
+            disabled={isReadOnly}
+            value={vRow.qty}
+            aria-label={`${qtyAriaPrefix} ${vIdx + 1}`}
+            placeholder="Qty"
+            onFocus={onFocus}
+            onChange={(e) => onQtyChange(vIdx, e.target.value)}
+            onBlur={onBlur}
+            onKeyDown={onKeyDown}
+            className={classNames(
+              'w-16 sm:w-20 rounded-md border border-slate-200 px-1.5 py-1 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[34px] lg:min-h-0',
+              isReadOnly ? 'bg-slate-50 text-slate-600 cursor-not-allowed' : 'bg-white'
+            )}
+          />
+
+          {!isReadOnly && variants.length > 1 && (
+            <button
+              type="button"
+              onClick={() => onRemoveRow(vIdx)}
+              className="min-w-[28px] min-h-[28px] lg:min-w-0 lg:min-h-0 p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer flex items-center justify-center"
+              title="Remove variant row"
+              aria-label={`${removeAriaPrefix} ${vIdx + 1}`}
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      ))}
+
+      {!isReadOnly && (
+        <>
+          <button
+            type="button"
+            onClick={onAddRow}
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer min-h-[34px] lg:min-h-0 whitespace-nowrap"
+          >
+            <Plus className="h-3 w-3" />
+            Add Variant
+          </button>
+
+          {quickSizeOptions.map((sz) => {
+            const alreadyAdded = variants.some(
+              (v) => v.variant.trim().toLowerCase() === sz.toLowerCase()
+            );
+            if (alreadyAdded) return null;
+            return (
+              <button
+                key={sz}
+                type="button"
+                onClick={() => onQuickSize(sz)}
+                className="text-[11px] px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer whitespace-nowrap min-h-[30px] lg:min-h-0"
+              >
+                + {sz}
+              </button>
+            );
+          })}
+
+          {extraActions}
+        </>
+      )}
+    </div>
+  );
+}
+
+type PersistedBatchRowProps = {
+  layout: 'table' | 'card';
   orderId: string;
   index: number;
   row: OrderBatchDetail;
@@ -114,7 +265,8 @@ type PersistedBatchCardProps = {
   onDeleteBatchDetail: BatchDetailsPanelProps['onDeleteBatchDetail'];
 };
 
-function PersistedBatchCard({
+function PersistedBatchRow({
+  layout,
   orderId,
   index,
   row,
@@ -123,7 +275,7 @@ function PersistedBatchCard({
   isReadOnly,
   onUpdateBatchDetail,
   onDeleteBatchDetail,
-}: PersistedBatchCardProps) {
+}: PersistedBatchRowProps) {
   const savedFragrance = row.fragrance_name ?? '';
   const savedParty = row.party_name ?? '';
   const savedVariants = useMemo(() => row.variants ?? [], [row.variants]);
@@ -142,6 +294,7 @@ function PersistedBatchCard({
 
   const focusedFieldRef = useRef<'fragrance' | 'party' | 'variants' | null>(null);
   const skipBlurRef = useRef(false);
+  const isDeletedRef = useRef(false);
   const savedTimerRef = useRef<number | null>(null);
   const lastSyncedRef = useRef({
     fragrance: savedFragrance,
@@ -175,7 +328,7 @@ function PersistedBatchCard({
         window.clearTimeout(savedTimerRef.current);
       }
       const cur = latestRef.current;
-      if (cur.isReadOnly) return;
+      if (cur.isReadOnly || isDeletedRef.current) return;
 
       const patch: Partial<Pick<OrderBatchDetail, 'fragrance_name' | 'party_name' | 'variants'>> = {};
       const trimmedFrag = cur.draftFragrance.trim();
@@ -320,362 +473,327 @@ function PersistedBatchCard({
     return serializeVariants(check.variants) !== lastSyncedRef.current.variantsKey;
   })();
 
-  const liveTotal = draftVariants.reduce((sum, v) => {
-    const n = Number(v.qty);
-    return sum + (Number.isInteger(n) && n > 0 ? n : 0);
-  }, 0);
+  const liveTotal = sumDraftVariantQty(draftVariants);
 
-  return (
-    <div className="rounded-xl border border-indigo-200/80 bg-white p-3.5 shadow-2xs space-y-2.5">
-      {/* Row 1: Fragrance Name */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-center">
-        <div className="lg:col-span-2 flex items-center gap-2">
-          <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-indigo-50 text-[10px] font-bold text-indigo-700 border border-indigo-200">
-            {index + 1}
-          </span>
-          <label
-            htmlFor={`bd-frag-${row.id}`}
-            className="text-[11px] font-bold uppercase tracking-wider text-slate-600"
+  const auditTitle = row.updated_by
+    ? `Updated by ${row.updated_by} • ${formatDate(row.updated_at)}`
+    : undefined;
+
+  const fragranceInput = (
+    <input
+      id={layout === 'card' ? `bd-frag-${row.id}` : undefined}
+      type="text"
+      list={datalistId}
+      maxLength={120}
+      disabled={isReadOnly}
+      value={draftFragrance}
+      aria-label={`Fragrance name #${index + 1}`}
+      placeholder="e.g. Royal Oud Extrait"
+      onFocus={() => {
+        focusedFieldRef.current = 'fragrance';
+      }}
+      onChange={(e) => {
+        setJustSaved(false);
+        setFragranceError(null);
+        setDraftFragrance(e.target.value);
+      }}
+      onBlur={() => {
+        if (skipBlurRef.current) {
+          skipBlurRef.current = false;
+          focusedFieldRef.current = null;
+          return;
+        }
+        void commitFragrance();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          void commitFragrance();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          skipBlurRef.current = true;
+          setFragranceError(null);
+          setDraftFragrance(lastSyncedRef.current.fragrance);
+          (e.currentTarget as HTMLInputElement).blur();
+        }
+      }}
+      className={classNames(
+        'w-full rounded-lg border px-2 py-1 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0',
+        fragranceError ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200 bg-white',
+        isReadOnly && 'bg-slate-50 text-slate-600 cursor-not-allowed'
+      )}
+    />
+  );
+
+  const partyInput = (
+    <input
+      id={layout === 'card' ? `bd-party-${row.id}` : undefined}
+      type="text"
+      maxLength={120}
+      disabled={isReadOnly}
+      value={draftParty}
+      aria-label={`Party name for ${row.fragrance_name}`}
+      placeholder="Client / party / sub-brand"
+      onFocus={() => {
+        focusedFieldRef.current = 'party';
+      }}
+      onChange={(e) => {
+        setJustSaved(false);
+        setDraftParty(e.target.value);
+      }}
+      onBlur={() => {
+        if (skipBlurRef.current) {
+          skipBlurRef.current = false;
+          focusedFieldRef.current = null;
+          return;
+        }
+        void commitParty();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          void commitParty();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          skipBlurRef.current = true;
+          setDraftParty(lastSyncedRef.current.party);
+          (e.currentTarget as HTMLInputElement).blur();
+        }
+      }}
+      className={classNames(
+        'w-full rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0',
+        isReadOnly ? 'bg-slate-50 text-slate-600 cursor-not-allowed' : 'bg-white'
+      )}
+    />
+  );
+
+  const variantsEditor = (
+    <VariantRowsEditor
+      variants={draftVariants}
+      quickSizeOptions={quickSizeOptions}
+      isReadOnly={isReadOnly}
+      labelAriaPrefix="Variant label"
+      qtyAriaPrefix="Variant quantity"
+      removeAriaPrefix="Remove variant row"
+      onFocus={() => {
+        focusedFieldRef.current = 'variants';
+      }}
+      onLabelChange={(vIdx, val) => {
+        setVariantError(null);
+        setJustSaved(false);
+        setDraftVariants((prev) =>
+          prev.map((vr, i) => (i === vIdx ? { ...vr, variant: val } : vr))
+        );
+      }}
+      onQtyChange={(vIdx, val) => {
+        setVariantError(null);
+        setJustSaved(false);
+        setDraftVariants((prev) =>
+          prev.map((vr, i) => (i === vIdx ? { ...vr, qty: val } : vr))
+        );
+      }}
+      onBlur={() => {
+        if (skipBlurRef.current) {
+          skipBlurRef.current = false;
+          focusedFieldRef.current = null;
+          return;
+        }
+        const hasIncomplete = draftVariants.some((vr) => !vr.variant.trim() || !vr.qty.trim());
+        if (!hasIncomplete) {
+          void commitVariants(draftVariants);
+        } else {
+          focusedFieldRef.current = null;
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          void commitVariants(draftVariants);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          skipBlurRef.current = true;
+          setVariantError(null);
+          setDraftVariants(toDraftVariantInputs(savedVariants));
+          (e.currentTarget as HTMLInputElement).blur();
+        }
+      }}
+      onAddRow={() => {
+        setVariantError(null);
+        setDraftVariants((prev) => [
+          ...prev,
+          { key: makeDraftVariantKey(), variant: '', qty: '' },
+        ]);
+      }}
+      onQuickSize={(sz) => {
+        setVariantError(null);
+        setDraftVariants((prev) => applyQuickSizeToDrafts(prev, sz));
+      }}
+      onRemoveRow={(vIdx) => {
+        const next = draftVariants.filter((_, i) => i !== vIdx);
+        setDraftVariants(next);
+        setVariantError(null);
+        if (validateVariantsList(next).ok) {
+          void commitVariants(next);
+        }
+      }}
+      extraActions={
+        layout === 'card' && hasUnsavedVariants ? (
+          <button
+            type="button"
+            disabled={saving}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void commitVariants(draftVariants)}
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800 transition cursor-pointer disabled:opacity-50"
           >
-            Fragrance
-          </label>
-        </div>
-        <div className="lg:col-span-9">
-          <input
-            id={`bd-frag-${row.id}`}
-            type="text"
-            list={datalistId}
-            maxLength={120}
-            disabled={isReadOnly}
-            value={draftFragrance}
-            aria-label={`Fragrance name #${index + 1}`}
-            placeholder="e.g. Royal Oud Extrait"
-            onFocus={() => {
-              focusedFieldRef.current = 'fragrance';
-            }}
-            onChange={(e) => {
-              setJustSaved(false);
-              setFragranceError(null);
-              setDraftFragrance(e.target.value);
-            }}
-            onBlur={() => {
-              if (skipBlurRef.current) {
-                skipBlurRef.current = false;
-                focusedFieldRef.current = null;
-                return;
-              }
-              void commitFragrance();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void commitFragrance();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                skipBlurRef.current = true;
-                setFragranceError(null);
-                setDraftFragrance(lastSyncedRef.current.fragrance);
-                (e.currentTarget as HTMLInputElement).blur();
-              }
-            }}
-            className={classNames(
-              'w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0',
-              fragranceError ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200 bg-white',
-              isReadOnly && 'bg-slate-50 text-slate-600 cursor-not-allowed'
+            <Save className="h-3 w-3" />
+            <span>{saving ? 'Saving…' : 'Save Variants'}</span>
+          </button>
+        ) : null
+      }
+    />
+  );
+
+  const deleteButton = !isReadOnly ? (
+    <button
+      type="button"
+      disabled={deleting}
+      onClick={() => {
+        isDeletedRef.current = true;
+        setDeleting(true);
+        void onDeleteBatchDetail(orderId, row.id)
+          .then((ok) => {
+            if (!ok) isDeletedRef.current = false;
+          })
+          .finally(() => setDeleting(false));
+      }}
+      className="min-w-[36px] min-h-[36px] lg:min-w-0 lg:min-h-0 p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer flex items-center justify-center shrink-0"
+      title={`Remove fragrance ${row.fragrance_name}`}
+      aria-label={`Remove fragrance ${row.fragrance_name}`}
+    >
+      <Trash2 className="h-3.5 w-3.5" />
+    </button>
+  ) : null;
+
+  if (layout === 'card') {
+    return (
+      <div className="rounded-xl border border-indigo-200/80 bg-white p-3 shadow-2xs space-y-2.5">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-indigo-50 text-[10px] font-bold text-indigo-700 border border-indigo-200">
+              {index + 1}
+            </span>
+            <span className="text-[11px] font-mono font-bold text-indigo-700">
+              Subtotal: {liveTotal.toLocaleString()}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {saving && <span className="text-[11px] text-indigo-600 font-semibold">Saving…</span>}
+            {!saving && justSaved && (
+              <span className="inline-flex items-center gap-0.5 text-[11px] text-emerald-700 font-semibold">
+                <Check className="h-3 w-3" /> Saved
+              </span>
             )}
-          />
-          {fragranceError && <p className="text-[11px] text-rose-600 mt-0.5">{fragranceError}</p>}
+            {deleteButton}
+          </div>
         </div>
-        <div className="lg:col-span-1 flex items-center justify-end">
-          {!isReadOnly && (
-            <button
-              type="button"
-              disabled={deleting}
-              onClick={() => {
-                setDeleting(true);
-                void onDeleteBatchDetail(orderId, row.id).finally(() => setDeleting(false));
-              }}
-              className="min-w-[36px] min-h-[36px] lg:min-w-0 lg:min-h-0 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer flex items-center justify-center"
-              title={`Remove fragrance ${row.fragrance_name}`}
-              aria-label={`Remove fragrance ${row.fragrance_name}`}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div>
+            <label
+              htmlFor={`bd-frag-${row.id}`}
+              className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1"
             >
-              <Trash2 className="h-4 w-4" />
-            </button>
-          )}
+              Fragrance
+            </label>
+            {fragranceInput}
+            {fragranceError && <p className="text-[11px] text-rose-600 mt-0.5">{fragranceError}</p>}
+          </div>
+          <div>
+            <label
+              htmlFor={`bd-party-${row.id}`}
+              className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+            >
+              Party Name
+            </label>
+            {partyInput}
+          </div>
         </div>
-      </div>
 
-      {/* Row 2: Party Name */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-center">
-        <div className="lg:col-span-2">
-          <label
-            htmlFor={`bd-party-${row.id}`}
-            className="text-[11px] font-bold uppercase tracking-wider text-slate-600"
-          >
-            Party Name
-          </label>
-        </div>
-        <div className="lg:col-span-10">
-          <input
-            id={`bd-party-${row.id}`}
-            type="text"
-            maxLength={120}
-            disabled={isReadOnly}
-            value={draftParty}
-            aria-label={`Party name for ${row.fragrance_name}`}
-            placeholder="Client / party / sub-brand name"
-            onFocus={() => {
-              focusedFieldRef.current = 'party';
-            }}
-            onChange={(e) => {
-              setJustSaved(false);
-              setDraftParty(e.target.value);
-            }}
-            onBlur={() => {
-              if (skipBlurRef.current) {
-                skipBlurRef.current = false;
-                focusedFieldRef.current = null;
-                return;
-              }
-              void commitParty();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void commitParty();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                skipBlurRef.current = true;
-                setDraftParty(lastSyncedRef.current.party);
-                (e.currentTarget as HTMLInputElement).blur();
-              }
-            }}
-            className={classNames(
-              'w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0',
-              isReadOnly ? 'bg-slate-50 text-slate-600 cursor-not-allowed' : 'bg-white'
-            )}
-          />
-        </div>
-      </div>
-
-      {/* Row 3: Quantity & Variants Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-start pt-1 border-t border-slate-100">
-        <div className="lg:col-span-2 pt-1">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
+        <div className="space-y-1.5 pt-1 border-t border-slate-100">
+          <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
             Qty &amp; Variants
           </span>
-          <span className="text-[11px] font-mono font-bold text-indigo-700">
-            Subtotal: {liveTotal.toLocaleString()}
-          </span>
-        </div>
-
-        <div className="lg:col-span-10 space-y-2">
-          {draftVariants.map((vRow, vIdx) => (
-            <div key={vRow.key} className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                maxLength={60}
-                disabled={isReadOnly}
-                value={vRow.variant}
-                aria-label={`Variant label ${vIdx + 1} for ${row.fragrance_name}`}
-                placeholder="Variant / Size (e.g. 50ml)"
-                onFocus={() => {
-                  focusedFieldRef.current = 'variants';
-                }}
-                onChange={(e) => {
-                  setVariantError(null);
-                  setJustSaved(false);
-                  const val = e.target.value;
-                  setDraftVariants((prev) =>
-                    prev.map((vr, i) => (i === vIdx ? { ...vr, variant: val } : vr))
-                  );
-                }}
-                onBlur={() => {
-                  if (skipBlurRef.current) {
-                    skipBlurRef.current = false;
-                    focusedFieldRef.current = null;
-                    return;
-                  }
-                  const hasIncomplete = draftVariants.some((vr) => !vr.variant.trim() || !vr.qty.trim());
-                  if (!hasIncomplete) {
-                    void commitVariants(draftVariants);
-                  } else {
-                    focusedFieldRef.current = null;
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void commitVariants(draftVariants);
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    skipBlurRef.current = true;
-                    setVariantError(null);
-                    setDraftVariants(toDraftVariantInputs(savedVariants));
-                    (e.currentTarget as HTMLInputElement).blur();
-                  }
-                }}
-                className={classNames(
-                  'w-36 sm:w-44 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0',
-                  isReadOnly ? 'bg-slate-50 text-slate-600 cursor-not-allowed' : 'bg-white'
-                )}
-              />
-
-              <input
-                type="number"
-                min="1"
-                step="1"
-                disabled={isReadOnly}
-                value={vRow.qty}
-                aria-label={`Variant quantity ${vIdx + 1} for ${row.fragrance_name}`}
-                placeholder="Qty"
-                onFocus={() => {
-                  focusedFieldRef.current = 'variants';
-                }}
-                onChange={(e) => {
-                  setVariantError(null);
-                  setJustSaved(false);
-                  const val = e.target.value;
-                  setDraftVariants((prev) =>
-                    prev.map((vr, i) => (i === vIdx ? { ...vr, qty: val } : vr))
-                  );
-                }}
-                onBlur={() => {
-                  if (skipBlurRef.current) {
-                    skipBlurRef.current = false;
-                    focusedFieldRef.current = null;
-                    return;
-                  }
-                  const hasIncomplete = draftVariants.some((vr) => !vr.variant.trim() || !vr.qty.trim());
-                  if (!hasIncomplete) {
-                    void commitVariants(draftVariants);
-                  } else {
-                    focusedFieldRef.current = null;
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void commitVariants(draftVariants);
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    skipBlurRef.current = true;
-                    setVariantError(null);
-                    setDraftVariants(toDraftVariantInputs(savedVariants));
-                    (e.currentTarget as HTMLInputElement).blur();
-                  }
-                }}
-                className={classNames(
-                  'w-28 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0',
-                  isReadOnly ? 'bg-slate-50 text-slate-600 cursor-not-allowed' : 'bg-white'
-                )}
-              />
-
-              {!isReadOnly && draftVariants.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = draftVariants.filter((_, i) => i !== vIdx);
-                    setDraftVariants(next);
-                    setVariantError(null);
-                    if (validateVariantsList(next).ok) {
-                      void commitVariants(next);
-                    }
-                  }}
-                  className="min-w-[34px] min-h-[34px] lg:min-w-0 lg:min-h-0 p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer flex items-center justify-center"
-                  title="Remove variant row"
-                  aria-label={`Remove variant row ${vIdx + 1}`}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          ))}
-
-          {!isReadOnly && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setVariantError(null);
-                  setDraftVariants((prev) => [
-                    ...prev,
-                    { key: makeDraftVariantKey(), variant: '', qty: '' },
-                  ]);
-                }}
-                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer min-h-[34px] lg:min-h-0"
-              >
-                <Plus className="h-3 w-3" />
-                Add Variant
-              </button>
-
-              {quickSizeOptions.map((sz) => {
-                const alreadyAdded = draftVariants.some(
-                  (v) => v.variant.trim().toLowerCase() === sz.toLowerCase()
-                );
-                if (alreadyAdded) return null;
-                return (
-                  <button
-                    key={sz}
-                    type="button"
-                    onClick={() => {
-                      setVariantError(null);
-                      const emptyIdx = draftVariants.findIndex((v) => !v.variant.trim());
-                      if (emptyIdx >= 0) {
-                        setDraftVariants((prev) =>
-                          prev.map((vr, idx) => (idx === emptyIdx ? { ...vr, variant: sz } : vr))
-                        );
-                      } else {
-                        setDraftVariants((prev) => [
-                          ...prev,
-                          { key: makeDraftVariantKey(), variant: sz, qty: '' },
-                        ]);
-                      }
-                    }}
-                    className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer"
-                  >
-                    + {sz}
-                  </button>
-                );
-              })}
-
-              {hasUnsavedVariants && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => void commitVariants(draftVariants)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800 transition cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="h-3 w-3" />
-                  <span>{saving ? 'Saving…' : 'Save Variants'}</span>
-                </button>
-              )}
-            </div>
-          )}
-
+          {variantsEditor}
           {variantError && <p className="text-[11px] font-medium text-rose-600">{variantError}</p>}
-
-          {(row.updated_by || saving || justSaved) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-0.5">
-              <span>
-                {row.updated_by
-                  ? `Updated by ${row.updated_by} • ${formatDate(row.updated_at)}`
-                  : ''}
-              </span>
-              <span>
-                {saving && <span className="text-indigo-600 font-semibold">Saving…</span>}
-                {!saving && justSaved && (
-                  <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold">
-                    <Check className="h-3 w-3" /> Saved
-                  </span>
-                )}
-              </span>
-            </div>
-          )}
         </div>
+
+        {auditTitle && (
+          <div className="text-[11px] text-slate-500 pt-0.5">{auditTitle}</div>
+        )}
       </div>
-    </div>
+    );
+  }
+
+  return (
+    <tr className="hover:bg-slate-50/70 transition-colors align-top" title={auditTitle}>
+      <td className="py-1.5 px-2 text-center">
+        <span
+          className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-indigo-50 text-[10px] font-bold text-indigo-700 border border-indigo-200"
+          title={auditTitle}
+        >
+          {index + 1}
+        </span>
+      </td>
+      <td className="py-1.5 px-2 min-w-0">
+        {fragranceInput}
+        {fragranceError && <p className="text-[11px] text-rose-600 mt-0.5">{fragranceError}</p>}
+      </td>
+      <td className="py-1.5 px-2 min-w-0">{partyInput}</td>
+      <td className="py-1.5 px-2 min-w-0">
+        {variantsEditor}
+        {variantError && <p className="text-[11px] font-medium text-rose-600 mt-1">{variantError}</p>}
+      </td>
+      <td className="py-1.5 px-2 text-right">
+        <span
+          className="inline-flex items-center justify-end rounded-md bg-indigo-50/80 border border-indigo-200/70 px-1.5 py-0.5 text-[11px] font-mono font-bold text-indigo-700 whitespace-nowrap"
+          title={auditTitle}
+        >
+          <span className="sr-only">Subtotal: </span>
+          {liveTotal.toLocaleString()}
+        </span>
+      </td>
+      <td className="py-1.5 px-2 text-right">
+        <div className="inline-flex flex-wrap items-center justify-end gap-1 max-w-full">
+          {!isReadOnly && hasUnsavedVariants && (
+            <button
+              type="button"
+              disabled={saving}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void commitVariants(draftVariants)}
+              className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-1 text-[10px] font-bold text-white hover:bg-slate-800 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <Save className="h-3 w-3" />
+              <span>{saving ? 'Saving…' : 'Save Variants'}</span>
+            </button>
+          )}
+          {saving && !hasUnsavedVariants && (
+            <span className="text-[10px] text-indigo-600 font-semibold">Saving…</span>
+          )}
+          {!saving && justSaved && !hasUnsavedVariants && (
+            <span
+              className="inline-flex items-center gap-0.5 text-[10px] text-emerald-700 font-semibold"
+              title={auditTitle}
+            >
+              <Check className="h-3 w-3" /> Saved
+            </span>
+          )}
+          {isReadOnly && (
+            <span className="text-[10px] text-slate-400">—</span>
+          )}
+          {deleteButton}
+        </div>
+      </td>
+    </tr>
   );
 }
 
@@ -683,11 +801,14 @@ export function BatchDetailsPanel({
   order,
   items,
   isReadOnly,
+  isDesktopLayout,
   onAddBatchDetail,
   onUpdateBatchDetail,
   onDeleteBatchDetail,
 }: BatchDetailsPanelProps) {
   const datalistId = useId();
+  const matchesDesktop = useMediaQuery('(min-width: 1024px)');
+  const effectiveDesktopLayout = isDesktopLayout ?? matchesDesktop;
   const [drafts, setDrafts] = useState<NewFragranceDraft[]>([]);
 
   const persistedRows = useMemo(
@@ -791,8 +912,72 @@ export function BatchDetailsPanel({
     }
   };
 
+  const updateDraftField = (
+    tempId: string,
+    updater: (draft: NewFragranceDraft) => NewFragranceDraft
+  ) => {
+    setDrafts((prev) => prev.map((d) => (d.tempId === tempId ? updater(d) : d)));
+  };
+
+  const handleDraftKeyDown = (tempId: string) => (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        void handleSaveDraft(tempId);
+      }
+    }
+  };
+
+  const renderDraftVariantsEditor = (draft: NewFragranceDraft) => (
+    <VariantRowsEditor
+      variants={draft.variants}
+      quickSizeOptions={quickSizeOptions}
+      labelAriaPrefix="Draft variant label"
+      qtyAriaPrefix="Draft variant quantity"
+      removeAriaPrefix="Remove draft variant"
+      onLabelChange={(vIdx, val) =>
+        updateDraftField(draft.tempId, (d) => ({
+          ...d,
+          error: null,
+          variants: d.variants.map((vr, idx) => (idx === vIdx ? { ...vr, variant: val } : vr)),
+        }))
+      }
+      onQtyChange={(vIdx, val) =>
+        updateDraftField(draft.tempId, (d) => ({
+          ...d,
+          error: null,
+          variants: d.variants.map((vr, idx) => (idx === vIdx ? { ...vr, qty: val } : vr)),
+        }))
+      }
+      onKeyDown={handleDraftKeyDown(draft.tempId)}
+      onAddRow={() =>
+        updateDraftField(draft.tempId, (d) => ({
+          ...d,
+          error: null,
+          variants: [...d.variants, { key: makeDraftVariantKey(), variant: '', qty: '' }],
+        }))
+      }
+      onQuickSize={(sz) =>
+        updateDraftField(draft.tempId, (d) => ({
+          ...d,
+          error: null,
+          variants: applyQuickSizeToDrafts(d.variants, sz),
+        }))
+      }
+      onRemoveRow={(vIdx) =>
+        updateDraftField(draft.tempId, (d) => ({
+          ...d,
+          error: null,
+          variants: d.variants.filter((_, idx) => idx !== vIdx),
+        }))
+      }
+    />
+  );
+
+  const hasEntries = persistedRows.length > 0 || drafts.length > 0;
+
   return (
-    <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/35 p-3.5 space-y-3">
+    <div className="rounded-xl border border-indigo-200/70 bg-indigo-50/25 p-2.5 space-y-2">
       <datalist id={datalistId}>
         {fragranceSuggestions.map((name) => (
           <option key={name} value={name} />
@@ -810,17 +995,26 @@ export function BatchDetailsPanel({
             {totalCount} {totalCount === 1 ? 'fragrance' : 'fragrances'}
           </span>
           {totalCount > 0 && (
-            <span
-              className={classNames(
-                'text-[11px] font-mono font-bold px-2 py-0.5 rounded-full border',
-                order.total_qty > 0 && totalBatchUnits !== order.total_qty
-                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+            <>
+              <span
+                className={classNames(
+                  'text-[11px] font-mono font-bold px-2 py-0.5 rounded-full border',
+                  order.total_qty > 0 && totalBatchUnits !== order.total_qty
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                )}
+              >
+                {totalBatchUnits.toLocaleString()}
+                {order.total_qty > 0 ? ` / ${order.total_qty.toLocaleString()}` : ''} units
+              </span>
+              {order.total_qty > 0 && totalBatchUnits !== order.total_qty && (
+                <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full border bg-amber-100/70 text-amber-900 border-amber-300">
+                  {totalBatchUnits < order.total_qty
+                    ? `${(order.total_qty - totalBatchUnits).toLocaleString()} remaining`
+                    : `+${(totalBatchUnits - order.total_qty).toLocaleString()} over`}
+                </span>
               )}
-            >
-              {totalBatchUnits.toLocaleString()}
-              {order.total_qty > 0 ? ` / ${order.total_qty.toLocaleString()}` : ''} units
-            </span>
+            </>
           )}
         </div>
 
@@ -839,8 +1033,8 @@ export function BatchDetailsPanel({
       </div>
 
       {/* Empty State */}
-      {persistedRows.length === 0 && drafts.length === 0 && (
-        <div className="rounded-xl border border-dashed border-indigo-200 bg-white/80 px-3.5 py-3 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
+      {!hasEntries && (
+        <div className="rounded-xl border border-dashed border-indigo-200 bg-white/80 px-3 py-2.5 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
           <span>
             No fragrance batch details recorded yet. Add fragrances, party names, and variant
             quantity breakdowns.
@@ -848,12 +1042,149 @@ export function BatchDetailsPanel({
         </div>
       )}
 
-      {/* Persisted Fragrance Entries */}
-      {persistedRows.length > 0 && (
+      {/* Desktop Horizontal Table View */}
+      {hasEntries && effectiveDesktopLayout && (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+          <table className="w-full table-fixed text-left text-xs border-collapse min-w-[880px]">
+            <thead>
+              <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200 text-[11px]">
+                <th className="py-1.5 px-2 w-[4%] text-center text-slate-400">#</th>
+                <th className="py-1.5 px-2 w-[20%]">Fragrance</th>
+                <th className="py-1.5 px-2 w-[16%]">Party Name</th>
+                <th className="py-1.5 px-2 w-[34%]">Qty &amp; Variants</th>
+                <th className="py-1.5 px-2 w-[9%] text-right">Subtotal</th>
+                <th className="py-1.5 px-2 w-[17%] text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {persistedRows.map((row, idx) => (
+                <PersistedBatchRow
+                  key={row.id}
+                  layout="table"
+                  orderId={order.id}
+                  index={idx}
+                  row={row}
+                  datalistId={datalistId}
+                  quickSizeOptions={quickSizeOptions}
+                  isReadOnly={isReadOnly}
+                  onUpdateBatchDetail={onUpdateBatchDetail}
+                  onDeleteBatchDetail={onDeleteBatchDetail}
+                />
+              ))}
+
+              {drafts.map((draft, dIdx) => {
+                const draftTotal = sumDraftVariantQty(draft.variants);
+
+                return (
+                  <tr
+                    key={draft.tempId}
+                    className="bg-indigo-50/40 ring-1 ring-inset ring-indigo-200 align-top"
+                  >
+                    <td className="py-2 px-2 text-center">
+                      <span
+                        className="inline-flex items-center justify-center rounded-md bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                        title={`New fragrance entry #${persistedRows.length + dIdx + 1}`}
+                      >
+                        New
+                      </span>
+                    </td>
+                    <td className="py-2 px-2 min-w-0">
+                      <input
+                        id={`draft-frag-${draft.tempId}`}
+                        type="text"
+                        list={datalistId}
+                        maxLength={120}
+                        autoFocus
+                        value={draft.fragrance_name}
+                        aria-label={`New fragrance name #${persistedRows.length + dIdx + 1}`}
+                        placeholder="Enter fragrance name (e.g. Royal Oud Oil)"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          updateDraftField(draft.tempId, (d) => ({
+                            ...d,
+                            fragrance_name: val,
+                            error: null,
+                          }));
+                        }}
+                        onKeyDown={handleDraftKeyDown(draft.tempId)}
+                        className="w-full rounded-lg border border-indigo-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none"
+                      />
+                      {draft.error && (
+                        <p className="text-[11px] font-medium text-rose-600 mt-1">{draft.error}</p>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 min-w-0">
+                      <input
+                        id={`draft-party-${draft.tempId}`}
+                        type="text"
+                        maxLength={120}
+                        value={draft.party_name}
+                        aria-label={dIdx === 0 ? 'Party Name' : `Party Name #${dIdx + 1}`}
+                        placeholder="Client / party / sub-brand"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          updateDraftField(draft.tempId, (d) => ({
+                            ...d,
+                            party_name: val,
+                            error: null,
+                          }));
+                        }}
+                        onKeyDown={handleDraftKeyDown(draft.tempId)}
+                        className="w-full rounded-lg border border-indigo-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                      />
+                    </td>
+                    <td className="py-2 px-2 min-w-0">{renderDraftVariantsEditor(draft)}</td>
+                    <td className="py-2 px-2 text-right">
+                      <span className="inline-flex items-center justify-end rounded-md bg-indigo-100/80 border border-indigo-200 px-1.5 py-0.5 text-[11px] font-mono font-bold text-indigo-800 whitespace-nowrap">
+                        <span className="sr-only">Subtotal: </span>
+                        {draftTotal.toLocaleString()}
+                      </span>
+                    </td>
+                    <td className="py-2 px-1.5 text-right">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          disabled={draft.saving}
+                          onClick={() => void handleSaveDraft(draft.tempId)}
+                          title="Save fragrance (Ctrl+Enter)"
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 text-[11px] font-bold text-white hover:bg-slate-800 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {draft.saving ? (
+                            <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                          ) : (
+                            <Save className="h-3 w-3 shrink-0" />
+                          )}
+                          <span>Save Fragrance</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={draft.saving}
+                          onClick={() =>
+                            setDrafts((prev) => prev.filter((d) => d.tempId !== draft.tempId))
+                          }
+                          className="p-1 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer disabled:opacity-50 shrink-0"
+                          title="Discard new fragrance draft"
+                          aria-label="Discard new fragrance draft"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Mobile Stacked Card Fallback */}
+      {hasEntries && !effectiveDesktopLayout && (
         <div className="space-y-2.5">
           {persistedRows.map((row, idx) => (
-            <PersistedBatchCard
-              key={row.id}
+            <PersistedBatchRow
+              key={`card-${row.id}`}
+              layout="card"
               orderId={order.id}
               index={idx}
               row={row}
@@ -864,279 +1195,102 @@ export function BatchDetailsPanel({
               onDeleteBatchDetail={onDeleteBatchDetail}
             />
           ))}
-        </div>
-      )}
 
-      {/* Unsaved Local Draft Blocks */}
-      {drafts.map((draft, dIdx) => {
-        const draftTotal = draft.variants.reduce((sum, v) => {
-          const n = Number(v.qty);
-          return sum + (Number.isInteger(n) && n > 0 ? n : 0);
-        }, 0);
+          {drafts.map((draft, dIdx) => {
+            const draftTotal = sumDraftVariantQty(draft.variants);
 
-        return (
-          <div
-            key={draft.tempId}
-            className="rounded-xl border-2 border-indigo-300 bg-white p-3.5 shadow-sm space-y-2.5"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
-                New Fragrance Entry #{persistedRows.length + dIdx + 1}
-              </span>
-              <button
-                type="button"
-                disabled={draft.saving}
-                onClick={() => setDrafts((prev) => prev.filter((d) => d.tempId !== draft.tempId))}
-                className="text-xs text-slate-500 hover:text-rose-600 inline-flex items-center gap-1 cursor-pointer"
-                aria-label="Discard new fragrance draft"
+            return (
+              <div
+                key={draft.tempId}
+                className="rounded-xl border-2 border-indigo-300 bg-white p-3 shadow-sm space-y-2.5"
               >
-                <Trash2 className="h-3.5 w-3.5" />
-                Discard
-              </button>
-            </div>
-
-            {/* Row 1: Fragrance */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-center">
-              <label
-                htmlFor={`draft-frag-${draft.tempId}`}
-                className="lg:col-span-2 text-[11px] font-bold uppercase tracking-wider text-slate-600"
-              >
-                Fragrance <span className="text-rose-500">*</span>
-              </label>
-              <div className="lg:col-span-10">
-                <input
-                  id={`draft-frag-${draft.tempId}`}
-                  type="text"
-                  list={datalistId}
-                  maxLength={120}
-                  autoFocus
-                  value={draft.fragrance_name}
-                  placeholder="Enter fragrance name (e.g. Royal Oud Oil)"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setDrafts((prev) =>
-                      prev.map((d) =>
-                        d.tempId === draft.tempId
-                          ? { ...d, fragrance_name: val, error: null }
-                          : d
-                      )
-                    );
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleSaveDraft(draft.tempId);
-                    }
-                  }}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0"
-                />
-              </div>
-            </div>
-
-            {/* Row 2: Party Name */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-center">
-              <label
-                htmlFor={`draft-party-${draft.tempId}`}
-                className="lg:col-span-2 text-[11px] font-bold uppercase tracking-wider text-slate-600"
-              >
-                Party Name
-              </label>
-              <div className="lg:col-span-10">
-                <input
-                  id={`draft-party-${draft.tempId}`}
-                  type="text"
-                  maxLength={120}
-                  value={draft.party_name}
-                  placeholder="Client / party / sub-brand name"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setDrafts((prev) =>
-                      prev.map((d) =>
-                        d.tempId === draft.tempId ? { ...d, party_name: val, error: null } : d
-                      )
-                    );
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleSaveDraft(draft.tempId);
-                    }
-                  }}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0"
-                />
-              </div>
-            </div>
-
-            {/* Row 3: Quantity & Variants */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-start pt-1 border-t border-slate-100">
-              <div className="lg:col-span-2 pt-1">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
-                  Qty &amp; Variants <span className="text-rose-500">*</span>
-                </span>
-                <span className="text-[11px] font-mono font-bold text-indigo-700">
-                  Subtotal: {draftTotal.toLocaleString()}
-                </span>
-              </div>
-
-              <div className="lg:col-span-10 space-y-2">
-                {draft.variants.map((vRow, vIdx) => (
-                  <div key={vRow.key} className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      maxLength={60}
-                      value={vRow.variant}
-                      aria-label={`Draft variant label ${vIdx + 1}`}
-                      placeholder="Variant / Size (e.g. 50ml)"
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setDrafts((prev) =>
-                          prev.map((d) =>
-                            d.tempId === draft.tempId
-                              ? {
-                                  ...d,
-                                  error: null,
-                                  variants: d.variants.map((vr, idx) =>
-                                    idx === vIdx ? { ...vr, variant: val } : vr
-                                  ),
-                                }
-                              : d
-                          )
-                        );
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleSaveDraft(draft.tempId);
-                        }
-                      }}
-                      className="w-36 sm:w-44 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0"
-                    />
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={vRow.qty}
-                      aria-label={`Draft variant quantity ${vIdx + 1}`}
-                      placeholder="Qty"
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setDrafts((prev) =>
-                          prev.map((d) =>
-                            d.tempId === draft.tempId
-                              ? {
-                                  ...d,
-                                  error: null,
-                                  variants: d.variants.map((vr, idx) =>
-                                    idx === vIdx ? { ...vr, qty: val } : vr
-                                  ),
-                                }
-                              : d
-                          )
-                        );
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleSaveDraft(draft.tempId);
-                        }
-                      }}
-                      className="w-28 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0"
-                    />
-                    {draft.variants.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDrafts((prev) =>
-                            prev.map((d) =>
-                              d.tempId === draft.tempId
-                                ? {
-                                    ...d,
-                                    error: null,
-                                    variants: d.variants.filter((_, idx) => idx !== vIdx),
-                                  }
-                                : d
-                            )
-                          )
-                        }
-                        className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                        aria-label={`Remove draft variant ${vIdx + 1}`}
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
+                      New Fragrance #{persistedRows.length + dIdx + 1}
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-indigo-700">
+                      Subtotal: {draftTotal.toLocaleString()}
+                    </span>
                   </div>
-                ))}
-
-                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
+                    disabled={draft.saving}
                     onClick={() =>
-                      setDrafts((prev) =>
-                        prev.map((d) =>
-                          d.tempId === draft.tempId
-                            ? {
-                                ...d,
-                                error: null,
-                                variants: [
-                                  ...d.variants,
-                                  { key: makeDraftVariantKey(), variant: '', qty: '' },
-                                ],
-                              }
-                            : d
-                        )
-                      )
+                      setDrafts((prev) => prev.filter((d) => d.tempId !== draft.tempId))
                     }
-                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+                    className="text-xs text-slate-500 hover:text-rose-600 inline-flex items-center gap-1 cursor-pointer min-h-[34px] px-1"
+                    aria-label="Discard new fragrance draft"
                   >
-                    <Plus className="h-3 w-3" />
-                    Add Variant
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Discard
                   </button>
-
-                  {quickSizeOptions.map((sz) => {
-                    const exists = draft.variants.some(
-                      (v) => v.variant.trim().toLowerCase() === sz.toLowerCase()
-                    );
-                    if (exists) return null;
-                    return (
-                      <button
-                        key={sz}
-                        type="button"
-                        onClick={() =>
-                          setDrafts((prev) =>
-                            prev.map((d) => {
-                              if (d.tempId !== draft.tempId) return d;
-                              const emptyIdx = d.variants.findIndex((v) => !v.variant.trim());
-                              if (emptyIdx >= 0) {
-                                return {
-                                  ...d,
-                                  error: null,
-                                  variants: d.variants.map((vr, idx) =>
-                                    idx === emptyIdx ? { ...vr, variant: sz } : vr
-                                  ),
-                                };
-                              }
-                              return {
-                                ...d,
-                                error: null,
-                                variants: [
-                                  ...d.variants,
-                                  { key: makeDraftVariantKey(), variant: sz, qty: '' },
-                                ],
-                              };
-                            })
-                          )
-                        }
-                        className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer"
-                      >
-                        + {sz}
-                      </button>
-                    );
-                  })}
                 </div>
 
-                {draft.error && (
-                  <p className="text-[11px] font-medium text-rose-600">{draft.error}</p>
-                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label
+                      htmlFor={`draft-frag-${draft.tempId}`}
+                      className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1"
+                    >
+                      Fragrance <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      id={`draft-frag-${draft.tempId}`}
+                      type="text"
+                      list={datalistId}
+                      maxLength={120}
+                      autoFocus
+                      value={draft.fragrance_name}
+                      placeholder="Enter fragrance name (e.g. Royal Oud Oil)"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        updateDraftField(draft.tempId, (d) => ({
+                          ...d,
+                          fragrance_name: val,
+                          error: null,
+                        }));
+                      }}
+                      onKeyDown={handleDraftKeyDown(draft.tempId)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={`draft-party-${draft.tempId}`}
+                      className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1"
+                    >
+                      Party Name
+                    </label>
+                    <input
+                      id={`draft-party-${draft.tempId}`}
+                      type="text"
+                      maxLength={120}
+                      value={draft.party_name}
+                      placeholder="Client / party / sub-brand name"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        updateDraftField(draft.tempId, (d) => ({
+                          ...d,
+                          party_name: val,
+                          error: null,
+                        }));
+                      }}
+                      onKeyDown={handleDraftKeyDown(draft.tempId)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none min-h-[38px]"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                    Qty &amp; Variants <span className="text-rose-500">*</span>
+                  </span>
+                  {renderDraftVariantsEditor(draft)}
+                  {draft.error && (
+                    <p className="text-[11px] font-medium text-rose-600">{draft.error}</p>
+                  )}
+                </div>
 
                 <div className="flex items-center justify-end gap-2 pt-1">
                   <Button
@@ -1162,10 +1316,10 @@ export function BatchDetailsPanel({
                   </Button>
                 </div>
               </div>
-            </div>
-          </div>
-        );
-      })}
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

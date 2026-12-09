@@ -217,6 +217,7 @@ CREATE TABLE IF NOT EXISTS material_allocations (
   inward_batch_id uuid REFERENCES inward_batches(id) ON DELETE SET NULL,
   receipt_id uuid REFERENCES item_stock_receipts(id) ON DELETE SET NULL,
   location text DEFAULT 'Raw Stock Bay A',
+  printing_details jsonb NOT NULL DEFAULT '[]'::jsonb,
   created_at timestamptz DEFAULT now()
 );
 

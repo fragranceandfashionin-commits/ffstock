@@ -40,6 +40,7 @@ describe('scripts/backup.js schema coverage', () => {
     expect(TABLE_DDL).toContain('CREATE TABLE IF NOT EXISTS follow_up_stages');
     expect(TABLE_DDL).toContain('CREATE TABLE IF NOT EXISTS order_follow_up_steps');
     expect(TABLE_DDL).toContain('CREATE TABLE IF NOT EXISTS order_batch_details');
+    expect(TABLE_DDL).toContain("printing_details jsonb NOT NULL DEFAULT '[]'::jsonb");
     expect(TABLE_DDL).toContain('qty_received integer CHECK (qty_received IS NULL OR qty_received > 0)');
     expect(TABLE_DDL).toContain('CREATE OR REPLACE VIEW v_component_stock');
   });

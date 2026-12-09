@@ -49,7 +49,7 @@ export type NavigationContext = {
   activeTab?: 'catalogue' | 'batches';
   orderId?: string;
   clientId?: string;
-  ordersMode?: 'orders' | 'supplier-pending' | 'recent-inward';
+  ordersMode?: 'orders' | 'by-component' | 'supplier-pending' | 'recent-inward';
 };
 
 type AppShellProps = {
@@ -133,7 +133,7 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
           </div>
         )}
         <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
-          <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-3 sm:px-6 gap-2 sm:gap-3 lg:gap-2">
+          <div className="mx-auto flex h-16 max-w-7xl 2xl:max-w-[1440px] items-center justify-between px-3 sm:px-6 gap-2 sm:gap-3 lg:gap-2">
             {/* Left: Brand & Mobile Menu Button */}
             <div className="flex items-center gap-2.5 shrink-0">
               <button
@@ -346,7 +346,7 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
         )}
 
         {/* Main View Container */}
-        <main className="mx-auto max-w-7xl w-full px-3 py-4 sm:px-6 sm:py-6 pb-24 lg:pb-8 flex-1">
+        <main className="mx-auto max-w-7xl 2xl:max-w-[1440px] w-full px-3 py-4 sm:px-6 sm:py-6 pb-24 lg:pb-8 flex-1">
           {children}
         </main>
 
@@ -401,7 +401,7 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
         </nav>
 
         <footer className="border-t border-slate-200 bg-white py-4 mt-auto hidden lg:block">
-          <div className="mx-auto max-w-7xl px-4 text-center text-xs text-slate-500 sm:px-6">
+          <div className="mx-auto max-w-7xl 2xl:max-w-[1440px] px-4 text-center text-xs text-slate-500 sm:px-6">
             ffstock &bull; Fragrance &amp; Fashion Integrated Factory Ledger &amp; Vendor Production Portal
           </div>
         </footer>

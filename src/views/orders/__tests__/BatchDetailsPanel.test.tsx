@@ -166,6 +166,7 @@ describe('BatchDetailsPanel', () => {
 
     expect(screen.getByText('1 fragrance')).toBeInTheDocument();
     expect(screen.getByText('500 / 1,000 units')).toBeInTheDocument();
+    expect(screen.getByText('500 remaining')).toBeInTheDocument();
 
     const partyInput = screen.getByLabelText('Party name for Royal Oud Oil');
     fireEvent.change(partyInput, { target: { value: 'Maison Luxe' } });
@@ -179,6 +180,47 @@ describe('BatchDetailsPanel', () => {
     await waitFor(() => {
       expect(onDelete).toHaveBeenCalledWith('ord-1', 'bd-1');
     });
+  });
+
+  it('does not flush dirty edits on unmount after deleting a persisted row', async () => {
+    const existing: OrderBatchDetail = {
+      id: 'bd-1',
+      order_id: 'ord-1',
+      sort_order: 1,
+      fragrance_name: 'Royal Oud Oil',
+      party_name: 'Aurora Perfumes',
+      variants: [{ variant: '100ml', qty: 500 }],
+      total_qty: 500,
+      updated_by: 'Admin',
+      updated_by_user_id: null,
+      updated_at: '2026-12-01T12:00:00Z',
+      created_at: '2026-12-01T10:00:00Z',
+    };
+    const onUpdate = vi.fn().mockResolvedValue(true);
+    const onDelete = vi.fn().mockResolvedValue(true);
+
+    const { unmount } = render(
+      <BatchDetailsPanel
+        order={makeOrder([existing])}
+        items={ITEMS}
+        isReadOnly={false}
+        isDesktopLayout={true}
+        onAddBatchDetail={vi.fn()}
+        onUpdateBatchDetail={onUpdate}
+        onDeleteBatchDetail={onDelete}
+      />
+    );
+
+    const partyInput = screen.getByLabelText('Party name for Royal Oud Oil');
+    fireEvent.change(partyInput, { target: { value: 'Unsaved Edit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove fragrance Royal Oud Oil' }));
+
+    await waitFor(() => {
+      expect(onDelete).toHaveBeenCalledWith('ord-1', 'bd-1');
+    });
+
+    unmount();
+    expect(onUpdate).not.toHaveBeenCalled();
   });
 
   it('locks inputs and hides mutation controls in read-only mode', () => {
@@ -201,6 +243,7 @@ describe('BatchDetailsPanel', () => {
         order={makeOrder([existing])}
         items={ITEMS}
         isReadOnly={true}
+        isDesktopLayout={true}
         onAddBatchDetail={vi.fn()}
         onUpdateBatchDetail={vi.fn()}
         onDeleteBatchDetail={vi.fn()}
@@ -211,5 +254,103 @@ describe('BatchDetailsPanel', () => {
     expect(screen.queryByRole('button', { name: /Add Variant/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Remove fragrance/i })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Fragrance name #1')).toBeDisabled();
+    expect(screen.getByText('—')).toBeInTheDocument();
+  });
+
+  it('does not submit draft on plain Enter in Fragrance Name, submitting only on Save or Ctrl+Enter', async () => {
+    const onAdd = vi.fn().mockResolvedValue(true);
+
+    render(
+      <BatchDetailsPanel
+        order={makeOrder()}
+        items={ITEMS}
+        isReadOnly={false}
+        onAddBatchDetail={onAdd}
+        onUpdateBatchDetail={vi.fn()}
+        onDeleteBatchDetail={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Fragrance/i }));
+    const fragInput = screen.getByPlaceholderText(/Enter fragrance name/i);
+
+    fireEvent.keyDown(fragInput, { key: 'Enter' });
+    expect(screen.queryByText('Fragrance name is required.')).not.toBeInTheDocument();
+    expect(onAdd).not.toHaveBeenCalled();
+
+    fireEvent.change(fragInput, { target: { value: 'Royal Oud Oil' } });
+    fireEvent.change(screen.getByLabelText('Draft variant quantity 1'), { target: { value: '300' } });
+    fireEvent.keyDown(fragInput, { key: 'Enter', ctrlKey: true });
+
+    await waitFor(() => {
+      expect(onAdd).toHaveBeenCalledWith('ord-1', {
+        fragrance_name: 'Royal Oud Oil',
+        party_name: 'Aurora Perfumes',
+        variants: [{ variant: '30ml', qty: 300 }],
+      });
+    });
+  });
+
+  it('renders persisted and draft entries as a horizontal table on desktop and falls back to cards on mobile', () => {
+    const existing: OrderBatchDetail = {
+      id: 'bd-1',
+      order_id: 'ord-1',
+      sort_order: 1,
+      fragrance_name: 'Royal Oud Oil',
+      party_name: 'Aurora Perfumes',
+      variants: [{ variant: '100ml', qty: 500 }],
+      total_qty: 500,
+      updated_by: 'Admin',
+      updated_by_user_id: null,
+      updated_at: '2026-12-01T12:00:00Z',
+      created_at: '2026-12-01T10:00:00Z',
+    };
+
+    const { rerender } = render(
+      <BatchDetailsPanel
+        order={makeOrder([existing])}
+        items={ITEMS}
+        isReadOnly={false}
+        isDesktopLayout={true}
+        onAddBatchDetail={vi.fn()}
+        onUpdateBatchDetail={vi.fn()}
+        onDeleteBatchDetail={vi.fn()}
+      />
+    );
+
+    const table = screen.getByRole('table');
+    expect(table).toBeInTheDocument();
+    expect(table.className).toContain('min-w-[880px]');
+    expect(screen.getByRole('columnheader', { name: '#' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Fragrance' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Party Name' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Qty & Variants' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Subtotal' })).toBeInTheDocument();
+    const actionsHeader = screen.getByRole('columnheader', { name: 'Actions' });
+    expect(actionsHeader).toBeInTheDocument();
+    expect(actionsHeader.className).toContain('w-[17%]');
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Fragrance/i }));
+    const rows = screen.getAllByRole('row');
+    // 1 header row + 1 persisted row + 1 draft row
+    expect(rows.length).toBe(3);
+    expect(screen.getByRole('button', { name: /Save Fragrance/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Discard new fragrance draft/i })).toBeInTheDocument();
+
+    rerender(
+      <BatchDetailsPanel
+        order={makeOrder([existing])}
+        items={ITEMS}
+        isReadOnly={false}
+        isDesktopLayout={false}
+        onAddBatchDetail={vi.fn()}
+        onUpdateBatchDetail={vi.fn()}
+        onDeleteBatchDetail={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Fragrance name #1')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Enter fragrance name/i)).toBeInTheDocument();
   });
 });

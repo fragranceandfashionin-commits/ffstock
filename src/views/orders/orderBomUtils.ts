@@ -1,5 +1,5 @@
 import { ITEM_CATEGORIES } from '@/lib/constants';
-import type { MaterialAllocation } from '@/lib/supabase';
+import type { MaterialAllocation, PrintingBottleEntry, PrintingVariantEntry } from '@/lib/types/database';
 
 export const PRESET_SIZES = ['30ml', '50ml', '100ml', '200ml'] as const;
 
@@ -7,6 +7,123 @@ export function isServiceComponent(componentName: string): boolean {
   return /(printing|coating|stamping|metalliz|emboss|coloring|frosting|lacquer|etching)/i.test(
     componentName || ''
   );
+}
+
+export function isPrintingComponent(componentName: string): boolean {
+  return /printing/i.test(componentName || '');
+}
+
+/**
+ * Normalizes raw printing_details from DB or UI state into canonical trimmed entries,
+ * dropping malformed/empty rows while preserving valid multi-bottle & multi-variant lines.
+ */
+export function normalizePrintingDetails(
+  raw?: PrintingBottleEntry[] | unknown[] | null
+): PrintingBottleEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const normalized: PrintingBottleEntry[] = [];
+
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rawEntry = entry as Record<string, unknown>;
+    const bottleName = typeof rawEntry.bottle_name === 'string' ? rawEntry.bottle_name.trim().slice(0, 120) : '';
+    const rawVariants = Array.isArray(rawEntry.variants) ? rawEntry.variants : [];
+    const variants: PrintingVariantEntry[] = [];
+
+    for (const v of rawVariants) {
+      if (!v || typeof v !== 'object') continue;
+      const rawVar = v as Record<string, unknown>;
+      const variantName =
+        typeof rawVar.variant_name === 'string' ? rawVar.variant_name.trim().slice(0, 60) : '';
+      const process =
+        typeof rawVar.process === 'string' ? rawVar.process.trim().slice(0, 120) : '';
+      const qtyNum = Number(rawVar.qty);
+      if (!Number.isInteger(qtyNum) || qtyNum < 1) continue;
+      if (!bottleName && !variantName && !process) continue;
+      variants.push({
+        variant_name: variantName,
+        process,
+        qty: Math.min(99_999_999, qtyNum),
+      });
+    }
+
+    if (variants.length > 0) {
+      normalized.push({
+        bottle_name: bottleName,
+        variants,
+      });
+    }
+  }
+
+  return normalized;
+}
+
+export function serializePrintingDetails(details?: PrintingBottleEntry[] | null): string {
+  return JSON.stringify(normalizePrintingDetails(details));
+}
+
+export function sumPrintingDetailsQty(details?: PrintingBottleEntry[] | null): number {
+  let total = 0;
+  for (const bottle of normalizePrintingDetails(details)) {
+    for (const variant of bottle.variants) {
+      total += variant.qty;
+    }
+  }
+  return total;
+}
+
+export function formatPrintingSummary(details?: PrintingBottleEntry[] | null): string {
+  const normalized = normalizePrintingDetails(details);
+  if (normalized.length === 0) return '';
+
+  return normalized
+    .map((bottle) => {
+      const varStr = bottle.variants
+        .map((v) => {
+          const head = [v.variant_name, v.process].filter(Boolean).join(' — ');
+          return head ? `${head}: ${v.qty.toLocaleString()}` : v.qty.toLocaleString();
+        })
+        .join(', ');
+      return bottle.bottle_name ? `${bottle.bottle_name} (${varStr})` : varStr;
+    })
+    .join(' | ');
+}
+
+export function matchesPrintingDetailsQuery(
+  details: PrintingBottleEntry[] | null | undefined,
+  normalizedQuery: string
+): boolean {
+  if (!normalizedQuery) return false;
+  return normalizePrintingDetails(details).some(
+    (bottle) =>
+      bottle.bottle_name.toLowerCase().includes(normalizedQuery) ||
+      bottle.variants.some(
+        (v) =>
+          v.variant_name.toLowerCase().includes(normalizedQuery) ||
+          v.process.toLowerCase().includes(normalizedQuery)
+      )
+  );
+}
+
+export function getSpecPlaceholderForComponent(componentName: string): string {
+  const comp = (componentName || '').toLowerCase().trim();
+  if (comp.includes('printing')) return 'e.g. Gold Foil Logo';
+  if (comp.includes('coating')) return 'e.g. Matte Black UV coating';
+  if (comp.includes('bottle') || comp.includes('flask') || comp.includes('vial')) {
+    return 'e.g. Amber 100ml bottle';
+  }
+  if (comp.includes('cap') || comp.includes('closure') || comp.includes('lid')) {
+    return 'e.g. Heavy magnetic gold cap';
+  }
+  if (comp.includes('atomizer') || comp.includes('pump')) {
+    return 'e.g. 15mm crimp gold pump';
+  }
+  if (comp.includes('box') || comp.includes('carton')) return 'e.g. 350gsm rigid mono carton';
+  if (comp.includes('inner outer')) return 'e.g. 12-pc master shipper';
+  if (comp.includes('cellophane')) return 'e.g. BOPP shrink wrap';
+  if (comp.includes('sticker') || comp.includes('label')) return 'e.g. Transparent metallic label';
+  if (comp.includes('raw')) return 'e.g. Denatured ethanol 96%';
+  return 'e.g. Component spec / notes';
 }
 
 export function hasPendingBottles(allocations: MaterialAllocation[]): boolean {
@@ -36,6 +153,33 @@ export function getCategoryForComponent(componentName: string): string {
   if (matched) return matched;
 
   return 'Other';
+}
+
+/**
+ * Partitions warehouse catalog items into category-suggested SKUs (first)
+ * and all other SKUs, handling singular/plural category labels cleanly.
+ */
+export function groupItemsByCategory<T extends { category?: string | null }>(
+  items: T[],
+  componentName: string
+): { expectedCategory: string; suggested: T[]; others: T[] } {
+  const expectedCategory = getCategoryForComponent(componentName);
+  const suggested: T[] = [];
+  const others: T[] = [];
+  for (const item of items) {
+    const itemCat = item.category || '';
+    const matchesCategory =
+      itemCat === expectedCategory ||
+      (Boolean(itemCat) &&
+        expectedCategory !== 'Other' &&
+        getCategoryForComponent(itemCat) === expectedCategory);
+    if (matchesCategory) {
+      suggested.push(item);
+    } else {
+      others.push(item);
+    }
+  }
+  return { expectedCategory, suggested, others };
 }
 
 /**

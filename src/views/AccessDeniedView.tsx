@@ -11,7 +11,7 @@ export type AccessDeniedViewProps = {
 
 const VIEW_NAMES: Record<View, string> = {
   dashboard: 'Factory Dashboard',
-  orders: 'Orders & Procurement Hub',
+  orders: 'Orders',
   clients: 'Clients Directory & CRM',
   items: 'Items Catalogue & Stock Ledger',
   suppliers: 'Suppliers & Vendor Registry',

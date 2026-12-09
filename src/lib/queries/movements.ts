@@ -3,8 +3,7 @@ import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import type { Stage, MovementWithRelations } from '../types/database';
 import { getTodayDateString } from '../utils';
 import {
-  QUERY_SAFETY_LIMIT,
-  checkRowLimitGuard,
+  fetchPagedRows,
   resilientInsert,
   resilientBatchInsert,
   normalizeRawMovementRecord,
@@ -382,34 +381,36 @@ export async function fetchMovements(batchId?: string): Promise<MovementWithRela
   const cacheKey = batchId ? `movements_${batchId}` : 'movements';
   return fetchWithCache(cacheKey, async () => {
     try {
-      let query = supabase
-        .from('stage_movements')
-        .select('*, from_stage:stages!from_stage_id(*), to_stage:stages!to_stage_id(*)')
-        .order('moved_on', { ascending: true })
-        .order('created_at', { ascending: true })
-        .limit(QUERY_SAFETY_LIMIT);
-      if (batchId) query = query.eq('batch_id', batchId);
-      const { data, error } = await query;
-      if (!error && data) {
-        checkRowLimitGuard(data.length, 'stage_movements');
-        return (data as Record<string, unknown>[]).map(normalizeRawMovementRecord) as MovementWithRelations[];
-      }
+      const data = await fetchPagedRows<Record<string, unknown>>('stage_movements', {
+        select: '*, from_stage:stages!from_stage_id(*), to_stage:stages!to_stage_id(*)',
+        order: [
+          { column: 'moved_on', ascending: true },
+          { column: 'created_at', ascending: true },
+          { column: 'id', ascending: true },
+        ],
+        ...(batchId ? { eq: { column: 'batch_id', value: batchId } } : {}),
+      });
+      return data.map(normalizeRawMovementRecord) as MovementWithRelations[];
     } catch {
       // Fall back to in-memory join
     }
 
     // Graceful fallback: Manual in-memory join
-    const [stages, rawMovesRes] = await Promise.all([
+    const [stages, rawMoves] = await Promise.all([
       fetchStages().catch(() => []),
-      batchId
-        ? supabase.from('stage_movements').select('*').eq('batch_id', batchId).order('moved_on', { ascending: true }).limit(QUERY_SAFETY_LIMIT)
-        : supabase.from('stage_movements').select('*').order('moved_on', { ascending: true }).limit(QUERY_SAFETY_LIMIT),
+      fetchPagedRows<Record<string, unknown>>('stage_movements', {
+        select: '*',
+        order: [
+          { column: 'moved_on', ascending: true },
+          { column: 'created_at', ascending: true },
+          { column: 'id', ascending: true },
+        ],
+        ...(batchId ? { eq: { column: 'batch_id', value: batchId } } : {}),
+      }),
     ]);
 
-    if (rawMovesRes.error) throw rawMovesRes.error;
-    checkRowLimitGuard(rawMovesRes.data?.length, 'stage_movements');
     const stageMap = new Map(stages.map((s) => [s.id, s]));
-    return (rawMovesRes.data ?? []).map((m: Record<string, unknown>) => {
+    return rawMoves.map((m) => {
       const normalized = normalizeRawMovementRecord(m);
       return {
         ...normalized,
