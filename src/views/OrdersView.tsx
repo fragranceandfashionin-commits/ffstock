@@ -2,32 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
   ClipboardList,
-  Clock,
-  Copy,
   Download,
   Lock,
   Plus,
   RefreshCw,
-  ShieldAlert,
-  SlidersHorizontal,
-  Trash2,
-  UserPlus,
   X,
 } from 'lucide-react';
 import {
   Button,
-  Card,
-  ConfirmModal,
   EmptyState,
   ErrorBanner,
-  Field,
-  Modal,
   PageHeader,
-  SearchInput,
   TableSkeleton,
-  inputClass,
 } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import { useAuth } from '@/lib/auth';
@@ -35,7 +22,7 @@ import type { View } from '@/lib/types';
 import type { NavigationContext } from '@/components/AppShell';
 import type { MaterialAllocation, UnifiedProductionOrder } from '@/lib/types/database';
 import { classNames, downloadCSV, getTodayDateString } from '@/lib/utils';
-import { computeOrderFollowUpStats, normalizeFollowUpItems } from './follow-up/followUpUtils';
+import { normalizeFollowUpItems } from './follow-up/followUpUtils';
 import type { FollowUpReadinessFilter } from './follow-up/followUpUtils';
 import { AddItemModal } from './items/AddItemModal';
 import { OrderPrintSheet, type OrderPrintJob } from './orders/OrderPrintSheet';
@@ -43,9 +30,14 @@ import { ComponentTrackerPanel } from './orders/ComponentTrackerPanel';
 import { PendingBySupplierPanel } from './orders/PendingBySupplierPanel';
 import { ReceiveAllocationModal } from './orders/ReceiveAllocationModal';
 import { RecentlyInwardedPanel } from './orders/RecentlyInwardedPanel';
-import { UnifiedOrderCard } from './orders/UnifiedOrderCard';
+import { UnifiedOrderCard, type OrderCardUiState } from './orders/UnifiedOrderCard';
+import { OrdersKpiStrip } from './orders/OrdersKpiStrip';
+import { OrdersFilterToolbar } from './orders/OrdersFilterToolbar';
+import { CreateOrderBatchModal } from './orders/CreateOrderBatchModal';
+import { EditOrderModal } from './orders/EditOrderModal';
+import { QuickClientModal } from './orders/QuickClientModal';
+import { OrderLifecycleModals } from './orders/OrderLifecycleModals';
 import {
-  PRESET_SIZES,
   commitVariantTokens,
   hasPendingBottles,
   isServiceComponent,
@@ -79,6 +71,12 @@ const createEmptyBatchItem = (): OrderBatchItem => ({
   status: 'idle',
 });
 
+const DEFAULT_ORDER_CARD_UI: OrderCardUiState = {
+  actionNeededOnly: false,
+  focusedSectionId: null,
+  collapsedSections: new Set(),
+};
+
 export type OrdersViewProps = {
   initialOrderId?: string;
   initialClientId?: string;
@@ -109,6 +107,8 @@ export function OrdersView({
     recentlyReceived,
     recentSourceFilter,
     setRecentSourceFilter,
+    recentLimit = 50,
+    loadMoreRecent,
     pendingVendorAllocations,
     orderReservedByItem,
     clients,
@@ -116,6 +116,7 @@ export function OrdersView({
     items,
     stages,
     loading,
+    refreshing = false,
     error,
     includeCompleted,
     setIncludeCompleted,
@@ -158,7 +159,7 @@ export function OrdersView({
     collapseAllOrders,
   } = useUnifiedOrdersData(initialOrderId);
 
-  // Active sub-workspace mode & supplier tracker filters (lifted for tab continuity)
+  // Active sub-workspace mode & lifted panel filters
   const [activeMode, setActiveMode] = useState<OrdersWorkspaceMode>(
     initialOrdersMode ?? 'orders'
   );
@@ -181,9 +182,26 @@ export function OrdersView({
   const [componentClientId, setComponentClientId] = useState('all');
   const [componentViewLayout, setComponentViewLayout] = useState<'edit' | 'summary'>('edit');
 
+  // Lifted OrderCard UI state (preserved across mode switches)
+  const [orderCardUiMap, setOrderCardUiMap] = useState<Map<string, OrderCardUiState>>(
+    () => new Map()
+  );
+  const handleOrderCardUiChange = useCallback(
+    (orderId: string, updater: (prev: OrderCardUiState) => OrderCardUiState) => {
+      setOrderCardUiMap((prev) => {
+        const next = new Map(prev);
+        const current = next.get(orderId) ?? DEFAULT_ORDER_CARD_UI;
+        next.set(orderId, updater(current));
+        return next;
+      });
+    },
+    []
+  );
+
   // Unified Order Filters & Focus Breadcrumb
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<UnifiedOrderStatusFilter>('all');
+  const [activeOnly, setActiveOnly] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState<string>(initialClientId || 'all');
   const [readinessFilter, setReadinessFilter] = useState<FollowUpReadinessFilter>('all');
   const [stepFilter, setStepFilter] = useState('all');
@@ -194,6 +212,7 @@ export function OrdersView({
   const savedOrderFiltersRef = useRef<{
     searchQuery: string;
     statusFilter: UnifiedOrderStatusFilter;
+    activeOnly: boolean;
     selectedClientId: string;
     readinessFilter: FollowUpReadinessFilter;
     stepFilter: string;
@@ -236,6 +255,19 @@ export function OrdersView({
     orderNo?: string;
   } | null>(null);
   const [reverting, setReverting] = useState(false);
+  const [deleteAllocTarget, setDeleteAllocTarget] = useState<{
+    allocationId: string;
+    componentName: string;
+  } | null>(null);
+  const [deletingAlloc, setDeletingAlloc] = useState(false);
+  const [deleteBatchTarget, setDeleteBatchTarget] = useState<{
+    orderId: string;
+    batchDetailId: string;
+    fragranceName: string;
+    orderNo?: string;
+    resolve: (ok: boolean) => void;
+  } | null>(null);
+  const [deletingBatch, setDeletingBatch] = useState(false);
   const [printJob, setPrintJob] = useState<OrderPrintJob | null>(null);
 
   // Inline SKU creation directly from BOM table row
@@ -262,15 +294,20 @@ export function OrdersView({
   const [quickClientPref, setQuickClientPref] = useState('');
   const [creatingClient, setCreatingClient] = useState(false);
 
-  const printTimerRef = useRef<number | null>(null);
-
+  // Double-rAF print synchronization (ensures React commits OrderPrintSheet DOM before window.print)
   useEffect(() => {
+    if (!printJob) return;
+    let raf2: number | null = null;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        window.print();
+      });
+    });
     return () => {
-      if (printTimerRef.current !== null) {
-        window.clearTimeout(printTimerRef.current);
-      }
+      window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
     };
-  }, []);
+  }, [printJob]);
 
   // Clean up print sheet after print dialog closes
   useEffect(() => {
@@ -313,6 +350,7 @@ export function OrdersView({
       hasInitializedExpansionRef.current = true;
       setSearchQuery('');
       setStatusFilter('all');
+      setActiveOnly(false);
       setSelectedClientId('all');
       setReadinessFilter('all');
       setStepFilter('all');
@@ -321,6 +359,7 @@ export function OrdersView({
     } else if (initialClientId && initialClientId !== 'all') {
       setSearchQuery('');
       setStatusFilter('all');
+      setActiveOnly(false);
       setReadinessFilter('all');
       setStepFilter('all');
       setBomFilter('all');
@@ -329,6 +368,7 @@ export function OrdersView({
     } else if (navKey !== undefined) {
       setSearchQuery('');
       setStatusFilter('all');
+      setActiveOnly(false);
       setSelectedClientId('all');
       setReadinessFilter('all');
       setStepFilter('all');
@@ -364,13 +404,6 @@ export function OrdersView({
 
   const triggerPrint = useCallback((job: OrderPrintJob) => {
     setPrintJob(job);
-    if (printTimerRef.current !== null) {
-      window.clearTimeout(printTimerRef.current);
-    }
-    printTimerRef.current = window.setTimeout(() => {
-      printTimerRef.current = null;
-      window.print();
-    }, 250);
   }, []);
 
   const clearFocusIsolation = useCallback(() => {
@@ -384,6 +417,7 @@ export function OrdersView({
     if (snap) {
       setSearchQuery(snap.searchQuery);
       setStatusFilter(snap.statusFilter);
+      setActiveOnly(snap.activeOnly);
       setSelectedClientId(snap.selectedClientId);
       setReadinessFilter(snap.readinessFilter);
       setStepFilter(snap.stepFilter);
@@ -408,6 +442,7 @@ export function OrdersView({
         savedOrderFiltersRef.current = {
           searchQuery,
           statusFilter,
+          activeOnly,
           selectedClientId,
           readinessFilter,
           stepFilter,
@@ -419,6 +454,7 @@ export function OrdersView({
       setActiveMode('orders');
       setSearchQuery('');
       setStatusFilter('all');
+      setActiveOnly(false);
       setSelectedClientId('all');
       setReadinessFilter('all');
       setStepFilter('all');
@@ -429,6 +465,7 @@ export function OrdersView({
     },
     [
       activeMode,
+      activeOnly,
       bomFilter,
       focusedOrderId,
       hasInitializedExpansionRef,
@@ -470,6 +507,30 @@ export function OrdersView({
       }
     },
     [handleInitiateReceive, handleOpenCustomReceive]
+  );
+
+  const requestDeleteAllocationRow = useCallback(
+    (allocationId: string, componentName: string) => {
+      setDeleteAllocTarget({ allocationId, componentName });
+    },
+    []
+  );
+
+  const requestDeleteBatchDetail = useCallback(
+    (orderId: string, batchDetailId: string): Promise<boolean> => {
+      const targetOrder = orders.find((o) => o.id === orderId);
+      const targetBatch = targetOrder?.batch_details?.find((b) => b.id === batchDetailId);
+      return new Promise((resolve) => {
+        setDeleteBatchTarget({
+          orderId,
+          batchDetailId,
+          fragranceName: targetBatch?.fragrance_name || 'this fragrance',
+          orderNo: targetOrder?.order_no,
+          resolve,
+        });
+      });
+    },
+    [orders]
   );
 
   const handleCopySummary = useCallback(
@@ -518,12 +579,13 @@ export function OrdersView({
       filterUnifiedOrders(orders, {
         searchQuery,
         statusFilter,
+        activeOnly,
         clientId: selectedClientId,
         readiness: readinessFilter,
         stepKey: stepFilter,
         bomFilter,
       }),
-    [orders, searchQuery, statusFilter, selectedClientId, readinessFilter, stepFilter, bomFilter]
+    [orders, searchQuery, statusFilter, activeOnly, selectedClientId, readinessFilter, stepFilter, bomFilter]
   );
 
   const focusedTargetOrder = useMemo(
@@ -539,6 +601,7 @@ export function OrdersView({
   const hasActiveFilters = Boolean(
     searchQuery.trim() ||
       statusFilter !== 'all' ||
+      activeOnly ||
       selectedClientId !== 'all' ||
       readinessFilter !== 'all' ||
       stepFilter !== 'all' ||
@@ -559,6 +622,7 @@ export function OrdersView({
     clearFocusIsolation();
     setSearchQuery('');
     setStatusFilter('all');
+    setActiveOnly(false);
     setSelectedClientId('all');
     setReadinessFilter('all');
     setStepFilter('all');
@@ -754,6 +818,41 @@ export function OrdersView({
     }
   };
 
+  const handleConfirmDeleteAlloc = async () => {
+    if (!deleteAllocTarget) return;
+    setDeletingAlloc(true);
+    try {
+      await handleDeleteAllocationRow(
+        deleteAllocTarget.allocationId,
+        deleteAllocTarget.componentName
+      );
+      setDeleteAllocTarget(null);
+    } finally {
+      setDeletingAlloc(false);
+    }
+  };
+
+  const handleConfirmDeleteBatch = async () => {
+    if (!deleteBatchTarget) return;
+    setDeletingBatch(true);
+    try {
+      const ok = await handleDeleteBatchDetail(
+        deleteBatchTarget.orderId,
+        deleteBatchTarget.batchDetailId
+      );
+      deleteBatchTarget.resolve(ok);
+      setDeleteBatchTarget(null);
+    } finally {
+      setDeletingBatch(false);
+    }
+  };
+
+  const handleCancelDeleteBatch = () => {
+    if (!deleteBatchTarget || deletingBatch) return;
+    deleteBatchTarget.resolve(false);
+    setDeleteBatchTarget(null);
+  };
+
   const handleCreateQuickClientSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickClientName.trim()) {
@@ -805,6 +904,8 @@ export function OrdersView({
     }
   };
 
+  const hideZeroedKpisOnFatalError = Boolean(error && orders.length === 0);
+
   return (
     <>
       <div
@@ -829,11 +930,12 @@ export function OrdersView({
                 type="button"
                 variant="secondary"
                 size="sm"
+                disabled={refreshing}
                 onClick={() => void loadData(false)}
                 title="Refresh all order & inventory sync records"
               >
-                <RefreshCw className="h-4 w-4" />
-                <span>Refresh</span>
+                <RefreshCw className={classNames('h-4 w-4', refreshing && 'animate-spin')} />
+                <span>{refreshing ? 'Syncing...' : 'Refresh'}</span>
               </Button>
               <Button
                 type="button"
@@ -855,529 +957,141 @@ export function OrdersView({
           }
         />
 
-        {/* Compact Single-Row KPI Strip (scrolls above sticky dock) */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveMode('orders');
-              clearAllFilters();
-            }}
-            className={classNames(
-              'text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-slate-300 transition cursor-pointer flex items-center justify-between gap-2',
-              activeMode === 'orders' && !hasActiveFilters && !focusedTargetOrder
-                ? 'border-slate-400 ring-2 ring-slate-900/10'
-                : 'border-slate-200'
-            )}
-          >
-            <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block truncate">
-                Active Orders
-              </span>
-              <div className="flex items-baseline gap-1.5 mt-0.5">
-                <span className="text-lg font-black text-slate-900 font-mono leading-none">
-                  {kpis.activeOrders}
-                </span>
-                <span className="text-[10px] text-slate-500 truncate">In pipeline</span>
-              </div>
-            </div>
-            <ClipboardList className="h-4 w-4 text-slate-400 shrink-0" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              clearFocusIsolation();
-              setActiveMode('orders');
-              if (activeMode === 'orders' && readinessFilter === 'confirmed') {
-                setReadinessFilter('all');
-                return;
-              }
-              setSearchQuery('');
-              setStatusFilter('all');
-              setStepFilter('all');
-              setReadinessFilter('confirmed');
-              setBomFilter('all');
-            }}
-            className={classNames(
-              'text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-emerald-300 transition cursor-pointer flex items-center justify-between gap-2',
-              activeMode === 'orders' && readinessFilter === 'confirmed'
-                ? 'border-emerald-400 ring-2 ring-emerald-500/25'
-                : 'border-slate-200'
-            )}
-          >
-            <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block truncate">
-                Confirmed
-              </span>
-              <div className="flex items-baseline gap-1.5 mt-0.5">
-                <span className="text-lg font-black text-emerald-700 font-mono leading-none">
-                  {kpis.confirmedOrders}
-                </span>
-                <span className="text-[10px] text-slate-500 truncate">Party approved</span>
-              </div>
-            </div>
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              clearFocusIsolation();
-              setActiveMode('orders');
-              if (activeMode === 'orders' && readinessFilter === 'blocked') {
-                setReadinessFilter('all');
-                return;
-              }
-              setSearchQuery('');
-              setStatusFilter('all');
-              setStepFilter('all');
-              setReadinessFilter('blocked');
-              setBomFilter('all');
-            }}
-            className={classNames(
-              'text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-rose-300 transition cursor-pointer flex items-center justify-between gap-2',
-              activeMode === 'orders' && readinessFilter === 'blocked'
-                ? 'border-rose-400 ring-2 ring-rose-500/25'
-                : 'border-slate-200'
-            )}
-          >
-            <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 block truncate">
-                Blocked Steps
-              </span>
-              <div className="flex items-baseline gap-1.5 mt-0.5">
-                <span className="text-lg font-black text-rose-700 font-mono leading-none">
-                  {kpis.blockedStepsCount}
-                </span>
-                <span className="text-[10px] text-slate-500 truncate">
-                  {blockedOrdersCount} {blockedOrdersCount === 1 ? 'order' : 'orders'}
-                </span>
-              </div>
-            </div>
-            <ShieldAlert className="h-4 w-4 text-rose-600 shrink-0" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              clearFocusIsolation();
-              setActiveMode('orders');
-              if (activeMode === 'orders' && bomFilter === 'pending_bom') {
-                setBomFilter('all');
-                return;
-              }
-              setSearchQuery('');
-              setStatusFilter('all');
-              setStepFilter('all');
-              setBomFilter('pending_bom');
-              setReadinessFilter('all');
-            }}
-            className={classNames(
-              'text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-amber-300 transition cursor-pointer flex items-center justify-between gap-2',
-              activeMode === 'orders' && bomFilter === 'pending_bom'
-                ? 'border-amber-400 ring-2 ring-amber-500/25'
-                : 'border-slate-200'
-            )}
-          >
-            <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block truncate">
-                Pending Materials
-              </span>
-              <div className="flex items-baseline gap-1.5 mt-0.5">
-                <span className="text-lg font-black text-amber-700 font-mono leading-none">
-                  {kpis.pendingBomItems}
-                </span>
-                <span className="text-[10px] text-slate-500 truncate">Awaiting receipt</span>
-              </div>
-            </div>
-            <Clock className="h-4 w-4 text-amber-600 shrink-0" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              clearFocusIsolation();
-              setSupplierSearchQuery('');
-              setSupplierSelectedVendorId('all');
-              setSupplierSelectedClientId('all');
-              setSupplierUrgencyFilter('overdue');
-              setSupplierUrgencyNonce((n) => n + 1);
-              setSupplierExpansionNonce((n) => n + 1);
-              setActiveMode('supplier-pending');
-            }}
-            className={classNames(
-              'col-span-2 md:col-span-1 text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-rose-300 transition cursor-pointer flex items-center justify-between gap-2',
-              activeMode === 'supplier-pending'
-                ? 'border-rose-400 ring-2 ring-rose-500/25'
-                : 'border-slate-200'
-            )}
-          >
-            <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 block truncate">
-                Overdue Vendor
-              </span>
-              <div className="flex items-baseline gap-1.5 mt-0.5">
-                <span
-                  className={classNames(
-                    'text-lg font-black font-mono leading-none',
-                    kpis.overdueVendorItems > 0 ? 'text-rose-600' : 'text-slate-900'
-                  )}
-                >
-                  {kpis.overdueVendorItems}
-                </span>
-                <span className="text-[10px] text-slate-500 truncate">Supplier queue &rarr;</span>
-              </div>
-            </div>
-            <AlertTriangle
-              className={classNames(
-                'h-4 w-4 shrink-0',
-                kpis.overdueVendorItems > 0 ? 'text-rose-600' : 'text-slate-400'
-              )}
-            />
-          </button>
-        </div>
-
-        {/* Sticky Dock: Mode Switcher + Primary Order Toolbar */}
-        <div className="lg:sticky lg:top-16 lg:z-30 lg:bg-slate-50/95 lg:backdrop-blur-xs lg:py-1.5 space-y-2">
-          <div className="min-w-0 w-full flex items-center justify-between gap-2">
-            <div className="max-w-full overflow-x-auto scrollbar-none inline-flex flex-nowrap rounded-2xl border border-slate-200 bg-white p-1 shadow-2xs gap-1">
-              <button
-                type="button"
-                onClick={() => handleModeSwitch('orders')}
-                className={classNames(
-                  'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
-                  activeMode === 'orders'
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                )}
-              >
-                <span>By Order</span>
-                <span
-                  className={classNames(
-                    'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
-                    activeMode === 'orders'
-                      ? 'bg-slate-700 text-white'
-                      : 'bg-slate-100 text-slate-700'
-                  )}
-                >
-                  {orders.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleModeSwitch('by-component')}
-                className={classNames(
-                  'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
-                  activeMode === 'by-component'
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                )}
-              >
-                <span>By Component</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleModeSwitch('supplier-pending')}
-                className={classNames(
-                  'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
-                  activeMode === 'supplier-pending'
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                )}
-              >
-                <span>By Supplier</span>
-                <span
-                  className={classNames(
-                    'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
-                    kpis.overdueVendorItems > 0
-                      ? 'bg-rose-600 text-white'
-                      : activeMode === 'supplier-pending'
-                      ? 'bg-slate-700 text-white'
-                      : 'bg-amber-100 text-amber-800'
-                  )}
-                >
-                  {pendingVendorAllocations.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleModeSwitch('recent-inward')}
-                className={classNames(
-                  'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
-                  activeMode === 'recent-inward'
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                )}
-              >
-                <span>Recent Inward</span>
-                <span
-                  className={classNames(
-                    'px-1.5 py-0.5 rounded-md font-mono text-[10px]',
-                    activeMode === 'recent-inward'
-                      ? 'bg-slate-700 text-white'
-                      : 'bg-emerald-100 text-emerald-800'
-                  )}
-                >
-                  {recentlyReceived.length}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {!loading && activeMode === 'orders' && (
-            <Card noPadding className="p-2 sm:p-2.5 bg-white/95 border border-slate-200/80 shadow-xs rounded-2xl space-y-2">
-              <div className="flex flex-col lg:flex-row gap-2 lg:items-center lg:justify-between">
-                <div className="flex-1 min-w-0 lg:max-w-lg flex items-center gap-2">
-                  <SearchInput
-                    value={searchQuery}
-                    onChange={(val) => {
-                      clearFocusIsolation();
-                      setSearchQuery(val);
-                    }}
-                    className="max-w-none"
-                    placeholder="Search Order #, product, client, material, or step note..."
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowMobileSecondaryFilters((v) => !v)}
-                    aria-expanded={showMobileSecondaryFilters}
-                    className={classNames(
-                      'lg:hidden inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold shrink-0 cursor-pointer transition min-h-[38px]',
-                      showMobileSecondaryFilters || activeSecondaryFilterCount > 0
-                        ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    )}
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span>More Filters{activeSecondaryFilterCount > 0 ? ` (${activeSecondaryFilterCount})` : ''}</span>
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-0.5 text-xs font-semibold text-slate-600 gap-0.5">
-                    <button
-                      type="button"
-                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                        statusFilter === 'all'
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'hover:text-slate-900'
-                      }`}
-                      onClick={() => {
-                        clearFocusIsolation();
-                        setStatusFilter('all');
-                      }}
-                    >
-                      {hasArchivedLoaded ? 'All Loaded' : 'All Active'} ({orders.length})
-                    </button>
-                    <button
-                      type="button"
-                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                        statusFilter === 'planning'
-                          ? 'bg-white text-amber-700 shadow-sm'
-                          : 'hover:text-slate-900'
-                      }`}
-                      onClick={() => {
-                        clearFocusIsolation();
-                        setStatusFilter('planning');
-                      }}
-                    >
-                      Planning ({orders.filter((o) => o.status === 'planning').length})
-                    </button>
-                    <button
-                      type="button"
-                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                        statusFilter === 'in_progress'
-                          ? 'bg-white text-emerald-700 shadow-sm'
-                          : 'hover:text-slate-900'
-                      }`}
-                      onClick={() => {
-                        clearFocusIsolation();
-                        setStatusFilter('in_progress');
-                      }}
-                    >
-                      In Progress ({orders.filter((o) => o.status === 'in_progress').length})
-                    </button>
-                    {hasCompletedLoaded && (
-                      <button
-                        type="button"
-                        className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                          statusFilter === 'completed'
-                            ? 'bg-white text-emerald-800 shadow-sm'
-                            : 'hover:text-slate-900'
-                        }`}
-                        onClick={() => {
-                          clearFocusIsolation();
-                          setStatusFilter('completed');
-                        }}
-                      >
-                        Completed ({orders.filter((o) => o.status === 'completed').length})
-                      </button>
-                    )}
-                    {hasCancelledLoaded && (
-                      <button
-                        type="button"
-                        className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                          statusFilter === 'cancelled'
-                            ? 'bg-white text-slate-900 shadow-sm'
-                            : 'hover:text-slate-900'
-                        }`}
-                        onClick={() => {
-                          clearFocusIsolation();
-                          setStatusFilter('cancelled');
-                        }}
-                      >
-                        Cancelled ({orders.filter((o) => o.status === 'cancelled').length})
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-2">
-                    <button
-                      type="button"
-                      className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer font-medium"
-                      onClick={() => expandOrders(displayedOrders.map((o) => o.id))}
-                    >
-                      Expand All
-                    </button>
-                    <button
-                      type="button"
-                      className="text-xs text-slate-500 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer font-medium"
-                      onClick={collapseAllOrders}
-                    >
-                      Collapse
-                    </button>
-                    <span className="text-[11px] font-mono font-semibold text-slate-500 px-1.5">
-                      {displayedOrders.length} / {orders.length}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Integrated Secondary Filters Row */}
-              <div
-                className={classNames(
-                  'border-t border-slate-100 pt-2 flex-wrap items-center gap-2 text-xs',
-                  showMobileSecondaryFilters ? 'flex' : 'hidden lg:flex'
-                )}
-              >
-                <select
-                  className={`${inputClass} w-full sm:w-auto max-w-full sm:max-w-[210px] py-1 text-xs`}
-                  value={selectedClientId}
-                  onChange={(e) => {
-                    clearFocusIsolation();
-                    setSelectedClientId(e.target.value);
-                  }}
-                  aria-label="Filter by Client"
-                >
-                  <option value="all">All Clients ({clients.length})</option>
-                  {sortedClients.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.company_name ? `(${c.company_name})` : ''}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  className={`${inputClass} w-full sm:w-auto max-w-full sm:max-w-[200px] py-1 text-xs`}
-                  value={readinessFilter}
-                  onChange={(e) => {
-                    clearFocusIsolation();
-                    setReadinessFilter(e.target.value as FollowUpReadinessFilter);
-                  }}
-                  aria-label="Filter by Follow-Up Readiness"
-                >
-                  <option value="all">All Step States</option>
-                  <option value="confirmed">Order Confirmed</option>
-                  <option value="unconfirmed">Unconfirmed Party</option>
-                  <option value="blocked">Has &quot;No&quot; Blockers</option>
-                  <option value="pending">Pending Steps</option>
-                  <option value="ready">All &quot;Yes&quot; Ready</option>
-                </select>
-
-                <select
-                  className={`${inputClass} w-full sm:w-auto max-w-full sm:max-w-[210px] py-1 text-xs`}
-                  value={stepFilter}
-                  onChange={(e) => {
-                    clearFocusIsolation();
-                    setStepFilter(e.target.value);
-                  }}
-                  aria-label="Filter by Stalled Follow-Up Step"
-                >
-                  <option value="all">All Steps</option>
-                  {normalizedStages.map((st) => (
-                    <option key={st.id} value={st.step_key}>
-                      Stalled: #{st.sort_order} {st.label}
-                    </option>
-                  ))}
-                </select>
-
-                <label
-                  className={classNames(
-                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition',
-                    includeCompleted
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                  )}
-                >
-                  <input
-                    type="checkbox"
-                    checked={includeCompleted}
-                    onChange={(e) => {
-                      clearFocusIsolation();
-                      setIncludeCompleted(e.target.checked);
-                    }}
-                    className="rounded border-slate-300 text-slate-900"
-                  />
-                  Include Completed
-                </label>
-
-                <label
-                  className={classNames(
-                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition',
-                    includeCancelled
-                      ? 'border-slate-400 bg-slate-200 text-slate-900'
-                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                  )}
-                >
-                  <input
-                    type="checkbox"
-                    checked={includeCancelled}
-                    onChange={(e) => {
-                      clearFocusIsolation();
-                      setIncludeCancelled(e.target.checked);
-                    }}
-                    className="rounded border-slate-300 text-slate-900"
-                  />
-                  Include Cancelled
-                </label>
-
-                {hasActiveFilters && (
-                  <button
-                    type="button"
-                    onClick={clearAllFilters}
-                    className="ml-auto text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
-                  >
-                    Clear All Filters
-                  </button>
-                )}
-              </div>
-            </Card>
-          )}
-        </div>
-
         {error && (
           <div className="flex flex-col sm:flex-row sm:items-center gap-3">
             <div className="flex-1">
               <ErrorBanner message={error} />
             </div>
-            <Button type="button" variant="outline" size="sm" onClick={() => void loadData(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={refreshing}
+              onClick={() => void loadData(false)}
+            >
               Retry
             </Button>
           </div>
+        )}
+
+        {!hideZeroedKpisOnFatalError && (
+          <>
+            <OrdersKpiStrip
+              kpis={kpis}
+              blockedOrdersCount={blockedOrdersCount}
+              activeMode={activeMode}
+              hasActiveFilters={hasActiveFilters}
+              hasFocusedOrder={Boolean(focusedTargetOrder)}
+              readinessFilter={readinessFilter}
+              bomFilter={bomFilter}
+              onSelectActiveOrders={() => {
+                setActiveMode('orders');
+                clearAllFilters();
+              }}
+              onToggleConfirmed={() => {
+                clearFocusIsolation();
+                setActiveMode('orders');
+                if (activeMode === 'orders' && readinessFilter === 'confirmed') {
+                  setReadinessFilter('all');
+                  setActiveOnly(false);
+                  return;
+                }
+                setSearchQuery('');
+                setStatusFilter('all');
+                setActiveOnly(true);
+                setStepFilter('all');
+                setReadinessFilter('confirmed');
+                setBomFilter('all');
+              }}
+              onToggleBlocked={() => {
+                clearFocusIsolation();
+                setActiveMode('orders');
+                if (activeMode === 'orders' && readinessFilter === 'blocked') {
+                  setReadinessFilter('all');
+                  setActiveOnly(false);
+                  return;
+                }
+                setSearchQuery('');
+                setStatusFilter('all');
+                setActiveOnly(true);
+                setStepFilter('all');
+                setReadinessFilter('blocked');
+                setBomFilter('all');
+              }}
+              onTogglePendingMaterials={() => {
+                clearFocusIsolation();
+                setActiveMode('orders');
+                if (activeMode === 'orders' && bomFilter === 'pending_bom') {
+                  setBomFilter('all');
+                  return;
+                }
+                setSearchQuery('');
+                setStatusFilter('all');
+                setActiveOnly(false);
+                setStepFilter('all');
+                setBomFilter('pending_bom');
+                setReadinessFilter('all');
+              }}
+              onSelectOverdueVendor={() => {
+                clearFocusIsolation();
+                setSupplierSearchQuery('');
+                setSupplierSelectedVendorId('all');
+                setSupplierSelectedClientId('all');
+                setSupplierUrgencyFilter('overdue');
+                setSupplierUrgencyNonce((n) => n + 1);
+                setSupplierExpansionNonce((n) => n + 1);
+                setActiveMode('supplier-pending');
+              }}
+            />
+
+            <OrdersFilterToolbar
+              activeMode={activeMode}
+              onModeSwitch={handleModeSwitch}
+              loading={loading}
+              orders={orders}
+              displayedOrdersCount={displayedOrders.length}
+              pendingVendorCount={pendingVendorAllocations.length}
+              overdueVendorItems={kpis.overdueVendorItems}
+              recentlyReceivedCount={recentlyReceived.length}
+              clients={sortedClients}
+              normalizedStages={normalizedStages}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              statusFilter={statusFilter}
+              onStatusFilterChange={(next) => {
+                setStatusFilter(next);
+                if (next === 'completed' || next === 'cancelled') {
+                  setActiveOnly(false);
+                }
+              }}
+              selectedClientId={selectedClientId}
+              onSelectedClientIdChange={setSelectedClientId}
+              readinessFilter={readinessFilter}
+              onReadinessFilterChange={(next) => {
+                setReadinessFilter(next);
+                if (next === 'all') setActiveOnly(false);
+              }}
+              stepFilter={stepFilter}
+              onStepFilterChange={setStepFilter}
+              bomFilter={bomFilter}
+              onBomFilterChange={setBomFilter}
+              includeCompleted={includeCompleted}
+              onIncludeCompletedChange={setIncludeCompleted}
+              includeCancelled={includeCancelled}
+              onIncludeCancelledChange={setIncludeCancelled}
+              hasCompletedLoaded={hasCompletedLoaded}
+              hasCancelledLoaded={hasCancelledLoaded}
+              hasArchivedLoaded={hasArchivedLoaded}
+              hasActiveFilters={hasActiveFilters}
+              activeSecondaryFilterCount={activeSecondaryFilterCount}
+              showMobileSecondaryFilters={showMobileSecondaryFilters}
+              onToggleMobileSecondaryFilters={() => setShowMobileSecondaryFilters((v) => !v)}
+              onClearAllFilters={clearAllFilters}
+              onExpandAll={() => expandOrders(displayedOrders.map((o) => o.id))}
+              onCollapseAll={collapseAllOrders}
+              onClearFocusIsolation={clearFocusIsolation}
+            />
+          </>
         )}
 
         {missingStickerStagesInDb && (
@@ -1415,7 +1129,7 @@ export function OrdersView({
         {/* Workspace Mode Body */}
         {loading ? (
           <TableSkeleton rows={6} cols={5} />
-        ) : activeMode === 'by-component' ? (
+        ) : hideZeroedKpisOnFatalError ? null : activeMode === 'by-component' ? (
           <ComponentTrackerPanel
             orders={orders}
             clients={sortedClients}
@@ -1428,6 +1142,7 @@ export function OrdersView({
             canAccessView={canAccessView}
             duplicatingAllocId={duplicatingAllocId}
             missingStickerStagesInDb={missingStickerStagesInDb}
+            hasArchivedLoaded={hasArchivedLoaded}
             selectedCategory={componentCategory}
             onSelectedCategoryChange={setComponentCategory}
             statusFilter={componentStatusFilter}
@@ -1445,10 +1160,10 @@ export function OrdersView({
             onAllocationFieldChange={handleAllocationFieldChange}
             onDuplicateAllocationRow={handleDuplicateAllocationRow}
             onAddCustomRow={handleAddCustomAllocationRow}
-            onDeleteAllocationRow={handleDeleteAllocationRow}
+            onDeleteAllocationRow={requestDeleteAllocationRow}
             onAddBatchDetail={handleAddBatchDetail}
             onUpdateBatchDetail={handleUpdateBatchDetail}
-            onDeleteBatchDetail={handleDeleteBatchDetail}
+            onDeleteBatchDetail={requestDeleteBatchDetail}
             onInitiateReceive={(alloc, ord, drafts) =>
               handleRequestReceive(alloc, ord, drafts, 'initiate')
             }
@@ -1505,8 +1220,11 @@ export function OrdersView({
         ) : activeMode === 'recent-inward' ? (
           <RecentlyInwardedPanel
             items={recentlyReceived}
+            clients={sortedClients}
             sourceFilter={recentSourceFilter}
             onSourceFilterChange={setRecentSourceFilter}
+            limit={recentLimit}
+            onLoadMore={loadMoreRecent}
             canReverseAllocation={canReverseAllocation}
             canAccessItems={canAccessView('items')}
             onFocusOrder={handleFocusOrder}
@@ -1524,7 +1242,7 @@ export function OrdersView({
         ) : (
           /* Mode 1: Orders & Contextual Follow-Ups */
           <div className="space-y-3">
-            {/* Active Filter Chips (always visible on mobile & desktop when filters active) */}
+            {/* Active Filter Chips */}
             {hasActiveFilters && (
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 {searchQuery.trim() && (
@@ -1547,6 +1265,16 @@ export function OrdersView({
                     <X className="h-3 w-3" />
                   </button>
                 )}
+                {activeOnly && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveOnly(false)}
+                    className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 font-bold hover:bg-emerald-100 transition cursor-pointer"
+                  >
+                    <span>Active Orders Only</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
                 {selectedClientId !== 'all' && (
                   <button
                     type="button"
@@ -1562,7 +1290,10 @@ export function OrdersView({
                 {readinessFilter !== 'all' && (
                   <button
                     type="button"
-                    onClick={() => setReadinessFilter('all')}
+                    onClick={() => {
+                      setReadinessFilter('all');
+                      setActiveOnly(false);
+                    }}
                     className="inline-flex items-center gap-1 rounded-full bg-rose-50 text-rose-800 border border-rose-200 px-2.5 py-0.5 font-bold hover:bg-rose-100 transition cursor-pointer"
                   >
                     <span>Readiness: {readinessFilter}</span>
@@ -1689,6 +1420,8 @@ export function OrdersView({
                     key={order.id}
                     order={order}
                     isExpanded={expandedOrderIds.has(order.id)}
+                    uiState={orderCardUiMap.get(order.id)}
+                    onUiStateChange={handleOrderCardUiChange}
                     items={items}
                     suppliers={suppliers}
                     canEditOrders={canEditOrders}
@@ -1704,10 +1437,10 @@ export function OrdersView({
                     onAllocationFieldChange={handleAllocationFieldChange}
                     onDuplicateAllocationRow={handleDuplicateAllocationRow}
                     onAddCustomRow={handleAddCustomAllocationRow}
-                    onDeleteAllocationRow={handleDeleteAllocationRow}
+                    onDeleteAllocationRow={requestDeleteAllocationRow}
                     onAddBatchDetail={handleAddBatchDetail}
                     onUpdateBatchDetail={handleUpdateBatchDetail}
-                    onDeleteBatchDetail={handleDeleteBatchDetail}
+                    onDeleteBatchDetail={requestDeleteBatchDetail}
                     onInitiateReceive={(alloc, ord, drafts) =>
                       handleRequestReceive(alloc, ord, drafts, 'initiate')
                     }
@@ -1742,618 +1475,68 @@ export function OrdersView({
           </div>
         )}
 
-        {/* CREATE MULTI-ORDER BATCH MODAL */}
-        <Modal
+        <CreateOrderBatchModal
           isOpen={showCreateModal}
           onClose={() => setShowCreateModal(false)}
-          loading={creatingBatch}
-          title={
-            batchItems.length === 1
-              ? 'Create Production Order'
-              : `Create ${batchItems.length} Production Orders`
-          }
-          maxWidthClass="max-w-4xl"
-        >
-          <p className="text-xs text-slate-500 -mt-2 mb-4">
-            Configure one or more product orders under a single client. Each order automatically
-            creates material rows and follow-up steps.
-          </p>
+          creatingBatch={creatingBatch}
+          batchProgress={batchProgress}
+          batchClientId={batchClientId}
+          onBatchClientIdChange={setBatchClientId}
+          batchItems={batchItems}
+          onBatchItemsChange={setBatchItems}
+          createEmptyLine={createEmptyBatchItem}
+          onCommitVariants={commitBatchItemVariants}
+          onResetForm={() => setBatchItems([createEmptyBatchItem()])}
+          onSubmit={handleCreateBatchOrderSubmit}
+          clients={sortedClients}
+          canManageClients={canManageClients}
+          onOpenQuickClient={() => {
+            setQuickClientName('');
+            setQuickClientCompany('');
+            setQuickClientPhone('');
+            setQuickClientEmail('');
+            setQuickClientPref('');
+            setShowQuickClientModal(true);
+          }}
+        />
 
-          <form onSubmit={handleCreateBatchOrderSubmit} className="space-y-4">
-            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                <label
-                  htmlFor="batch-client-select"
-                  className="text-xs font-bold text-slate-700 uppercase tracking-wider"
-                >
-                  Select Client <span className="text-rose-500">*</span>
-                </label>
-                {canManageClients && (
-                  <button
-                    type="button"
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 hover:underline cursor-pointer min-h-[36px] sm:min-h-0"
-                    onClick={() => {
-                      setQuickClientName('');
-                      setQuickClientCompany('');
-                      setQuickClientPhone('');
-                      setQuickClientEmail('');
-                      setQuickClientPref('');
-                      setShowQuickClientModal(true);
-                    }}
-                  >
-                    <UserPlus className="h-3.5 w-3.5" />
-                    + Quick Add Client
-                  </button>
-                )}
-              </div>
-              <select
-                id="batch-client-select"
-                className={inputClass}
-                value={batchClientId}
-                onChange={(e) => setBatchClientId(e.target.value)}
-                required
-              >
-                <option value="">-- Choose Client --</option>
-                {sortedClients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} {c.company_name ? `(${c.company_name})` : ''}
-                    {c.status === 'inactive' ? ' [Inactive]' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                  Order Batch Lines ({batchItems.length})
-                </h4>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs text-slate-500">
-                    Each line creates an order with materials &amp; follow-up checkpoints
-                  </span>
-                  {(batchItems.length > 1 ||
-                    batchItems.some(
-                      (it) =>
-                        it.product_name.trim() ||
-                        it.total_qty !== '' ||
-                        it.variants.length > 0 ||
-                        it.due_date ||
-                        it.notes.trim()
-                    )) && (
-                    <button
-                      type="button"
-                      disabled={creatingBatch}
-                      onClick={() => setBatchItems([createEmptyBatchItem()])}
-                      className="text-xs font-semibold text-slate-500 hover:text-rose-600 hover:underline cursor-pointer disabled:opacity-50"
-                    >
-                      Reset Form
-                    </button>
-                  )}
-                </div>
-              </div>
-
-                  {batchItems.map((item, idx) => (
-                    <div
-                      key={item.tempId}
-                      className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs space-y-3"
-                    >
-                      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
-                            Line #{idx + 1}
-                          </span>
-                          {item.error && (
-                            <span className="inline-flex items-center gap-1 text-xs text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
-                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                              {item.error}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              const next = [...batchItems];
-                              next.splice(idx + 1, 0, {
-                                ...item,
-                                tempId: crypto.randomUUID(),
-                                variants: [...item.variants],
-                                variantInput: '',
-                                status: 'idle',
-                                error: undefined,
-                              });
-                              setBatchItems(next);
-                            }}
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                            Duplicate
-                          </Button>
-                          {batchItems.length > 1 && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
-                              onClick={() =>
-                                setBatchItems(batchItems.filter((_, i) => i !== idx))
-                              }
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Remove
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                        <div className="md:col-span-2">
-                          <Field label="Product Name" required>
-                            <input
-                              type="text"
-                              className={inputClass}
-                              placeholder="e.g. Royal Oud Extrait de Parfum"
-                              value={item.product_name}
-                              onChange={(e) =>
-                                setBatchItems((prev) =>
-                                  prev.map((it, i) =>
-                                    i === idx ? { ...it, product_name: e.target.value } : it
-                                  )
-                                )
-                              }
-                              required
-                            />
-                          </Field>
-                        </div>
-
-                        <div>
-                          <Field label="Total Units" required>
-                            <input
-                              type="number"
-                              min="1"
-                              step="1"
-                              className={inputClass}
-                              placeholder="e.g. 5000"
-                              value={item.total_qty}
-                              onChange={(e) =>
-                                setBatchItems((prev) =>
-                                  prev.map((it, i) =>
-                                    i === idx
-                                      ? {
-                                          ...it,
-                                          total_qty: e.target.value
-                                            ? parseInt(e.target.value, 10)
-                                            : '',
-                                        }
-                                      : it
-                                  )
-                                )
-                              }
-                              required
-                            />
-                          </Field>
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-                          <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                            Bottle Sizes / Variants
-                          </label>
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span className="text-[11px] text-slate-400">Quick Add:</span>
-                            {PRESET_SIZES.map((sz) => (
-                              <button
-                                key={sz}
-                                type="button"
-                                onClick={() =>
-                                  setBatchItems((prev) =>
-                                    prev.map((it, i) =>
-                                      i === idx && !it.variants.includes(sz)
-                                        ? { ...it, variants: [...it.variants, sz] }
-                                        : it
-                                    )
-                                  )
-                                }
-                                className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer"
-                              >
-                                + {sz}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            className={inputClass}
-                            placeholder="Type variant and press Enter or comma (e.g. 30ml, 50ml)"
-                            value={item.variantInput}
-                            onChange={(e) =>
-                              setBatchItems((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, variantInput: e.target.value } : it
-                                )
-                              )
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ',') {
-                                e.preventDefault();
-                                commitBatchItemVariants(idx);
-                              }
-                            }}
-                          />
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => commitBatchItemVariants(idx)}
-                          >
-                            Add
-                          </Button>
-                        </div>
-
-                        {item.variants.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 mt-2">
-                            {item.variants.map((v) => (
-                              <span
-                                key={v}
-                                className="inline-flex items-center gap-1 text-xs font-semibold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-lg border border-indigo-200"
-                              >
-                                {v}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setBatchItems((prev) =>
-                                      prev.map((it, i) =>
-                                        i === idx
-                                          ? {
-                                              ...it,
-                                              variants: it.variants.filter((vr) => vr !== v),
-                                            }
-                                          : it
-                                      )
-                                    )
-                                  }
-                                  className="hover:text-rose-600 cursor-pointer"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <Field label="Target Due Date">
-                          <input
-                            type="date"
-                            className={inputClass}
-                            value={item.due_date}
-                            onChange={(e) =>
-                              setBatchItems((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, due_date: e.target.value } : it
-                                )
-                              )
-                            }
-                          />
-                        </Field>
-                        <Field label="Production Notes">
-                          <input
-                            type="text"
-                            className={inputClass}
-                            placeholder="Packaging guidelines, special bottling..."
-                            value={item.notes}
-                            onChange={(e) =>
-                              setBatchItems((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, notes: e.target.value } : it
-                                )
-                              )
-                            }
-                          />
-                        </Field>
-                      </div>
-                    </div>
-                  ))}
-
-                  <button
-                    type="button"
-                    onClick={() => setBatchItems((prev) => [...prev, createEmptyBatchItem()])}
-                    className="w-full py-3 border-2 border-dashed border-indigo-200 hover:border-indigo-400 bg-white hover:bg-indigo-50/50 text-indigo-700 font-semibold rounded-xl text-sm flex items-center justify-center gap-2 transition cursor-pointer"
-                  >
-                    <Plus className="h-4 w-4" />
-                    + Add Another Order Line
-                  </button>
-                </div>
-
-                <div className="pt-4 border-t border-slate-100 bg-white flex flex-col sm:flex-row items-center justify-between gap-3">
-                  <div className="text-xs text-slate-600">
-                    <span className="font-bold text-slate-800">
-                      {batchItems.length} Order{batchItems.length > 1 ? 's' : ''}
-                    </span>{' '}
-                    to Create &bull; Total Volume:{' '}
-                    <span className="font-mono font-bold text-slate-900">
-                      {batchItems
-                        .reduce(
-                          (acc, itm) =>
-                            acc + (typeof itm.total_qty === 'number' && Number.isFinite(itm.total_qty) ? itm.total_qty : 0),
-                          0
-                        )
-                        .toLocaleString()}
-                    </span>{' '}
-                    Units
-                  </div>
-
-                  <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => setShowCreateModal(false)}
-                      disabled={creatingBatch}
-                    >
-                      Cancel
-                    </Button>
-                    <Button type="submit" variant="primary" loading={creatingBatch}>
-                      {creatingBatch && batchProgress
-                        ? `Creating Order ${batchProgress.current} of ${batchProgress.total}...`
-                        : batchItems.length === 1
-                        ? 'Create Production Order'
-                        : `Create ${batchItems.length} Production Orders`}
-                    </Button>
-                  </div>
-                </div>
-          </form>
-        </Modal>
-
-        {/* QUICK ADD CLIENT MODAL */}
-        <Modal
+        <QuickClientModal
           isOpen={showQuickClientModal}
           onClose={() => setShowQuickClientModal(false)}
-          loading={creatingClient}
-          title="Quick Add Client"
-          maxWidthClass="max-w-md"
-          zIndexClass="z-[70]"
-        >
-          <p className="text-xs text-slate-500 -mt-2 mb-3">
-            Add client without leaving order creation
-          </p>
-          <form onSubmit={handleCreateQuickClientSubmit} className="space-y-3.5">
-            <Field label="Client Name" required>
-              <input
-                type="text"
-                className={inputClass}
-                placeholder="e.g. John Doe"
-                value={quickClientName}
-                onChange={(e) => setQuickClientName(e.target.value)}
-                required
-                autoFocus
-              />
-            </Field>
-            <Field label="Company / Brand Name">
-              <input
-                type="text"
-                className={inputClass}
-                placeholder="e.g. Maison de Luxe"
-                value={quickClientCompany}
-                onChange={(e) => setQuickClientCompany(e.target.value)}
-              />
-            </Field>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Phone">
-                <input
-                  type="tel"
-                  className={inputClass}
-                  placeholder="+91 98765 43210"
-                  value={quickClientPhone}
-                  onChange={(e) => setQuickClientPhone(e.target.value)}
-                />
-              </Field>
-              <Field label="Email">
-                <input
-                  type="email"
-                  className={inputClass}
-                  placeholder="contact@brand.com"
-                  value={quickClientEmail}
-                  onChange={(e) => setQuickClientEmail(e.target.value)}
-                />
-              </Field>
-            </div>
-            <Field label="Packaging Preferences">
-              <input
-                type="text"
-                className={inputClass}
-                placeholder="e.g. Gold caps, velvet box lining"
-                value={quickClientPref}
-                onChange={(e) => setQuickClientPref(e.target.value)}
-              />
-            </Field>
+          creatingClient={creatingClient}
+          name={quickClientName}
+          onNameChange={setQuickClientName}
+          company={quickClientCompany}
+          onCompanyChange={setQuickClientCompany}
+          phone={quickClientPhone}
+          onPhoneChange={setQuickClientPhone}
+          email={quickClientEmail}
+          onEmailChange={setQuickClientEmail}
+          preferences={quickClientPref}
+          onPreferencesChange={setQuickClientPref}
+          onSubmit={handleCreateQuickClientSubmit}
+        />
 
-            <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={creatingClient}
-                onClick={() => setShowQuickClientModal(false)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" variant="primary" size="sm" loading={creatingClient}>
-                Save &amp; Select
-              </Button>
-            </div>
-          </form>
-        </Modal>
-
-        {/* EDIT PRODUCTION ORDER MODAL */}
-        <Modal
-          isOpen={Boolean(editModalOrder)}
+        <EditOrderModal
+          order={editModalOrder}
           onClose={() => setEditModalOrder(null)}
-          loading={savingEdit}
-          title={editModalOrder ? `Edit Order ${editModalOrder.order_no}` : 'Edit Order'}
-          maxWidthClass="max-w-lg"
-        >
-          {editModalOrder && (
-            <form onSubmit={handleSaveEditOrder} className="space-y-4">
-              <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-600">
-                Client: <strong className="text-slate-900">{editModalOrder.client?.name || 'Client'}</strong>
-                <span className="mx-1.5 text-slate-400">&bull;</span>
-                Editing header preserves individual material quantities.
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <Field label="Product Name" required>
-                    <input
-                      type="text"
-                      className={inputClass}
-                      value={editProductName}
-                      onChange={(e) => setEditProductName(e.target.value)}
-                      required
-                    />
-                  </Field>
-                </div>
-                <Field label="Total Units" required>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    className={inputClass}
-                    value={editTotalQty}
-                    onChange={(e) =>
-                      setEditTotalQty(e.target.value ? parseInt(e.target.value, 10) : '')
-                    }
-                    required
-                  />
-                </Field>
-              </div>
-
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                    Bottle Sizes / Variants
-                  </label>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {PRESET_SIZES.map((sz) => (
-                      <button
-                        key={sz}
-                        type="button"
-                        onClick={() =>
-                          setEditVariants((prev) => (prev.includes(sz) ? prev : [...prev, sz]))
-                        }
-                        className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer"
-                      >
-                        + {sz}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    className={inputClass}
-                    placeholder="Type variant and press Enter or comma"
-                    value={editVariantInput}
-                    onChange={(e) => setEditVariantInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ',') {
-                        e.preventDefault();
-                        setEditVariants((prev) => commitVariantTokens(prev, editVariantInput));
-                        setEditVariantInput('');
-                      }
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setEditVariants((prev) => commitVariantTokens(prev, editVariantInput));
-                      setEditVariantInput('');
-                    }}
-                  >
-                    Add
-                  </Button>
-                </div>
-                {editVariants.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {editVariants.map((v) => (
-                      <span
-                        key={v}
-                        className="inline-flex items-center gap-1 text-xs font-semibold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-lg border border-indigo-200"
-                      >
-                        {v}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditVariants((prev) => prev.filter((vr) => vr !== v))
-                          }
-                          className="hover:text-rose-600 cursor-pointer"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Field label="Target Due Date">
-                  <input
-                    type="date"
-                    className={inputClass}
-                    value={editDueDate}
-                    onChange={(e) => setEditDueDate(e.target.value)}
-                  />
-                </Field>
-                <Field label="Production Notes">
-                  <input
-                    type="text"
-                    className={inputClass}
-                    placeholder="Packaging guidelines, special bottling..."
-                    value={editNotes}
-                    onChange={(e) => setEditNotes(e.target.value)}
-                  />
-                </Field>
-              </div>
-
-              <label className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editSyncPendingBomQty}
-                  onChange={(e) => setEditSyncPendingBomQty(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-300 text-indigo-600"
-                />
-                <span>
-                  <strong className="text-slate-900">Sync pending material quantities</strong> to the
-                  updated Total Units (already-received material rows remain untouched)
-                </span>
-              </label>
-
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={savingEdit}
-                  onClick={() => setEditModalOrder(null)}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" size="sm" loading={savingEdit}>
-                  Save Changes
-                </Button>
-              </div>
-            </form>
-          )}
-        </Modal>
+          savingEdit={savingEdit}
+          productName={editProductName}
+          onProductNameChange={setEditProductName}
+          totalQty={editTotalQty}
+          onTotalQtyChange={setEditTotalQty}
+          dueDate={editDueDate}
+          onDueDateChange={setEditDueDate}
+          variants={editVariants}
+          onVariantsChange={setEditVariants}
+          variantInput={editVariantInput}
+          onVariantInputChange={setEditVariantInput}
+          notes={editNotes}
+          onNotesChange={setEditNotes}
+          syncPendingBomQty={editSyncPendingBomQty}
+          onSyncPendingBomQtyChange={setEditSyncPendingBomQty}
+          onSubmit={handleSaveEditOrder}
+        />
 
         {/* RECEIVE / LINK SKU MODAL */}
         <ReceiveAllocationModal
@@ -2406,182 +1589,53 @@ export function OrdersView({
           />
         )}
 
-        {/* FINISHING SERVICE WHILE BOTTLES PENDING WARNING (OD-03) */}
-        {finishingConfirmTarget && (
-          <ConfirmModal
-            isOpen={Boolean(finishingConfirmTarget)}
-            title={`Mark ${finishingConfirmTarget.alloc.component_name} Done Early?`}
-            message={`The "Bottles" material line on ${
-              finishingConfirmTarget.order?.order_no || 'this order'
-            } is still pending intake.\n\nFinishing services (${finishingConfirmTarget.alloc.component_name}) normally process the order's inwarded bottles. Do you still want to proceed?`}
-            confirmText="Yes, Proceed Anyway"
-            variant="warning"
-            onConfirm={() => {
-              const target = finishingConfirmTarget;
-              setFinishingConfirmTarget(null);
-              if (target.mode === 'initiate') {
-                void handleInitiateReceive(target.alloc, target.order, target.drafts);
-              } else {
-                void handleOpenCustomReceive(target.alloc, target.order, target.drafts);
-              }
-            }}
-            onClose={() => setFinishingConfirmTarget(null)}
-          />
-        )}
-
-        {/* COMPLETE ORDER CONFIRMATION */}
-        {completeModalOrder && (() => {
-          const pendingBomCount = completeModalOrder.material_allocations.filter(
-            (a) => a.status === 'pending'
-          ).length;
-          const fStats = computeOrderFollowUpStats(completeModalOrder.follow_up_steps);
-          const warnings: string[] = [];
-          if (pendingBomCount > 0) {
-            warnings.push(`${pendingBomCount} material(s) are still pending receipt`);
-          }
-          if (fStats.noCount > 0) {
-            warnings.push(`${fStats.noCount} follow-up checkpoint(s) are blocked ("No")`);
-          }
-          if (fStats.totalSteps > 0 && !fStats.isConfirmed) {
-            warnings.push('client Order Confirmation is not yet marked "Yes"');
-          }
-          if (fStats.pendingCount > 0) {
-            warnings.push(`${fStats.pendingCount} follow-up checkpoint(s) are still pending`);
-          }
-
-          return (
-            <ConfirmModal
-              isOpen={Boolean(completeModalOrder)}
-              title={`Complete Order ${completeModalOrder.order_no}?`}
-              message={
-                warnings.length > 0
-                  ? `Warning: ${warnings.join('; ')}.\n\nAre you sure you want to finalize this order and archive it to Order History?`
-                  : `All materials and follow-up steps are complete! Completing this order will record completion time and move it to Order History.`
-              }
-              confirmText={completing ? 'Completing...' : 'Yes, Complete Order'}
-              loading={completing}
-              variant={warnings.length > 0 ? 'warning' : 'primary'}
-              onConfirm={() => void handleConfirmComplete()}
-              onClose={() => setCompleteModalOrder(null)}
-            />
-          );
-        })()}
-
-        {/* CANCEL ORDER CONFIRMATION */}
-        {cancelModalOrder && (
-          <ConfirmModal
-            isOpen={Boolean(cancelModalOrder)}
-            title={`Cancel Order ${cancelModalOrder.order_no}?`}
-            message={
-              cancelModalOrder.material_allocations.some((a) => a.status === 'received')
-                ? `Cancelling "${cancelModalOrder.product_name}" will archive it as Cancelled (read-only).\n\nNote: ${
-                    cancelModalOrder.material_allocations.filter((a) => a.status === 'received')
-                      .length
-                  } component(s) have already been marked received and will remain in your inventory ledger unless reverted first.`
-                : `Cancelling "${cancelModalOrder.product_name}" will archive this order as Cancelled (read-only). You can reopen it later if needed.`
+        <OrderLifecycleModals
+          finishingConfirmTarget={finishingConfirmTarget}
+          onCloseFinishing={() => setFinishingConfirmTarget(null)}
+          onConfirmFinishing={() => {
+            if (!finishingConfirmTarget) return;
+            const target = finishingConfirmTarget;
+            setFinishingConfirmTarget(null);
+            if (target.mode === 'initiate') {
+              void handleInitiateReceive(target.alloc, target.order, target.drafts);
+            } else {
+              void handleOpenCustomReceive(target.alloc, target.order, target.drafts);
             }
-            confirmText={cancelling ? 'Cancelling...' : 'Yes, Cancel Order'}
-            loading={cancelling}
-            variant="warning"
-            onConfirm={() => void handleConfirmCancel()}
-            onClose={() => setCancelModalOrder(null)}
-          />
-        )}
-
-        {/* REOPEN ORDER CONFIRMATION */}
-        {reopenModalOrder && (
-          <ConfirmModal
-            isOpen={Boolean(reopenModalOrder)}
-            title={`Reopen Order ${reopenModalOrder.order_no}?`}
-            message={`This will restore "${reopenModalOrder.product_name}" back to active production status based on its material and batch progress.`}
-            confirmText={reopening ? 'Reopening...' : 'Yes, Reopen Order'}
-            loading={reopening}
-            variant="warning"
-            onConfirm={() => void handleConfirmReopen()}
-            onClose={() => setReopenModalOrder(null)}
-          />
-        )}
-
-        {/* REPEAT ORDER CONFIRMATION */}
-        {repeatModalOrder && (
-          <ConfirmModal
-            isOpen={Boolean(repeatModalOrder)}
-            title={`Repeat Order ${repeatModalOrder.order_no}?`}
-            message={`This will clone "${repeatModalOrder.product_name}" for "${
-              repeatModalOrder.client?.name || 'Client'
-            }" into a new pending production order with all material lines reset to pending.`}
-            confirmText={repeating ? 'Cloning Order...' : 'Yes, Repeat Order'}
-            loading={repeating}
-            variant="primary"
-            onConfirm={() => void handleConfirmRepeat()}
-            onClose={() => setRepeatModalOrder(null)}
-          />
-        )}
-
-        {/* REVERT ALLOCATION CONFIRMATION */}
-        {revertModalTarget && (
-          <ConfirmModal
-            isOpen={Boolean(revertModalTarget)}
-            title={`Revert ${revertModalTarget.alloc.component_name}?`}
-            message={`Are you sure you want to revert "${revertModalTarget.alloc.component_name}"${
-              revertModalTarget.orderNo ? ` on ${revertModalTarget.orderNo}` : ''
-            } back to pending?\n\nAny linked unconsumed inward batch or stock receipt created by this intake will be deleted or unlinked from the ledger.`}
-            confirmText={reverting ? 'Reverting...' : 'Yes, Revert to Pending'}
-            loading={reverting}
-            variant="warning"
-            onConfirm={() => void handleConfirmRevert()}
-            onClose={() => setRevertModalTarget(null)}
-          />
-        )}
-
-        {/* DELETE ORDER CONFIRMATION */}
-        {deleteModalOrder && (() => {
-          const receivedProtectionCount = deleteModalOrder.material_allocations.filter(
-            (a) => a.status === 'received' || Boolean(a.inward_batch_id || a.receipt_id)
-          ).length;
-          const isProtectedByReceived = receivedProtectionCount > 0;
-
-          return (
-            <ConfirmModal
-              isOpen={Boolean(deleteModalOrder)}
-              title={
-                isProtectedByReceived
-                  ? `Cannot Delete ${deleteModalOrder.order_no} Directly`
-                  : `Delete Production Order ${deleteModalOrder.order_no}?`
-              }
-              message={
-                isProtectedByReceived
-                  ? `${receivedProtectionCount} material(s) on "${deleteModalOrder.product_name}" have already been received into inventory.\n\nTo protect inventory ledger integrity, orders with received materials cannot be cascade-deleted. Either revert all received materials first, or Cancel this order instead to archive it cleanly.`
-                  : `Are you sure you want to permanently delete order "${deleteModalOrder.product_name}" for client "${
-                      deleteModalOrder.client?.name || 'Client'
-                    }" (${deleteModalOrder.total_qty.toLocaleString()} units)?\n\nAll pending material allocations and follow-up records will be permanently deleted via cascade.`
-              }
-              confirmText={
-                isProtectedByReceived
-                  ? deleteModalOrder.status === 'cancelled'
-                    ? 'Close'
-                    : 'Cancel Order Instead'
-                  : deleting
-                  ? 'Deleting...'
-                  : 'Delete Order'
-              }
-              loading={deleting}
-              variant={isProtectedByReceived ? 'warning' : 'danger'}
-              onConfirm={() => {
-                if (isProtectedByReceived) {
-                  const target = deleteModalOrder;
-                  setDeleteModalOrder(null);
-                  if (target.status !== 'cancelled') {
-                    setCancelModalOrder(target);
-                  }
-                  return;
-                }
-                void handleConfirmDelete();
-              }}
-              onClose={() => setDeleteModalOrder(null)}
-            />
-          );
-        })()}
+          }}
+          completeModalOrder={completeModalOrder}
+          completing={completing}
+          onCloseComplete={() => setCompleteModalOrder(null)}
+          onConfirmComplete={() => void handleConfirmComplete()}
+          cancelModalOrder={cancelModalOrder}
+          cancelling={cancelling}
+          onCloseCancel={() => setCancelModalOrder(null)}
+          onConfirmCancel={() => void handleConfirmCancel()}
+          reopenModalOrder={reopenModalOrder}
+          reopening={reopening}
+          onCloseReopen={() => setReopenModalOrder(null)}
+          onConfirmReopen={() => void handleConfirmReopen()}
+          repeatModalOrder={repeatModalOrder}
+          repeating={repeating}
+          onCloseRepeat={() => setRepeatModalOrder(null)}
+          onConfirmRepeat={() => void handleConfirmRepeat()}
+          revertModalTarget={revertModalTarget}
+          reverting={reverting}
+          onCloseRevert={() => setRevertModalTarget(null)}
+          onConfirmRevert={() => void handleConfirmRevert()}
+          deleteModalOrder={deleteModalOrder}
+          deleting={deleting}
+          onCloseDeleteOrder={() => setDeleteModalOrder(null)}
+          onConfirmDeleteOrder={() => void handleConfirmDelete()}
+          onSwitchDeleteToCancel={(target) => setCancelModalOrder(target)}
+          deleteAllocTarget={deleteAllocTarget}
+          deletingAlloc={deletingAlloc}
+          onCloseDeleteAlloc={() => setDeleteAllocTarget(null)}
+          onConfirmDeleteAlloc={() => void handleConfirmDeleteAlloc()}
+          deleteBatchTarget={deleteBatchTarget}
+          deletingBatch={deletingBatch}
+          onCloseDeleteBatch={handleCancelDeleteBatch}
+          onConfirmDeleteBatch={() => void handleConfirmDeleteBatch()}
+        />
       </div>
 
       {/* Sibling Print Sheet (Outside print:hidden wrapper) */}

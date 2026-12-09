@@ -5,5 +5,6 @@ export * from './Button';
 export * from './badges';
 export * from './Modal';
 export * from './inputs';
+export * from './CompactSearchSelect';
 export { ItemSearchSelect } from '../ItemSearchSelect';
 export { SupplierSearchSelect } from '../SupplierSearchSelect';

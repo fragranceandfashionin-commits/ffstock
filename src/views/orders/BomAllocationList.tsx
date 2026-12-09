@@ -124,33 +124,27 @@ export function BomAllocationList({
 
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-      <table
-        className={
-          isPrintingTable
-            ? 'w-full table-fixed text-left text-xs border-collapse min-w-[1200px]'
-            : 'w-full table-fixed text-left text-xs border-collapse min-w-[960px]'
-        }
-      >
+      <table className="w-full table-fixed text-left text-xs border-collapse">
         <thead>
           {isPrintingTable ? (
             <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200 text-[11px]">
-              <th className="py-1.5 px-1.5 w-[3%] text-center text-slate-400">#</th>
-              <th className="py-1.5 px-1.5 w-[12%]">Component &amp; Source</th>
-              <th className="py-1.5 px-1.5 w-[17%]">Bottle Name</th>
-              <th className="py-1.5 px-1.5 w-[15%]">Variant Name</th>
-              <th className="py-1.5 px-1.5 w-[15%]">Process</th>
-              <th className="py-1.5 px-1.5 w-[9%] text-center">Quantity</th>
-              <th className="py-1.5 px-1.5 w-[14%]">Supplier &amp; Due</th>
-              <th className="py-1.5 px-1.5 w-[15%] text-right">Status &amp; Actions</th>
+              <th className="py-1.5 px-1 w-[3%] text-center text-slate-400">#</th>
+              <th className="py-1.5 px-1 w-[12%]">Component &amp; Source</th>
+              <th className="py-1.5 px-1 w-[16%]">Bottle Name</th>
+              <th className="py-1.5 px-1 w-[15%]">Variant Name</th>
+              <th className="py-1.5 px-1 w-[15%]">Process</th>
+              <th className="py-1.5 px-1 w-[9%] text-center">Quantity</th>
+              <th className="py-1.5 px-1 w-[15%]">Supplier &amp; Due</th>
+              <th className="py-1.5 px-1 w-[15%] text-right">Status &amp; Actions</th>
             </tr>
           ) : (
             <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200 text-[11px]">
               <th className="py-1.5 px-1.5 w-[3.5%] text-center text-slate-400">#</th>
-              <th className="py-1.5 px-1.5 w-[14.5%]">Component &amp; Source</th>
+              <th className="py-1.5 px-1.5 w-[14%]">Component &amp; Source</th>
               <th className="py-1.5 px-1.5 w-[10%] text-center">Qty</th>
-              <th className="py-1.5 px-1.5 w-[12%]">Spec / Notes</th>
-              <th className="py-1.5 px-1.5 w-[19%]">Stock SKU</th>
-              <th className="py-1.5 px-1.5 w-[22%]">Supplier, Bay &amp; Due</th>
+              <th className="py-1.5 px-1.5 w-[13%]">Spec / Notes</th>
+              <th className="py-1.5 px-1.5 w-[19.5%]">Stock SKU</th>
+              <th className="py-1.5 px-1.5 w-[21%]">Supplier, Bay &amp; Due</th>
               <th className="py-1.5 px-1.5 w-[19%] text-right">Status &amp; Actions</th>
             </tr>
           )}

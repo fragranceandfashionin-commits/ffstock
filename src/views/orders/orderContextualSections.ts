@@ -626,6 +626,7 @@ export type UnifiedOrderBomFilter = 'all' | 'pending_bom';
 export type UnifiedOrderFilters = {
   searchQuery?: string;
   statusFilter?: UnifiedOrderStatusFilter;
+  activeOnly?: boolean;
   clientId?: string;
   readiness?: FollowUpReadinessFilter;
   stepKey?: string;
@@ -644,6 +645,10 @@ export function filterUnifiedOrders(
   const bomFilter = filters.bomFilter ?? 'all';
 
   return orders.filter((order) => {
+    if (filters.activeOnly && order.status !== 'planning' && order.status !== 'in_progress') {
+      return false;
+    }
+
     // When statusFilter === 'all', preserve included archived or pinned orders as intended
     if (statusFilter !== 'all' && order.status !== statusFilter) {
       return false;

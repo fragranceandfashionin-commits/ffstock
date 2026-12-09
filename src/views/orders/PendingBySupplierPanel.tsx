@@ -17,7 +17,7 @@ import {
   Printer,
   SlidersHorizontal,
 } from 'lucide-react';
-import { Button, Card, EmptyState, Modal, SearchInput, inputClass } from '@/components/ui';
+import { Button, Card, CompactSearchSelect, EmptyState, Modal, SearchInput, type SearchSelectOption } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import type {
   Client,
@@ -336,6 +336,16 @@ export function PendingBySupplierPanel({
     }
   };
 
+  const supplierOptions = useMemo<SearchSelectOption[]>(
+    () =>
+      suppliers.map((s) => ({
+        value: s.id,
+        label: s.name,
+        sublabel: s.contact || s.phone || undefined,
+      })),
+    [suppliers]
+  );
+
   const overdueCount = preUrgencyItems.filter((i) => i.timeline && i.timeline < today).length;
   const upcomingCount = preUrgencyItems.filter((i) => i.timeline && i.timeline >= today).length;
   const noTimelineCount = preUrgencyItems.filter((i) => !i.timeline).length;
@@ -498,6 +508,25 @@ export function PendingBySupplierPanel({
         )}
       </Card>
 
+      {/* Top-level Unassigned Alert Banner */}
+      {unassignedCount > 0 && selectedVendorId !== 'unassigned' && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 shadow-2xs">
+          <span className="font-semibold flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>{unassignedCount}</strong> pending vendor component{unassignedCount === 1 ? ' has' : 's have'} no supplier assigned yet.
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => onSelectedVendorIdChange('unassigned')}
+            className="rounded-lg bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 text-xs font-bold transition cursor-pointer"
+          >
+            View Unassigned ({unassignedCount})
+          </button>
+        </div>
+      )}
+
       {/* Grouped Vendor Sections */}
       {groupedByVendor.length === 0 ? (
         <EmptyState
@@ -642,105 +671,96 @@ export function PendingBySupplierPanel({
                         }`}
                       >
                         <div
-                          className={`p-3 sm:p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5 cursor-pointer select-none transition-colors ${
+                          className={`p-3 sm:p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5 transition-colors ${
                             isExpanded
                               ? 'bg-gradient-to-r from-indigo-50/70 via-white to-indigo-50/30 border-b border-indigo-100/80'
                               : 'bg-white hover:bg-slate-50/90'
                           }`}
-                          onClick={() => toggleGroupExpand(groupKey)}
-                          onKeyDown={(e) => {
-                            if (e.target !== e.currentTarget) return;
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              toggleGroupExpand(groupKey);
-                            }
-                          }}
-                          role="button"
-                          tabIndex={0}
-                          aria-expanded={isExpanded}
                         >
-                          <div className="flex items-start sm:items-center gap-3">
-                            <span className="mt-0.5 sm:mt-0 p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 shadow-2xs">
-                              {isExpanded ? (
-                                <ChevronUp className="h-4 w-4 text-indigo-700" />
+                          <div className="flex flex-wrap items-center gap-2.5 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => toggleGroupExpand(groupKey)}
+                              aria-expanded={isExpanded}
+                              className="flex items-start sm:items-center gap-3 text-left min-w-0 flex-1 cursor-pointer group focus:outline-none"
+                            >
+                              <span className="mt-0.5 sm:mt-0 p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 shadow-2xs group-hover:bg-slate-100 transition shrink-0">
+                                {isExpanded ? (
+                                  <ChevronUp className="h-4 w-4 text-indigo-700" />
+                                ) : (
+                                  <ChevronDown className="h-4 w-4 text-slate-600" />
+                                )}
+                              </span>
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-xs font-bold bg-slate-900 text-white px-2.5 py-0.5 rounded-lg shrink-0">
+                                    {og.order?.order_no || 'Direct / General'}
+                                  </span>
+                                  <h4 className="text-sm font-bold text-slate-900 group-hover:text-indigo-900 truncate">
+                                    {og.order?.product_name || 'General Inventory Allocation'}
+                                  </h4>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-slate-600">
+                                  {og.order?.total_qty ? (
+                                    <span className="flex items-center gap-1">
+                                      <Package className="h-3.5 w-3.5 text-slate-400" />
+                                      <span className="font-semibold text-slate-800 font-mono">
+                                        {og.order.total_qty.toLocaleString()}
+                                      </span>{' '}
+                                      batch units
+                                    </span>
+                                  ) : null}
+                                  {og.order?.due_date && (
+                                    <span className="flex items-center gap-1">
+                                      <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                                      Target:{' '}
+                                      <span className="font-medium text-slate-800">
+                                        {formatDate(og.order.due_date)}
+                                      </span>
+                                    </span>
+                                  )}
+                                  <span className="font-medium text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded text-[11px]">
+                                    {orderAllocations.length} pending component
+                                    {orderAllocations.length > 1 ? 's' : ''}
+                                  </span>
+                                  {og.overdueCount > 0 && (
+                                    <span className="font-medium text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded text-[11px] flex items-center gap-1">
+                                      <AlertTriangle className="h-3 w-3 text-rose-600" />
+                                      {og.overdueCount} overdue
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </button>
+
+                            {og.client &&
+                              (canAccessClients ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenClient(og.client!.id)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2 py-1 rounded-md hover:bg-indigo-100 cursor-pointer shrink-0"
+                                >
+                                  <Building2 className="h-3 w-3" />
+                                  {og.client.name}{' '}
+                                  {og.client.company_name ? `(${og.client.company_name})` : ''}
+                                </button>
                               ) : (
-                                <ChevronDown className="h-4 w-4 text-slate-600" />
-                              )}
-                            </span>
-
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-mono text-xs font-bold bg-slate-900 text-white px-2.5 py-0.5 rounded-lg">
-                                  {og.order?.order_no || 'Direct / General'}
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2 py-1 rounded-md shrink-0">
+                                  <Building2 className="h-3 w-3" />
+                                  {og.client.name}{' '}
+                                  {og.client.company_name ? `(${og.client.company_name})` : ''}
                                 </span>
-                                <h4 className="text-sm font-bold text-slate-900">
-                                  {og.order?.product_name || 'General Inventory Allocation'}
-                                </h4>
-                                {og.client &&
-                                  (canAccessClients ? (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onOpenClient(og.client!.id);
-                                      }}
-                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2 py-0.5 rounded-md hover:bg-indigo-100 cursor-pointer"
-                                    >
-                                      <Building2 className="h-3 w-3" />
-                                      {og.client.name}{' '}
-                                      {og.client.company_name ? `(${og.client.company_name})` : ''}
-                                    </button>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2 py-0.5 rounded-md">
-                                      <Building2 className="h-3 w-3" />
-                                      {og.client.name}{' '}
-                                      {og.client.company_name ? `(${og.client.company_name})` : ''}
-                                    </span>
-                                  ))}
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-slate-600">
-                                {og.order?.total_qty ? (
-                                  <span className="flex items-center gap-1">
-                                    <Package className="h-3.5 w-3.5 text-slate-400" />
-                                    <span className="font-semibold text-slate-800 font-mono">
-                                      {og.order.total_qty.toLocaleString()}
-                                    </span>{' '}
-                                    batch units
-                                  </span>
-                                ) : null}
-                                {og.order?.due_date && (
-                                  <span className="flex items-center gap-1">
-                                    <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                                    Target:{' '}
-                                    <span className="font-medium text-slate-800">
-                                      {formatDate(og.order.due_date)}
-                                    </span>
-                                  </span>
-                                )}
-                                <span className="font-medium text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded text-[11px]">
-                                  {orderAllocations.length} pending component
-                                  {orderAllocations.length > 1 ? 's' : ''}
-                                </span>
-                                {og.overdueCount > 0 && (
-                                  <span className="font-medium text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded text-[11px] flex items-center gap-1">
-                                    <AlertTriangle className="h-3 w-3 text-rose-600" />
-                                    {og.overdueCount} overdue
-                                  </span>
-                                )}
-                              </div>
-                            </div>
+                              ))}
                           </div>
 
-                          <div
-                            className="flex items-center gap-2 self-end md:self-center"
-                            onClick={(e) => e.stopPropagation()}
-                          >
+                          <div className="flex items-center gap-2 self-end md:self-center shrink-0">
                             {og.order && (
                               <button
                                 type="button"
                                 onClick={() => onFocusOrder(og.orderId)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-indigo-700 bg-white border border-slate-200 hover:bg-indigo-50 hover:border-indigo-200 transition cursor-pointer shadow-2xs"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-white border border-slate-200 hover:bg-indigo-50 hover:border-indigo-200 transition cursor-pointer shadow-2xs"
                               >
                                 View Order
                                 <ExternalLink className="h-3 w-3" />
@@ -821,23 +841,20 @@ export function PendingBySupplierPanel({
                                     <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                                       {isUnassigned ? (
                                         canEditOrders ? (
-                                          <select
-                                            aria-label={`Assign supplier for ${item.component_name}`}
+                                          <CompactSearchSelect
+                                            ariaLabel={`Assign supplier for ${item.component_name}`}
                                             value=""
-                                            onChange={(e) => {
-                                              if (e.target.value) {
-                                                void onReassignVendor(item.id, e.target.value);
+                                            options={supplierOptions}
+                                            placeholder="-- Assign Supplier --"
+                                            searchPlaceholder="Search supplier..."
+                                            onChange={(val) => {
+                                              if (val) {
+                                                void onReassignVendor(item.id, val);
                                               }
                                             }}
-                                            className="w-full min-w-0 max-w-full rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs font-semibold text-amber-950 min-h-[40px]"
-                                          >
-                                            <option value="">-- Assign Supplier --</option>
-                                            {suppliers.map((s) => (
-                                              <option key={s.id} value={s.id}>
-                                                {s.name}
-                                              </option>
-                                            ))}
-                                          </select>
+                                            className="w-full"
+                                            triggerClassName="border-amber-300 bg-amber-50 text-amber-950 font-semibold"
+                                          />
                                         ) : (
                                           <span className="text-slate-400 text-xs italic">
                                             Unassigned
@@ -983,23 +1000,21 @@ export function PendingBySupplierPanel({
                                           <div className="flex items-center justify-end gap-1 min-w-0">
                                             {isUnassigned ? (
                                               canEditOrders ? (
-                                                <select
-                                                  aria-label={`Assign supplier for ${item.component_name}`}
+                                                <CompactSearchSelect
+                                                  ariaLabel={`Assign supplier for ${item.component_name}`}
                                                   value=""
-                                                  onChange={(e) => {
-                                                    if (e.target.value) {
-                                                      void onReassignVendor(item.id, e.target.value);
+                                                  size="xs"
+                                                  options={supplierOptions}
+                                                  placeholder="-- Assign Supplier --"
+                                                  searchPlaceholder="Search supplier..."
+                                                  onChange={(val) => {
+                                                    if (val) {
+                                                      void onReassignVendor(item.id, val);
                                                     }
                                                   }}
-                                                  className="w-full min-w-0 max-w-full truncate rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-950 focus:border-indigo-500 cursor-pointer"
-                                                >
-                                                  <option value="">-- Assign Supplier --</option>
-                                                  {suppliers.map((s) => (
-                                                    <option key={s.id} value={s.id}>
-                                                      {s.name}
-                                                    </option>
-                                                  ))}
-                                                </select>
+                                                  className="w-full"
+                                                  triggerClassName="border-amber-300 bg-amber-50 text-amber-950 font-semibold"
+                                                />
                                               ) : (
                                                 <span className="text-slate-400 text-xs italic">
                                                   Unassigned
@@ -1100,21 +1115,21 @@ export function PendingBySupplierPanel({
               >
                 Select Supplier
               </label>
-              <select
+              <CompactSearchSelect
                 id="reassign-vendor-select"
-                className={inputClass}
+                ariaLabel="Select Supplier"
+                size="md"
                 value={newVendorId}
-                onChange={(e) => setNewVendorId(e.target.value)}
-              >
-                <option value="">
-                  {reassignItem.vendor_id ? '-- Unassign Supplier --' : '-- Choose Supplier --'}
-                </option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} {s.contact ? `(${s.contact})` : ''}
-                  </option>
-                ))}
-              </select>
+                options={supplierOptions}
+                emptyOptionLabel={
+                  reassignItem.vendor_id ? '-- Unassign Supplier --' : '-- Choose Supplier --'
+                }
+                placeholder={
+                  reassignItem.vendor_id ? '-- Unassign Supplier --' : '-- Choose Supplier --'
+                }
+                searchPlaceholder="Search supplier name or contact..."
+                onChange={setNewVendorId}
+              />
             </div>
             <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
               <Button variant="secondary" size="sm" onClick={() => setReassignItem(null)} disabled={reassigning}>

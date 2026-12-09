@@ -181,7 +181,7 @@ function VariantRowsEditor({
             onBlur={onBlur}
             onKeyDown={onKeyDown}
             className={classNames(
-              'w-20 sm:w-24 rounded-md border border-slate-200 px-1.5 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[34px] lg:min-h-0',
+              'w-20 sm:w-24 rounded-md border border-slate-200 px-1.5 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[40px] lg:min-h-0',
               isReadOnly ? 'bg-slate-50 text-slate-600 cursor-not-allowed' : 'bg-white'
             )}
           />
@@ -199,7 +199,7 @@ function VariantRowsEditor({
             onBlur={onBlur}
             onKeyDown={onKeyDown}
             className={classNames(
-              'w-16 sm:w-20 rounded-md border border-slate-200 px-1.5 py-1 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[34px] lg:min-h-0',
+              'w-16 sm:w-20 rounded-md border border-slate-200 px-1.5 py-1 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[40px] lg:min-h-0',
               isReadOnly ? 'bg-slate-50 text-slate-600 cursor-not-allowed' : 'bg-white'
             )}
           />
@@ -208,7 +208,7 @@ function VariantRowsEditor({
             <button
               type="button"
               onClick={() => onRemoveRow(vIdx)}
-              className="min-w-[28px] min-h-[28px] lg:min-w-0 lg:min-h-0 p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer flex items-center justify-center"
+              className="min-w-[40px] min-h-[40px] lg:min-w-0 lg:min-h-0 p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer flex items-center justify-center"
               title="Remove variant row"
               aria-label={`${removeAriaPrefix} ${vIdx + 1}`}
             >
@@ -223,7 +223,7 @@ function VariantRowsEditor({
           <button
             type="button"
             onClick={onAddRow}
-            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer min-h-[34px] lg:min-h-0 whitespace-nowrap"
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer min-h-[40px] lg:min-h-0 whitespace-nowrap"
           >
             <Plus className="h-3 w-3" />
             Add Variant
@@ -239,7 +239,7 @@ function VariantRowsEditor({
                 key={sz}
                 type="button"
                 onClick={() => onQuickSize(sz)}
-                className="text-[11px] px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer whitespace-nowrap min-h-[30px] lg:min-h-0"
+                className="text-[11px] px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200 transition cursor-pointer whitespace-nowrap min-h-[40px] lg:min-h-0"
               >
                 + {sz}
               </button>
@@ -518,7 +518,7 @@ function PersistedBatchRow({
         }
       }}
       className={classNames(
-        'w-full rounded-lg border px-2 py-1 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0',
+        'w-full rounded-lg border px-2 py-1 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[40px] lg:min-h-0',
         fragranceError ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200 bg-white',
         isReadOnly && 'bg-slate-50 text-slate-600 cursor-not-allowed'
       )}
@@ -561,7 +561,7 @@ function PersistedBatchRow({
         }
       }}
       className={classNames(
-        'w-full rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none min-h-[38px] lg:min-h-0',
+        'w-full rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none min-h-[40px] lg:min-h-0',
         isReadOnly ? 'bg-slate-50 text-slate-600 cursor-not-allowed' : 'bg-white'
       )}
     />
@@ -666,7 +666,7 @@ function PersistedBatchRow({
           })
           .finally(() => setDeleting(false));
       }}
-      className="min-w-[36px] min-h-[36px] lg:min-w-0 lg:min-h-0 p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer flex items-center justify-center shrink-0"
+      className="min-w-[40px] min-h-[40px] lg:min-w-0 lg:min-h-0 p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer flex items-center justify-center shrink-0"
       title={`Remove fragrance ${row.fragrance_name}`}
       aria-label={`Remove fragrance ${row.fragrance_name}`}
     >
@@ -686,7 +686,7 @@ function PersistedBatchRow({
               Subtotal: {liveTotal.toLocaleString()}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" aria-live="polite">
             {saving && <span className="text-[11px] text-indigo-600 font-semibold">Saving…</span>}
             {!saving && justSaved && (
               <span className="inline-flex items-center gap-0.5 text-[11px] text-emerald-700 font-semibold">
@@ -924,6 +924,16 @@ export function BatchDetailsPanel({
       e.preventDefault();
       if (e.ctrlKey || e.metaKey) {
         void handleSaveDraft(tempId);
+        return;
+      }
+      // Advance focus sequentially through draft inputs instead of ignoring Enter or submitting prematurely
+      const scope = e.currentTarget.closest('[data-batch-draft]');
+      if (scope) {
+        const inputs = Array.from(scope.querySelectorAll<HTMLInputElement>('input:not(:disabled)'));
+        const currentIdx = inputs.indexOf(e.currentTarget);
+        if (currentIdx >= 0 && currentIdx + 1 < inputs.length) {
+          inputs[currentIdx + 1].focus();
+        }
       }
     }
   };
@@ -1024,7 +1034,7 @@ export function BatchDetailsPanel({
             variant="secondary"
             size="sm"
             onClick={handleOpenNewDraft}
-            className="min-h-[36px] lg:min-h-0"
+            className="min-h-[40px] lg:min-h-0"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Fragrance
@@ -1078,6 +1088,7 @@ export function BatchDetailsPanel({
                 return (
                   <tr
                     key={draft.tempId}
+                    data-batch-draft
                     className="bg-indigo-50/40 ring-1 ring-inset ring-indigo-200 align-top"
                   >
                     <td className="py-2 px-2 text-center">
@@ -1141,33 +1152,38 @@ export function BatchDetailsPanel({
                       </span>
                     </td>
                     <td className="py-2 px-1.5 text-right">
-                      <div className="inline-flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          disabled={draft.saving}
-                          onClick={() => void handleSaveDraft(draft.tempId)}
-                          title="Save fragrance (Ctrl+Enter)"
-                          className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 text-[11px] font-bold text-white hover:bg-slate-800 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        >
-                          {draft.saving ? (
-                            <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                          ) : (
-                            <Save className="h-3 w-3 shrink-0" />
-                          )}
-                          <span>Save Fragrance</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={draft.saving}
-                          onClick={() =>
-                            setDrafts((prev) => prev.filter((d) => d.tempId !== draft.tempId))
-                          }
-                          className="p-1 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer disabled:opacity-50 shrink-0"
-                          title="Discard new fragrance draft"
-                          aria-label="Discard new fragrance draft"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                      <div className="inline-flex flex-col items-end gap-1">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            disabled={draft.saving}
+                            onClick={() => void handleSaveDraft(draft.tempId)}
+                            title="Save fragrance (Ctrl+Enter)"
+                            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 text-[11px] font-bold text-white hover:bg-slate-800 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            {draft.saving ? (
+                              <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                            ) : (
+                              <Save className="h-3 w-3 shrink-0" />
+                            )}
+                            <span>Save Fragrance</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={draft.saving}
+                            onClick={() =>
+                              setDrafts((prev) => prev.filter((d) => d.tempId !== draft.tempId))
+                            }
+                            className="p-1 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer disabled:opacity-50 shrink-0"
+                            title="Discard new fragrance draft"
+                            aria-label="Discard new fragrance draft"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          Enter: next &bull; Ctrl+↵: save
+                        </span>
                       </div>
                     </td>
                   </tr>
@@ -1202,6 +1218,7 @@ export function BatchDetailsPanel({
             return (
               <div
                 key={draft.tempId}
+                data-batch-draft
                 className="rounded-xl border-2 border-indigo-300 bg-white p-3 shadow-sm space-y-2.5"
               >
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2">
@@ -1219,7 +1236,7 @@ export function BatchDetailsPanel({
                     onClick={() =>
                       setDrafts((prev) => prev.filter((d) => d.tempId !== draft.tempId))
                     }
-                    className="text-xs text-slate-500 hover:text-rose-600 inline-flex items-center gap-1 cursor-pointer min-h-[34px] px-1"
+                    className="text-xs text-slate-500 hover:text-rose-600 inline-flex items-center gap-1 cursor-pointer min-h-[40px] px-1"
                     aria-label="Discard new fragrance draft"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1252,7 +1269,7 @@ export function BatchDetailsPanel({
                         }));
                       }}
                       onKeyDown={handleDraftKeyDown(draft.tempId)}
-                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[38px]"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none min-h-[40px]"
                     />
                   </div>
                   <div>
@@ -1277,7 +1294,7 @@ export function BatchDetailsPanel({
                         }));
                       }}
                       onKeyDown={handleDraftKeyDown(draft.tempId)}
-                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none min-h-[38px]"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none min-h-[40px]"
                     />
                   </div>
                 </div>

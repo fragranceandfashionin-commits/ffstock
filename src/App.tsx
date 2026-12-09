@@ -4,6 +4,7 @@ import type { NavigationContext } from '@/components/AppShell';
 import { useAuth } from '@/lib/auth';
 import type { View } from '@/lib/types';
 import { CardSkeleton, TableSkeleton } from '@/components/ui';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { LoginView } from '@/views/LoginView';
 import { AccessDeniedView } from '@/views/AccessDeniedView';
 
@@ -123,14 +124,16 @@ function App() {
               />
             )}
             {view === 'orders' && (
-              <OrdersView
-                initialOrderId={navContext?.orderId}
-                initialClientId={navContext?.clientId}
-                initialVendorId={navContext?.supplierId}
-                initialOrdersMode={navContext?.ordersMode}
-                navKey={navSeq}
-                onViewChange={handleViewChange}
-              />
+              <ErrorBoundary fallbackMode="inline" resetKeys={[view, navSeq]}>
+                <OrdersView
+                  initialOrderId={navContext?.orderId}
+                  initialClientId={navContext?.clientId}
+                  initialVendorId={navContext?.supplierId}
+                  initialOrdersMode={navContext?.ordersMode}
+                  navKey={navSeq}
+                  onViewChange={handleViewChange}
+                />
+              </ErrorBoundary>
             )}
             {view === 'clients' && (
               <ClientsView

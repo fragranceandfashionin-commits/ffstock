@@ -90,7 +90,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   const [items, setItems] = useState<Item[]>([]);
   const [stages, setStages] = useState<FollowUpStage[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [recentLimit, setRecentLimit] = useState(50);
 
   const [includeCompleted, setIncludeCompleted] = useState(false);
   const [includeCancelled, setIncludeCancelled] = useState(false);
@@ -105,8 +107,11 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   const loadSeqRef = useRef(0);
   const recentLoadSeqRef = useRef(0);
   const recentSourceFilterRef = useRef<'all' | 'vendor' | 'stock'>(recentSourceFilter);
+  const recentLimitRef = useRef(recentLimit);
   const hasMountedRecentFilterRef = useRef(false);
+  const hasLoadedOnceRef = useRef(false);
   const activeNonSilentLoadsRef = useRef(0);
+  const activeRefreshLoadsRef = useRef(0);
   const inFlightMutationsRef = useRef(0);
   const pendingSilentReloadRef = useRef(false);
   const hasInitializedExpansionRef = useRef(Boolean(initialOrderId));
@@ -144,6 +149,10 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   }, [recentSourceFilter]);
 
   useEffect(() => {
+    recentLimitRef.current = recentLimit;
+  }, [recentLimit]);
+
+  useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
@@ -161,10 +170,15 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       }
 
       const seq = ++loadSeqRef.current;
+      const isInitialBlockingLoad = !isSilent && !hasLoadedOnceRef.current;
 
       if (!isSilent) {
-        activeNonSilentLoadsRef.current += 1;
-        setLoading(true);
+        activeRefreshLoadsRef.current += 1;
+        setRefreshing(true);
+        if (isInitialBlockingLoad) {
+          activeNonSilentLoadsRef.current += 1;
+          setLoading(true);
+        }
         setError(null);
       }
 
@@ -182,7 +196,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
               includeCancelled,
               pinnedOrderId,
             }),
-            fetchRecentlyReceivedAllocations(recentSourceFilterRef.current, 50),
+            fetchRecentlyReceivedAllocations(recentSourceFilterRef.current, recentLimitRef.current),
             fetchClients(),
             fetchSuppliers(),
             fetchItems(),
@@ -253,6 +267,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         setItems(itemsData);
         setStages(stagesData);
         inflightBaselineRef.current.clear();
+        hasLoadedOnceRef.current = true;
 
         if (!isSilent && !hasInitializedExpansionRef.current && finalOrders.length > 0) {
           hasInitializedExpansionRef.current = true;
@@ -265,9 +280,15 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         }
       } finally {
         if (!isSilent) {
-          activeNonSilentLoadsRef.current = Math.max(0, activeNonSilentLoadsRef.current - 1);
-          if (isMountedRef.current && activeNonSilentLoadsRef.current === 0) {
-            setLoading(false);
+          activeRefreshLoadsRef.current = Math.max(0, activeRefreshLoadsRef.current - 1);
+          if (isMountedRef.current && activeRefreshLoadsRef.current === 0) {
+            setRefreshing(false);
+          }
+          if (isInitialBlockingLoad) {
+            activeNonSilentLoadsRef.current = Math.max(0, activeNonSilentLoadsRef.current - 1);
+            if (isMountedRef.current && activeNonSilentLoadsRef.current === 0) {
+              setLoading(false);
+            }
           }
         }
       }
@@ -283,7 +304,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     void loadData(false);
   }, [loadData]);
 
-  // Refresh only recentlyReceived when switching Recent Inward source filter
+  // Refresh only recentlyReceived when switching Recent Inward source filter or limit
   useEffect(() => {
     if (!hasMountedRecentFilterRef.current) {
       hasMountedRecentFilterRef.current = true;
@@ -292,7 +313,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     const seq = ++recentLoadSeqRef.current;
     void (async () => {
       try {
-        const recentData = await fetchRecentlyReceivedAllocations(recentSourceFilter, 50);
+        const recentData = await fetchRecentlyReceivedAllocations(recentSourceFilter, recentLimit);
         if (!isMountedRef.current || seq !== recentLoadSeqRef.current) return;
         setRecentlyReceived(recentData);
       } catch (err) {
@@ -300,7 +321,11 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         toast.error(getErrorMessage(err, 'Failed to filter recently inwarded records'));
       }
     })();
-  }, [recentSourceFilter, toast]);
+  }, [recentSourceFilter, recentLimit, toast]);
+
+  const loadMoreRecent = useCallback(() => {
+    setRecentLimit((prev) => prev + 50);
+  }, []);
 
   // Debounced 3-table Realtime synchronization
   useEffect(() => {
@@ -2048,6 +2073,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     recentlyReceived,
     recentSourceFilter,
     setRecentSourceFilter,
+    recentLimit,
+    loadMoreRecent,
     pendingVendorAllocations,
     orderReservedByItem,
     clients,
@@ -2055,6 +2082,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     items,
     stages,
     loading,
+    refreshing,
     error,
     includeCompleted,
     setIncludeCompleted,

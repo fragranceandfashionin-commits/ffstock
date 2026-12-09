@@ -197,7 +197,7 @@ export function ColorSelect({
       </select>
 
       {showCustomInput && (
-        <div className="relative animate-in fade-in duration-150">
+        <div className="relative animate-fade-in">
           <input
             type="text"
             className={`${inputClass} ${size === 'sm' ? 'text-xs py-1 px-2.5 font-bold border-sky-300 bg-sky-50/30' : 'text-sm font-medium border-sky-300 bg-sky-50/20'} focus:bg-white pr-8`}
@@ -292,7 +292,7 @@ export function ColorChipsInput({
 
       {/* Expandable Custom Color Input - only shown when selected */}
       {showCustom && (
-        <div className="relative max-w-sm animate-in fade-in slide-in-from-top-1 duration-150">
+        <div className="relative max-w-sm animate-fade-in">
           <input
             type="text"
             className={`${inputClass} text-xs font-semibold border-sky-300 bg-sky-50/20 focus:bg-white pr-8`}
@@ -379,7 +379,7 @@ export function PrintingSelect({
       </select>
 
       {showCustomInput && (
-        <div className="relative animate-in fade-in duration-150">
+        <div className="relative animate-fade-in">
           <input
             type="text"
             className={`${inputClass} ${size === 'sm' ? 'text-xs py-1 px-2.5 font-bold border-indigo-300 bg-indigo-50/30' : 'text-sm font-medium border-indigo-300 bg-indigo-50/20'} focus:bg-white pr-8`}
@@ -471,7 +471,7 @@ export function PrintingChipsInput({
       </div>
 
       {showCustom && (
-        <div className="relative max-w-sm animate-in fade-in slide-in-from-top-1 duration-150">
+        <div className="relative max-w-sm animate-fade-in">
           <input
             type="text"
             className={`${inputClass} text-xs font-semibold border-indigo-300 bg-indigo-50/20 focus:bg-white pr-8`}

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { Check, Plus, X } from 'lucide-react';
 import { COMMON_PRINTING_DESIGNS } from '@/lib/constants';
 import type {
   Item,
@@ -155,10 +155,34 @@ export function PrintingDetailsEditor({
     toDraftGroups(savedNormalized, defaultQtyStr)
   );
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
 
+  const isMountedRef = useRef(true);
   const isFocusedRef = useRef(false);
   const skipNextBlurRef = useRef(false);
   const lastSyncedRef = useRef(savedSerialized);
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const markSaved = () => {
+    setJustSaved(true);
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+    }
+    savedTimerRef.current = window.setTimeout(() => {
+      setJustSaved(false);
+    }, 1800);
+  };
 
   const bottleListId = useId();
   const variantListId = useId();
@@ -286,9 +310,14 @@ export function PrintingDetailsEditor({
       setValidationError(null);
       if (lastSyncedRef.current !== '[]') {
         const prevSynced = lastSyncedRef.current;
-        lastSyncedRef.current = '[]';
+        setSaving(true);
         const ok = await onCommitPrintingDetails([]);
-        if (ok === false) {
+        if (!isMountedRef.current) return;
+        setSaving(false);
+        if (ok !== false) {
+          lastSyncedRef.current = '[]';
+          markSaved();
+        } else {
           lastSyncedRef.current = prevSynced;
         }
       }
@@ -307,9 +336,14 @@ export function PrintingDetailsEditor({
     const nextSerialized = serializePrintingDetails(entries);
     if (nextSerialized !== lastSyncedRef.current) {
       const prevSynced = lastSyncedRef.current;
-      lastSyncedRef.current = nextSerialized;
+      setSaving(true);
       const ok = await onCommitPrintingDetails(entries);
-      if (ok === false) {
+      if (!isMountedRef.current) return;
+      setSaving(false);
+      if (ok !== false) {
+        lastSyncedRef.current = nextSerialized;
+        markSaved();
+      } else {
         lastSyncedRef.current = prevSynced;
       }
     }
@@ -624,8 +658,22 @@ export function PrintingDetailsEditor({
           </div>
         ))}
 
-        {validationError && (
-          <p className="text-[11px] font-medium text-rose-600">{validationError}</p>
+        {(validationError || saving || justSaved) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" aria-live="polite">
+            <div>
+              {validationError && (
+                <span className="font-medium text-rose-600">{validationError}</span>
+              )}
+            </div>
+            <div>
+              {saving && <span className="font-semibold text-indigo-600">Saving…</span>}
+              {!saving && justSaved && (
+                <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-700">
+                  <Check className="h-3 w-3" /> Saved
+                </span>
+              )}
+            </div>
+          </div>
         )}
 
         {(showTotalFooter || (savedNormalized.length === 0 && alloc.description)) && (
@@ -658,7 +706,7 @@ export function PrintingDetailsEditor({
         <div
           key={bottle.key}
           className={classNames(
-            'grid grid-cols-[minmax(0,17fr)_minmax(0,39fr)] gap-1.5 items-start',
+            'grid grid-cols-[minmax(0,16fr)_minmax(0,39fr)] gap-1.5 items-start',
             bIdx > 0 && 'pt-1.5 border-t border-slate-100'
           )}
         >
@@ -797,15 +845,21 @@ export function PrintingDetailsEditor({
         </div>
       ))}
 
-      {(validationError || showTotalFooter || (savedNormalized.length === 0 && alloc.description) || (isReceived && alloc.qty_received != null && alloc.qty_received !== alloc.qty)) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10px]">
+      {(validationError || saving || justSaved || showTotalFooter || (savedNormalized.length === 0 && alloc.description) || (isReceived && alloc.qty_received != null && alloc.qty_received !== alloc.qty)) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10px]" aria-live="polite">
           <div className="flex flex-wrap items-center gap-1.5">
             {validationError && (
               <span className="font-medium text-rose-600">{validationError}</span>
             )}
+            {saving && <span className="font-semibold text-indigo-600">Saving…</span>}
+            {!saving && justSaved && (
+              <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-700">
+                <Check className="h-3 w-3" /> Saved
+              </span>
+            )}
             {savedNormalized.length === 0 && alloc.description && (
               <span
-                className="text-slate-500 bg-slate-50 border border-slate-200 px-1.5 py-0.2 rounded truncate max-w-[320px]"
+                className="text-slate-500 bg-slate-50 border border-slate-200 px-1.5 py-0.5 rounded truncate max-w-[320px]"
                 title={alloc.description}
               >
                 Legacy note: {alloc.description}
@@ -819,12 +873,12 @@ export function PrintingDetailsEditor({
           </div>
           {showTotalFooter && (
             <div className="flex items-center gap-1.5 ml-auto">
-              <span className="font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded">
+              <span className="font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
                 Total: {totalPrintingQty.toLocaleString()}
               </span>
               {hasQtyMismatch && (
                 <span
-                  className="font-mono font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded"
+                  className="font-mono font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded"
                   title={`Printing total (${totalPrintingQty}) differs from order total (${order.total_qty})`}
                 >
                   Qty ≠ Order

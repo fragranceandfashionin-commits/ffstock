@@ -91,7 +91,7 @@ export function Modal({
 
   return (
     <div
-      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 sm:backdrop-blur-xs animate-in fade-in duration-200`}
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 sm:backdrop-blur-xs animate-fade-in`}
       onClick={(e) => {
         if (e.target === e.currentTarget && !loading) {
           onClose();
@@ -104,7 +104,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`relative w-full ${maxWidthClass} rounded-2xl bg-white p-4 sm:p-6 shadow-2xl border border-slate-200 max-h-[92vh] sm:max-h-[90vh] flex flex-col focus:outline-none`}
+        className={`relative w-full ${maxWidthClass} rounded-2xl bg-white p-4 sm:p-6 shadow-2xl border border-slate-200 max-h-[92vh] sm:max-h-[90vh] flex flex-col focus:outline-none animate-dialog-in`}
       >
         <div className="flex items-center justify-between border-b border-slate-100 pb-3 sm:pb-4 mb-3 sm:mb-4 shrink-0">
           <h3 id={titleId} className="text-base sm:text-lg font-bold text-slate-900 truncate pr-2">
@@ -176,7 +176,7 @@ export function ConfirmModal({
 
   return (
     <div
-      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-4 bg-slate-900/60 sm:backdrop-blur-xs animate-in fade-in duration-200`}
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-4 bg-slate-900/60 sm:backdrop-blur-xs animate-fade-in`}
       onClick={(e) => {
         if (e.target === e.currentTarget && !loading) {
           onClose();
@@ -189,7 +189,7 @@ export function ConfirmModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="relative w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 focus:outline-none"
+        className="relative w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 focus:outline-none animate-dialog-in"
       >
         <div className="flex items-start gap-4">
           <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border ${bgIcons[variant]}`}>

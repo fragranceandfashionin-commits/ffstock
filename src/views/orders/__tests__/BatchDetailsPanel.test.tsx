@@ -277,6 +277,7 @@ describe('BatchDetailsPanel', () => {
     fireEvent.keyDown(fragInput, { key: 'Enter' });
     expect(screen.queryByText('Fragrance name is required.')).not.toBeInTheDocument();
     expect(onAdd).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByLabelText(/Party Name/i));
 
     fireEvent.change(fragInput, { target: { value: 'Royal Oud Oil' } });
     fireEvent.change(screen.getByLabelText('Draft variant quantity 1'), { target: { value: '300' } });

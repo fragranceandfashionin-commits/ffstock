@@ -59,6 +59,7 @@ export type ComponentTrackerPanelProps = {
   canAccessView: (view: View) => boolean;
   duplicatingAllocId: string | null;
   missingStickerStagesInDb?: boolean;
+  hasArchivedLoaded?: boolean;
   selectedCategory: ContextualSectionId;
   onSelectedCategoryChange: (category: ContextualSectionId) => void;
   statusFilter: ComponentCategoryStatusFilter;
@@ -150,6 +151,7 @@ export function ComponentTrackerPanel({
   canAccessView,
   duplicatingAllocId,
   missingStickerStagesInDb = false,
+  hasArchivedLoaded = false,
   selectedCategory,
   onSelectedCategoryChange,
   statusFilter,
@@ -245,7 +247,7 @@ export function ComponentTrackerPanel({
   return (
     <div className="space-y-3">
       {/* Category Selector Pills */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
         {CONTEXTUAL_SECTIONS.map((sec) => {
           const Icon = CATEGORY_ICONS[sec.id] ?? Package;
           const summary = summaries[sec.id];
@@ -471,6 +473,11 @@ export function ComponentTrackerPanel({
             )}
           </div>
         </div>
+        {hasArchivedLoaded && (
+          <p className="mt-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+            By Component tracks <strong>active</strong> orders only (archived completed/cancelled orders remain visible in By Order).
+          </p>
+        )}
       </Card>
 
       {/* Order Category Rows */}
@@ -559,7 +566,7 @@ export function ComponentTrackerPanel({
                                       type="button"
                                       onClick={() => onStepStatusChange(order.id, step.id, st)}
                                       className={classNames(
-                                        'min-h-[30px] px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer',
+                                        'min-h-[40px] sm:min-h-[34px] px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer',
                                         step.status === st
                                           ? STEP_PILL_STYLE[st].cls
                                           : 'text-slate-500 hover:bg-slate-100'
@@ -621,14 +628,14 @@ export function ComponentTrackerPanel({
                                 <button
                                   type="button"
                                   onClick={() => onInitiateReceive(alloc, order)}
-                                  className="rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer min-h-[30px]"
+                                  className="rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer min-h-[40px]"
                                 >
                                   {isService ? 'Mark Done' : alloc.source === 'stock' ? 'Allocate' : 'Receive'}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => onOpenCustomReceive(alloc, order)}
-                                  className="p-1.5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer min-h-[30px]"
+                                  className="p-1.5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer min-h-[40px] min-w-[40px] flex items-center justify-center"
                                   aria-label={`Custom receive options for ${alloc.component_name}`}
                                 >
                                   <SlidersHorizontal className="h-3 w-3" />
@@ -651,7 +658,7 @@ export function ComponentTrackerPanel({
         ) : (
         <Card className="overflow-hidden border border-slate-200/90 bg-white rounded-2xl shadow-2xs p-0">
           <div className="overflow-x-auto">
-            <table className="w-full table-fixed text-left text-xs border-collapse">
+            <table className="w-full table-fixed text-left text-xs border-collapse min-w-[920px]">
               <thead>
                 <tr className="bg-slate-100/90 text-slate-700 font-semibold border-b border-slate-200 text-[11px]">
                   <th className="py-2 px-2.5 w-[13%]">Order #</th>

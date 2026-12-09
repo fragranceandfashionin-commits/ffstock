@@ -46,9 +46,17 @@ import {
 } from './orderContextualSections';
 import type { AllocationDraftOverride } from './useUnifiedOrdersData';
 
+export type OrderCardUiState = {
+  actionNeededOnly: boolean;
+  focusedSectionId: ContextualSectionId | null;
+  collapsedSections: Set<ContextualSectionId>;
+};
+
 export type UnifiedOrderCardProps = {
   order: UnifiedProductionOrder;
   isExpanded: boolean;
+  uiState?: OrderCardUiState;
+  onUiStateChange?: (orderId: string, updater: (prev: OrderCardUiState) => OrderCardUiState) => void;
   items: Item[];
   suppliers: Supplier[];
   canEditOrders: boolean;
@@ -138,6 +146,8 @@ const SECTION_JUMP_LABELS: Record<ContextualSectionId, string> = {
 export function UnifiedOrderCard({
   order,
   isExpanded,
+  uiState,
+  onUiStateChange,
   items,
   suppliers,
   canEditOrders,
@@ -173,9 +183,41 @@ export function UnifiedOrderCard({
   onRequestRepeatOrder,
   onRequestDeleteOrder,
 }: UnifiedOrderCardProps) {
-  const [actionNeededOnly, setActionNeededOnly] = useState(false);
-  const [focusedSectionId, setFocusedSectionId] = useState<ContextualSectionId | null>(null);
-  const [collapsedSections, setCollapsedSections] = useState<Set<ContextualSectionId>>(new Set());
+  const [localUiState, setLocalUiState] = useState<OrderCardUiState>({
+    actionNeededOnly: false,
+    focusedSectionId: null,
+    collapsedSections: new Set(),
+  });
+  const effectiveUiState = uiState ?? localUiState;
+  const actionNeededOnly = effectiveUiState.actionNeededOnly;
+  const focusedSectionId = effectiveUiState.focusedSectionId;
+  const collapsedSections = effectiveUiState.collapsedSections;
+
+  const updateUiState = (updater: (prev: OrderCardUiState) => OrderCardUiState) => {
+    if (onUiStateChange) {
+      onUiStateChange(order.id, updater);
+    } else {
+      setLocalUiState(updater);
+    }
+  };
+  const setActionNeededOnly = (next: boolean | ((prev: boolean) => boolean)) => {
+    updateUiState((prev) => ({
+      ...prev,
+      actionNeededOnly: typeof next === 'function' ? next(prev.actionNeededOnly) : next,
+    }));
+  };
+  const setFocusedSectionId = (next: ContextualSectionId | null) => {
+    updateUiState((prev) => ({ ...prev, focusedSectionId: next }));
+  };
+  const setCollapsedSections = (
+    next: Set<ContextualSectionId> | ((prev: Set<ContextualSectionId>) => Set<ContextualSectionId>)
+  ) => {
+    updateUiState((prev) => ({
+      ...prev,
+      collapsedSections: typeof next === 'function' ? next(prev.collapsedSections) : next,
+    }));
+  };
+
   const [printMenuOpen, setPrintMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [initializingSteps, setInitializingSteps] = useState(false);
@@ -251,22 +293,34 @@ export function UnifiedOrderCard({
   };
 
   const handleExpandAllSections = () => {
-    setFocusedSectionId(null);
-    setCollapsedSections(new Set());
+    updateUiState((prev) => ({ ...prev, focusedSectionId: null, collapsedSections: new Set() }));
   };
   const handleCollapseAllSections = () =>
     setCollapsedSections(new Set(grouped.sections.map((s) => s.id)));
   const handleCollapseDoneSections = () => {
-    setFocusedSectionId(null);
-    setCollapsedSections(
-      new Set(grouped.sections.filter((s) => !s.hasActionNeeded).map((s) => s.id))
-    );
+    updateUiState((prev) => ({
+      ...prev,
+      focusedSectionId: null,
+      collapsedSections: new Set(
+        grouped.sections.filter((s) => !s.hasActionNeeded).map((s) => s.id)
+      ),
+    }));
   };
 
   return (
-    <Card className="overflow-hidden border border-slate-200/90 shadow-sm rounded-2xl bg-white transition-all hover:border-slate-300 p-0">
+    <Card className="border border-slate-200/90 shadow-sm rounded-2xl bg-white transition-all hover:border-slate-300 p-0">
       {/* Compact Single-Band Card Header */}
-      <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 bg-gradient-to-r from-indigo-50/45 via-white to-slate-50/60 border-b border-slate-100 space-y-2">
+      <div
+        onClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, a, input, select, [role="menu"]')) return;
+          onToggleExpand(order.id);
+        }}
+        className={classNames(
+          'px-3.5 py-2.5 sm:px-4 sm:py-3 bg-gradient-to-r from-indigo-50/45 via-white to-slate-50/60 border-b border-slate-100 space-y-2 cursor-pointer',
+          isExpanded ? 'rounded-t-2xl' : 'rounded-2xl'
+        )}
+      >
         {/* Line 1: Expand Toggle + Identity + Client Sibling + Progress Meters */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
@@ -361,7 +415,7 @@ export function UnifiedOrderCard({
         </div>
 
         {/* Line 2: Metadata Chips + Tiered Actions */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pt-1.5 border-t border-slate-100/80">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2 pt-1.5 border-t border-slate-100/80">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 min-w-0">
             <span className="inline-flex items-center gap-1 whitespace-nowrap">
               <Package className="h-3.5 w-3.5 text-slate-400" />
@@ -389,7 +443,7 @@ export function UnifiedOrderCard({
                   {formatDate(order.due_date)}
                 </span>
                 {isOrderOverdue && (
-                  <span className="rounded bg-rose-100 px-1.5 py-0.2 text-[10px] font-bold text-rose-700 border border-rose-200">
+                  <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 border border-rose-200">
                     Overdue
                   </span>
                 )}
@@ -399,7 +453,7 @@ export function UnifiedOrderCard({
             {steps.length > 0 ? (
               <span
                 className={classNames(
-                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.2 text-[10px] font-bold whitespace-nowrap',
+                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap',
                   followUpStats.orderConfirmedStatus === 'yes'
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                     : followUpStats.orderConfirmedStatus === 'no'
@@ -422,14 +476,14 @@ export function UnifiedOrderCard({
                   : 'Pending'}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.2 text-[10px] font-bold text-slate-600 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600 whitespace-nowrap">
                 <Clock className="h-3 w-3" />
                 Steps Not Set
               </span>
             )}
 
             {followUpStats.noCount > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.2 text-[10px] font-bold text-white whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
                 <AlertTriangle className="h-3 w-3" />
                 {followUpStats.noCount} Blocked
               </span>
@@ -441,7 +495,7 @@ export function UnifiedOrderCard({
                 {order.variants.map((variant, idx) => (
                   <span
                     key={idx}
-                    className="bg-slate-100/90 text-slate-600 px-1.5 py-0.2 rounded border border-slate-200/70"
+                    className="bg-slate-100/90 text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/70"
                   >
                     {String(variant)}
                   </span>
@@ -669,7 +723,7 @@ export function UnifiedOrderCard({
 
       {/* Expanded Contextual Workspace */}
       {isExpanded && (
-        <div className="p-2.5 sm:p-3 bg-slate-50/70 space-y-2.5">
+        <div className="p-2.5 sm:p-3 bg-slate-50/70 space-y-2.5 rounded-b-2xl">
           {/* Archived / Read-Only Notice */}
           {(isArchived || (isOrderReadOnly && isFollowUpReadOnly)) && (
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-600">
@@ -822,12 +876,14 @@ export function UnifiedOrderCard({
                       if (isSelected) {
                         setFocusedSectionId(null);
                       } else {
-                        setFocusedSectionId(sec.id);
-                        setCollapsedSections((prev) => {
-                          if (!prev.has(sec.id)) return prev;
-                          const next = new Set(prev);
-                          next.delete(sec.id);
-                          return next;
+                        updateUiState((prev) => {
+                          const nextCollapsed = new Set(prev.collapsedSections);
+                          nextCollapsed.delete(sec.id);
+                          return {
+                            ...prev,
+                            focusedSectionId: sec.id,
+                            collapsedSections: nextCollapsed,
+                          };
                         });
                       }
                     }}
@@ -918,7 +974,7 @@ export function UnifiedOrderCard({
                         <button
                           type="button"
                           onClick={() => onJumpToCategory(section.id)}
-                          className="shrink-0 rounded-lg border border-transparent bg-transparent px-2 py-1 text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 hover:border-indigo-200 transition cursor-pointer"
+                          className="shrink-0 rounded-lg border border-transparent bg-transparent px-2 py-1 text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 hover:border-indigo-200 transition cursor-pointer whitespace-nowrap"
                           title={`Compare ${section.shortTitle} across all active orders`}
                         >
                           Compare All Orders &rarr;
@@ -970,6 +1026,21 @@ export function UnifiedOrderCard({
               })}
             </div>
           )}
+
+          {/* Compact Order Card Footer for Quick Collapse on Tall Orders */}
+          <div className="flex items-center justify-between pt-1.5 border-t border-slate-200/70 text-[11px] text-slate-500">
+            <span className="font-mono font-semibold text-slate-600">
+              {order.order_no} &bull; {order.product_name}
+            </span>
+            <button
+              type="button"
+              onClick={() => onToggleExpand(order.id)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+            >
+              <ChevronUp className="h-3.5 w-3.5" />
+              Collapse Order
+            </button>
+          </div>
         </div>
       )}
     </Card>

@@ -169,7 +169,7 @@ export function FollowUpStepRow({
               disabled={isReadOnly}
               onClick={() => handleStatusClick(opt.value)}
               className={classNames(
-                'inline-flex items-center justify-center gap-1 rounded-lg border px-1 sm:px-1.5 py-1 text-[11px] font-bold transition min-h-[38px] sm:min-h-[32px] min-w-0 focus:outline-none focus:ring-2 focus:ring-slate-900/20',
+                'inline-flex items-center justify-center gap-1 rounded-lg border px-1 sm:px-1.5 py-1 text-[11px] font-bold transition min-h-[40px] sm:min-h-[34px] min-w-0 focus:outline-none focus:ring-2 focus:ring-slate-900/20',
                 isSelected ? opt.activeCls : opt.inactiveCls,
                 isReadOnly ? 'opacity-75 cursor-default' : 'cursor-pointer'
               )}
@@ -220,7 +220,7 @@ export function FollowUpStepRow({
               }
             }}
             className={classNames(
-              'w-full rounded-xl border bg-white pl-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 transition focus:outline-none focus:ring-2 focus:ring-slate-900/10 min-h-[34px]',
+              'w-full rounded-xl border bg-white pl-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 transition focus:outline-none focus:ring-2 focus:ring-slate-900/10 min-h-[40px] sm:min-h-[34px]',
               !isReadOnly && isDirty ? 'pr-16' : 'pr-2.5',
               isReadOnly
                 ? 'border-slate-200 bg-slate-50 text-slate-600 opacity-75 cursor-default'
@@ -254,7 +254,7 @@ export function FollowUpStepRow({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0" aria-live="polite">
               {savingMessage && <span className="text-indigo-600 font-semibold">Saving…</span>}
               {!savingMessage && justSaved && (
                 <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold">

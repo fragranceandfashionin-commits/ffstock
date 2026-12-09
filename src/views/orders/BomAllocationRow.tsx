@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Clock,
   Package,
@@ -9,6 +10,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
+import { CompactSearchSelect, type SearchSelectOption } from '@/components/ui';
 import type {
   Item,
   MaterialAllocation,
@@ -116,14 +118,43 @@ export function BomAllocationRow({
   const [draftDesc, setDraftDesc] = useState(savedDesc);
   const [draftTimeline, setDraftTimeline] = useState(savedTimeline);
   const [draftLocation, setDraftLocation] = useState(savedLocation);
+  const [saving, setSaving] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
 
+  const isMountedRef = useRef(true);
   const focusedFieldRef = useRef<'qty' | 'desc' | 'timeline' | 'location' | null>(null);
+  const savedTimerRef = useRef<number | null>(null);
+  const errorTimerRef = useRef<number | null>(null);
   const lastSyncedRef = useRef({
     qty: savedQtyStr,
     desc: savedDesc,
     timeline: savedTimeline,
     location: savedLocation,
   });
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+    };
+  }, []);
+
+  const flashSaved = () => {
+    setInlineError(null);
+    setJustSaved(true);
+    if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = window.setTimeout(() => setJustSaved(false), 1800);
+  };
+
+  const flashError = (msg: string) => {
+    setJustSaved(false);
+    setInlineError(msg);
+    if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = window.setTimeout(() => setInlineError(null), 2600);
+  };
 
   const latestDraftRef = useRef({
     draftQty,
@@ -244,42 +275,80 @@ export function BomAllocationRow({
     };
   };
 
-  const commitQty = () => {
+  const commitField = async (
+    field: keyof MaterialAllocation,
+    value: string | number | PrintingBottleEntry[] | null
+  ): Promise<boolean> => {
+    setSaving(true);
+    const ok = await onFieldChange(alloc.id, field, value);
+    if (!isMountedRef.current) return ok;
+    setSaving(false);
+    if (ok) {
+      flashSaved();
+    } else {
+      flashError('Save failed — reverted');
+    }
+    return ok;
+  };
+
+  const commitQty = async () => {
     focusedFieldRef.current = null;
     if (isReadOnly || isReceived) return;
     const val = parseInt(draftQty, 10);
     if (!Number.isFinite(val) || val <= 0) {
+      if (draftQty !== savedQtyStr) {
+        flashError('Qty must be >= 1');
+      }
       setDraftQty(savedQtyStr);
       lastSyncedRef.current.qty = savedQtyStr;
       return;
     }
     if (val !== alloc.qty) {
-      lastSyncedRef.current.qty = String(val);
-      void onFieldChange(alloc.id, 'qty', val);
+      const prevSynced = lastSyncedRef.current.qty;
+      const ok = await commitField('qty', val);
+      if (ok) {
+        lastSyncedRef.current.qty = String(val);
+        setDraftQty(String(val));
+      } else {
+        lastSyncedRef.current.qty = prevSynced;
+        setDraftQty(savedQtyStr);
+      }
     }
   };
 
-  const commitDesc = () => {
+  const commitDesc = async () => {
     focusedFieldRef.current = null;
     if (isReadOnly) return;
     const trimmed = draftDesc.trim();
     if (trimmed !== (alloc.description ?? '')) {
-      lastSyncedRef.current.desc = trimmed;
+      const prevSynced = lastSyncedRef.current.desc;
       setDraftDesc(trimmed);
-      void onFieldChange(alloc.id, 'description', trimmed || null);
+      const ok = await commitField('description', trimmed || null);
+      if (ok) {
+        lastSyncedRef.current.desc = trimmed;
+      } else {
+        lastSyncedRef.current.desc = prevSynced;
+        setDraftDesc(savedDesc);
+      }
     }
   };
 
-  const commitTimelineValue = (val: string) => {
+  const commitTimelineValue = async (val: string) => {
     if (isReadOnly) return;
     if (val !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(val)) return;
     if (val !== lastSyncedRef.current.timeline || val !== (alloc.timeline ?? '')) {
-      lastSyncedRef.current.timeline = val;
-      void onFieldChange(alloc.id, 'timeline', val || null);
+      const prevSynced = lastSyncedRef.current.timeline;
+      const ok = await commitField('timeline', val || null);
+      if (ok) {
+        lastSyncedRef.current.timeline = val;
+      } else {
+        lastSyncedRef.current.timeline = prevSynced;
+        setDraftTimeline(savedTimeline);
+      }
     }
   };
 
-  const commitLocation = () => {
+  const commitLocation = async () => {
     focusedFieldRef.current = null;
     if (isReadOnly || isReceived) return;
     const trimmed = draftLocation.trim();
@@ -288,8 +357,14 @@ export function BomAllocationRow({
       setDraftLocation(normalizedUi);
     }
     if (trimmed !== (alloc.location ?? '')) {
-      lastSyncedRef.current.location = normalizedUi;
-      void onFieldChange(alloc.id, 'location', trimmed || null);
+      const prevSynced = lastSyncedRef.current.location;
+      const ok = await commitField('location', trimmed || null);
+      if (ok) {
+        lastSyncedRef.current.location = normalizedUi;
+      } else {
+        lastSyncedRef.current.location = prevSynced;
+        setDraftLocation(savedLocation);
+      }
     }
   };
 
@@ -314,8 +389,27 @@ export function BomAllocationRow({
     alloc.source === 'vendor' &&
     Boolean(draftTimeline && draftTimeline < effectiveToday);
 
+  const sameComponentRows = useMemo(() => {
+    const key = (alloc.component_name || '').toLowerCase().trim();
+    return allAllocations.filter((a) => (a.component_name || '').toLowerCase().trim() === key);
+  }, [allAllocations, alloc.component_name]);
+  const isSplitGroup = sameComponentRows.length > 1;
+  const splitGroupTotal = useMemo(
+    () =>
+      sameComponentRows.reduce(
+        (sum, row) => sum + (row.qty && row.qty > 0 ? row.qty : 0),
+        0
+      ),
+    [sameComponentRows]
+  );
+  const isSplitBalanced = isSplitGroup && order.total_qty > 0 && splitGroupTotal === order.total_qty;
+
   const hasQtyMismatch = Boolean(
-    order.total_qty > 0 && alloc.qty && alloc.qty > 0 && alloc.qty !== order.total_qty
+    order.total_qty > 0 &&
+      alloc.qty &&
+      alloc.qty > 0 &&
+      !isSplitBalanced &&
+      (isSplitGroup ? splitGroupTotal !== order.total_qty : alloc.qty !== order.total_qty)
   );
 
   const isDeletable = isAllocationDeletable(alloc, allAllocations) && !isReadOnly;
@@ -326,13 +420,13 @@ export function BomAllocationRow({
         type="button"
         disabled={isReceived || isReadOnly}
         className={classNames(
-          'px-2 py-0.5 sm:px-1.5 rounded-md transition min-h-[32px] sm:min-h-0',
+          'px-2 py-0.5 sm:px-1.5 rounded-md transition min-h-[40px] lg:min-h-0',
           alloc.source === 'vendor'
             ? 'bg-indigo-600 text-white shadow-2xs'
             : 'text-slate-600 hover:text-slate-900',
           isReceived || isReadOnly ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'
         )}
-        onClick={() => void onFieldChange(alloc.id, 'source', 'vendor')}
+        onClick={() => void commitField('source', 'vendor')}
       >
         Vendor
       </button>
@@ -340,13 +434,13 @@ export function BomAllocationRow({
         type="button"
         disabled={isReceived || isReadOnly}
         className={classNames(
-          'px-2 py-0.5 sm:px-1.5 rounded-md transition min-h-[32px] sm:min-h-0',
+          'px-2 py-0.5 sm:px-1.5 rounded-md transition min-h-[40px] lg:min-h-0',
           alloc.source === 'stock'
             ? 'bg-emerald-600 text-white shadow-2xs'
             : 'text-slate-600 hover:text-slate-900',
           isReceived || isReadOnly ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'
         )}
-        onClick={() => void onFieldChange(alloc.id, 'source', 'stock')}
+        onClick={() => void commitField('source', 'stock')}
       >
         Stock
       </button>
@@ -367,15 +461,15 @@ export function BomAllocationRow({
             focusedFieldRef.current = 'qty';
           }}
           onChange={(e) => setDraftQty(e.target.value)}
-          onBlur={commitQty}
+          onBlur={() => void commitQty()}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
-              commitQty();
+              void commitQty();
             }
           }}
           className={classNames(
-            'w-full min-w-0 text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white font-mono lg:text-center focus:border-indigo-500 min-h-[38px] lg:min-h-0',
+            'w-full min-w-0 text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white font-mono lg:text-center focus:border-indigo-500 min-h-[40px] lg:min-h-0',
             (isReceived || isReadOnly) && 'bg-slate-50 text-slate-500 cursor-not-allowed'
           )}
         />
@@ -383,22 +477,39 @@ export function BomAllocationRow({
           <span className="text-[10px] text-slate-400 font-mono shrink-0">{assignedItem.unit}</span>
         )}
       </div>
+      {isSplitBalanced && (
+        <span
+          className="text-[10px] font-mono font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded truncate max-w-full"
+          title={`Split across ${sameComponentRows.length} rows summing to ${splitGroupTotal.toLocaleString()}`}
+        >
+          Split {splitGroupTotal.toLocaleString()}
+        </span>
+      )}
       {hasQtyMismatch && (
         <div className="flex flex-wrap items-center justify-center gap-1 max-w-full">
           <span
-            className="text-[10px] font-mono font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1 py-0.2 rounded truncate"
-            title={`Row planned qty (${alloc.qty}) differs from order total (${order.total_qty})`}
+            className="text-[10px] font-mono font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1 py-0.5 rounded truncate"
+            title={
+              isSplitGroup
+                ? `Split total (${splitGroupTotal}) differs from order total (${order.total_qty})`
+                : `Row planned qty (${alloc.qty}) differs from order total (${order.total_qty})`
+            }
           >
-            Qty ≠ Order
+            {isSplitGroup ? `Split ${splitGroupTotal.toLocaleString()} ≠ Order` : 'Qty ≠ Order'}
           </span>
-          {!isReceived && !isReadOnly && order.total_qty > 0 && (
+          {!isReceived && !isReadOnly && order.total_qty > 0 && !isSplitGroup && (
             <button
               type="button"
               onClick={() => {
                 const nextQtyStr = String(order.total_qty);
                 setDraftQty(nextQtyStr);
-                lastSyncedRef.current.qty = nextQtyStr;
-                void onFieldChange(alloc.id, 'qty', order.total_qty);
+                void commitField('qty', order.total_qty).then((ok) => {
+                  if (ok) {
+                    lastSyncedRef.current.qty = nextQtyStr;
+                  } else {
+                    setDraftQty(savedQtyStr);
+                  }
+                });
               }}
               className="text-[10px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
               title={`Sync quantity to order total (${order.total_qty.toLocaleString()})`}
@@ -427,15 +538,15 @@ export function BomAllocationRow({
         focusedFieldRef.current = 'desc';
       }}
       onChange={(e) => setDraftDesc(e.target.value)}
-      onBlur={commitDesc}
+      onBlur={() => void commitDesc()}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          commitDesc();
+          void commitDesc();
         }
       }}
       className={classNames(
-        'w-full min-w-0 text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 min-h-[38px] lg:min-h-0',
+        'w-full min-w-0 text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 min-h-[40px] lg:min-h-0',
         isReadOnly && 'bg-slate-50 text-slate-500 cursor-not-allowed'
       )}
     />
@@ -444,6 +555,34 @@ export function BomAllocationRow({
   const { expectedCategory, suggested: suggestedSkus, others: otherSkus } = groupItemsByCategory(
     items,
     alloc.component_name
+  );
+
+  const skuOptions = useMemo<SearchSelectOption[]>(() => {
+    const formatSku = (i: Item, group?: string): SearchSelectOption => ({
+      value: i.id,
+      label: `${i.name}${i.color ? ` [${i.color}]` : ''}`,
+      sublabel: i.category || 'General',
+      group,
+      title: `${i.name}${i.color ? ` [${i.color}]` : ''} (${i.category || 'General'})`,
+    });
+    if (suggestedSkus.length === 0) {
+      return items.map((i) => formatSku(i));
+    }
+    return [
+      ...suggestedSkus.map((i) => formatSku(i, `Suggested (${expectedCategory})`)),
+      ...otherSkus.map((i) => formatSku(i, 'All Other SKUs')),
+    ];
+  }, [items, suggestedSkus, otherSkus, expectedCategory]);
+
+  const supplierOptions = useMemo<SearchSelectOption[]>(
+    () =>
+      suppliers.map((s) => ({
+        value: s.id,
+        label: s.name,
+        sublabel: s.contact || s.phone || undefined,
+        title: s.contact ? `${s.name} (${s.contact})` : s.name,
+      })),
+    [suppliers]
   );
 
   const skuControl = isService ? (
@@ -455,57 +594,28 @@ export function BomAllocationRow({
     </span>
   ) : (
     <div className="flex items-center gap-1 w-full min-w-0">
-      <select
-        className="flex-1 min-w-0 max-w-full truncate text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 text-slate-800 disabled:bg-slate-50 disabled:text-slate-500 min-h-[38px] lg:min-h-0"
-        value={alloc.stock_item_id || ''}
+      <CompactSearchSelect
+        className="flex-1 min-w-0"
+        size="xs"
         disabled={isReceived || isReadOnly}
-        aria-label={`Stock SKU for ${alloc.component_name}`}
-        onChange={(e) => {
-          if (e.target.value === '__CREATE_NEW_SKU__') {
-            handleOpenSku();
-          } else {
-            void onFieldChange(alloc.id, 'stock_item_id', e.target.value || null);
-          }
-        }}
-      >
-        <option value="">-- Select Catalog SKU --</option>
-        {!isReadOnly && !isReceived && (
-          <option value="__CREATE_NEW_SKU__" className="text-indigo-600 font-semibold">
-            + Create New SKU...
-          </option>
-        )}
-        {suggestedSkus.length === 0 ? (
-          items.map((i) => (
-            <option key={i.id} value={i.id}>
-              {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
-            </option>
-          ))
-        ) : (
-          <>
-            <optgroup label={`Suggested (${expectedCategory})`}>
-              {suggestedSkus.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
-                </option>
-              ))}
-            </optgroup>
-            {otherSkus.length > 0 && (
-              <optgroup label="All Other SKUs">
-                {otherSkus.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </>
-        )}
-      </select>
+        value={alloc.stock_item_id || ''}
+        options={skuOptions}
+        emptyOptionLabel="-- Select Catalog SKU --"
+        placeholder="-- Select Catalog SKU --"
+        searchPlaceholder="Search SKU name, color, category..."
+        ariaLabel={`Stock SKU for ${alloc.component_name}`}
+        onCreateNew={
+          !isReadOnly && !isReceived
+            ? { label: '+ Create New SKU...', onClick: handleOpenSku }
+            : undefined
+        }
+        onChange={(val) => void commitField('stock_item_id', val || null)}
+      />
       {!isReadOnly && !isReceived && (
         <button
           type="button"
           onClick={handleOpenSku}
-          className="shrink-0 min-w-[38px] min-h-[38px] lg:min-w-0 lg:min-h-0 p-1.5 lg:p-1 rounded border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 transition-colors cursor-pointer flex items-center justify-center"
+          className="shrink-0 min-w-[40px] min-h-[40px] lg:min-w-0 lg:min-h-0 p-1.5 lg:p-1 rounded border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 transition-colors cursor-pointer flex items-center justify-center"
           title={`Create and link new SKU for ${alloc.component_name}`}
           aria-label={`Create new SKU for ${alloc.component_name}`}
         >
@@ -515,32 +625,24 @@ export function BomAllocationRow({
     </div>
   );
 
-  const supplierControl = (
-    <select
-      className={classNames(
-        'w-full min-w-0 max-w-full truncate text-xs px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 text-slate-800 min-h-[38px] lg:min-h-0',
-        (alloc.source === 'stock' || isReceived || isReadOnly) &&
-          'opacity-70 bg-slate-50 cursor-not-allowed text-slate-500'
-      )}
-      value={alloc.source === 'stock' ? '__IN_HOUSE__' : alloc.vendor_id || ''}
-      disabled={alloc.source === 'stock' || isReceived || isReadOnly}
-      aria-label={`Supplier for ${alloc.component_name}`}
-      onChange={(e) => void onFieldChange(alloc.id, 'vendor_id', e.target.value || null)}
-    >
-      {alloc.source === 'stock' ? (
-        <option value="__IN_HOUSE__">In-House Stock (N/A)</option>
-      ) : (
-        <>
-          <option value="">-- Select Supplier --</option>
-          {suppliers.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} {s.contact ? `(${s.contact})` : ''}
-            </option>
-          ))}
-        </>
-      )}
-    </select>
-  );
+  const supplierControl =
+    alloc.source === 'stock' ? (
+      <div className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700 w-full truncate">
+        In-House Stock (N/A)
+      </div>
+    ) : (
+      <CompactSearchSelect
+        size="xs"
+        disabled={isReceived || isReadOnly}
+        value={alloc.vendor_id || ''}
+        options={supplierOptions}
+        emptyOptionLabel="-- Select Supplier --"
+        placeholder="-- Select Supplier --"
+        searchPlaceholder="Search supplier name..."
+        ariaLabel={`Supplier for ${alloc.component_name}`}
+        onChange={(val) => void commitField('vendor_id', val || null)}
+      />
+    );
 
   const timelineControl = (
     <div className="inline-flex flex-col items-start gap-0.5 min-w-0 max-w-full">
@@ -555,14 +657,14 @@ export function BomAllocationRow({
         onChange={(e) => {
           const val = e.target.value;
           setDraftTimeline(val);
-          commitTimelineValue(val);
+          void commitTimelineValue(val);
         }}
         onBlur={() => {
           focusedFieldRef.current = null;
-          commitTimelineValue(draftTimeline);
+          void commitTimelineValue(draftTimeline);
         }}
         className={classNames(
-          'w-full lg:w-[116px] max-w-full text-[11px] px-1.5 py-1.5 lg:py-1 rounded border bg-white focus:border-indigo-500 font-mono text-slate-800 min-h-[38px] lg:min-h-0',
+          'w-full lg:w-[116px] max-w-full text-[11px] px-1.5 py-1.5 lg:py-1 rounded border bg-white focus:border-indigo-500 font-mono text-slate-800 min-h-[40px] lg:min-h-0',
           isOverdue ? 'border-rose-300 bg-rose-50/40 text-rose-800' : 'border-slate-200',
           isReadOnly && 'bg-slate-50 text-slate-500 cursor-not-allowed'
         )}
@@ -589,18 +691,42 @@ export function BomAllocationRow({
         focusedFieldRef.current = 'location';
       }}
       onChange={(e) => setDraftLocation(e.target.value)}
-      onBlur={commitLocation}
+      onBlur={() => void commitLocation()}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          commitLocation();
+          void commitLocation();
         }
       }}
       className={classNames(
-        'w-full min-w-0 text-[11px] px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 min-h-[38px] lg:min-h-0',
+        'w-full min-w-0 text-[11px] px-2 py-1.5 lg:px-1.5 lg:py-1 rounded border border-slate-200 bg-white focus:border-indigo-500 min-h-[40px] lg:min-h-0',
         (isReceived || isReadOnly) && 'bg-slate-50 text-slate-500 cursor-not-allowed'
       )}
     />
+  );
+
+  const saveStatusBadge = (saving || justSaved || inlineError) && (
+    <span
+      aria-live="polite"
+      className={classNames(
+        'inline-flex items-center gap-0.5 text-[10px] font-semibold',
+        inlineError
+          ? 'text-rose-600'
+          : saving
+          ? 'text-indigo-600'
+          : 'text-emerald-700'
+      )}
+    >
+      {inlineError ? (
+        inlineError
+      ) : saving ? (
+        'Saving…'
+      ) : (
+        <>
+          <Check className="h-3 w-3" /> Saved
+        </>
+      )}
+    </span>
   );
 
   const statusActionControl = isReceived ? (
@@ -725,7 +851,7 @@ export function BomAllocationRow({
                 disabled={isDuplicating}
                 onClick={() => onDuplicateRow(order.id, alloc)}
                 className={classNames(
-                  'shrink-0 min-w-[36px] min-h-[36px] p-1 rounded-md text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 border border-slate-200 transition-colors cursor-pointer flex items-center justify-center',
+                  'shrink-0 min-w-[40px] min-h-[40px] p-1 rounded-md text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 border border-slate-200 transition-colors cursor-pointer flex items-center justify-center',
                   isDuplicating && 'opacity-50 cursor-wait'
                 )}
                 title={`Add another ${alloc.component_name} line`}
@@ -742,7 +868,7 @@ export function BomAllocationRow({
                 type="button"
                 disabled={isReceived}
                 onClick={() => onDeleteRow(alloc.id, alloc.component_name)}
-                className="min-w-[36px] min-h-[36px] p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition flex items-center justify-center cursor-pointer"
+                className="min-w-[40px] min-h-[40px] p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition flex items-center justify-center cursor-pointer"
                 title="Delete component row"
                 aria-label={`Delete ${alloc.component_name}`}
               >
@@ -825,8 +951,11 @@ export function BomAllocationRow({
           </div>
         )}
 
-        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold text-slate-500">Status</span>
+        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-500">Status</span>
+            {saveStatusBadge}
+          </div>
           {statusActionControl}
         </div>
       </div>
@@ -905,23 +1034,26 @@ export function BomAllocationRow({
         </div>
       </td>
       <td className="py-1.5 px-1.5 text-right">
-        <div className="inline-flex flex-wrap items-center justify-end gap-1 max-w-full">
-          {statusActionControl}
-          {isDeletable && (
-            <button
-              type="button"
-              disabled={isReceived}
-              onClick={() => onDeleteRow(alloc.id, alloc.component_name)}
-              className={classNames(
-                'p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition shrink-0',
-                isReceived ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'
-              )}
-              title={isReceived ? 'Cannot delete received allocation' : 'Delete component row'}
-              aria-label={`Delete ${alloc.component_name}`}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
+        <div className="inline-flex flex-col items-end gap-1 max-w-full">
+          <div className="inline-flex flex-wrap items-center justify-end gap-1 max-w-full">
+            {statusActionControl}
+            {isDeletable && (
+              <button
+                type="button"
+                disabled={isReceived}
+                onClick={() => onDeleteRow(alloc.id, alloc.component_name)}
+                className={classNames(
+                  'p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition shrink-0',
+                  isReceived ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'
+                )}
+                title={isReceived ? 'Cannot delete received allocation' : 'Delete component row'}
+                aria-label={`Delete ${alloc.component_name}`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {saveStatusBadge}
         </div>
       </td>
     </tr>

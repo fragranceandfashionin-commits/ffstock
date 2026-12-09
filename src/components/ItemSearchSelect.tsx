@@ -32,7 +32,7 @@ function HighlightMatch({ text, query }: { text?: string | null; query: string }
   return (
     <span>
       {before}
-      <mark className="bg-amber-200 text-amber-950 font-bold px-0.5 rounded-xs">{match}</mark>
+      <mark className="bg-amber-200 text-amber-950 font-bold px-0.5 rounded-sm">{match}</mark>
       {after}
     </span>
   );
@@ -261,7 +261,7 @@ export function ItemSearchSelect({
 
       {/* DROPDOWN POPUP */}
       {isOpen && (
-        <div className="absolute left-0 right-0 top-full z-50 mt-1.5 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl animate-in fade-in zoom-in-95 duration-150 max-h-[75vh] flex flex-col min-w-[300px]">
+        <div className="absolute left-0 right-0 top-full z-50 mt-1.5 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl animate-dialog-in max-h-[75vh] flex flex-col min-w-[300px]">
           {/* Top Search Input */}
           <div className="relative flex items-center mb-2.5">
             <Search className="absolute left-3 h-4 w-4 text-emerald-600 pointer-events-none" />
@@ -271,7 +271,7 @@ export function ItemSearchSelect({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search by item name, supplier/vendor, brand, color, SKU…"
-              className="w-full rounded-xl border border-emerald-200 bg-emerald-50/30 pl-9 pr-8 py-2 text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:border-emerald-600 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20"
+              className="w-full rounded-xl border border-emerald-200 bg-emerald-50/30 pl-9 pr-8 py-2 text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             />
             {searchQuery && (
               <button
@@ -313,7 +313,7 @@ export function ItemSearchSelect({
               >
                 <span>{c.name}</span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold ${
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold ${
                     selectedCategory.toLowerCase() === c.name.toLowerCase()
                       ? 'bg-emerald-700 text-white'
                       : 'bg-slate-200 text-slate-700'

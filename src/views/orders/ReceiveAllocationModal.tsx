@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Plus } from 'lucide-react';
-import { Button, Modal, inputClass } from '@/components/ui';
+import { Button, CompactSearchSelect, Modal, inputClass, type SearchSelectOption } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import { fetchUnassignedBottleBatches } from '@/lib/queries';
 import type { InwardBatch, Item, Supplier } from '@/lib/types/database';
@@ -102,6 +102,39 @@ export function ReceiveAllocationModal({
       cancelled = true;
     };
   }, [target, alloc, isService, isBottle, selectedSkuId]);
+
+  const skuOptions = useMemo<SearchSelectOption[]>(() => {
+    if (!alloc) return [];
+    const { expectedCategory, suggested, others } = groupItemsByCategory(
+      itemsCatalog,
+      alloc.component_name
+    );
+    const fmt = (item: Item, group?: string): SearchSelectOption => ({
+      value: item.id,
+      label: `${item.name}${item.color ? ` [${item.color}]` : ''}`,
+      sublabel: item.category || 'General',
+      group,
+      title: `${item.name}${item.color ? ` [${item.color}]` : ''} (${item.category || 'General'})`,
+    });
+    if (suggested.length === 0) {
+      return itemsCatalog.map((item) => fmt(item));
+    }
+    return [
+      ...suggested.map((item) => fmt(item, `Suggested (${expectedCategory})`)),
+      ...others.map((item) => fmt(item, 'All Other SKUs')),
+    ];
+  }, [alloc, itemsCatalog]);
+
+  const supplierOptions = useMemo<SearchSelectOption[]>(
+    () =>
+      suppliers.map((s) => ({
+        value: s.id,
+        label: s.name,
+        sublabel: s.contact || s.phone || undefined,
+        title: s.contact ? `${s.name} (${s.contact})` : s.name,
+      })),
+    [suppliers]
+  );
 
   if (!target || !alloc) return null;
 
@@ -258,57 +291,21 @@ export function ReceiveAllocationModal({
                   Create New SKU
                 </button>
               </div>
-              <select
+              <CompactSearchSelect
                 id="receive-modal-sku"
-                className={inputClass}
+                ariaLabel="Warehouse Inventory SKU"
+                size="md"
                 value={selectedSkuId}
-                onChange={(e) => {
-                  if (e.target.value === '__CREATE_NEW_SKU__') {
-                    setShowAddSku(true);
-                  } else {
-                    setSelectedSkuId(e.target.value);
-                  }
+                options={skuOptions}
+                emptyOptionLabel="-- Select Catalog SKU --"
+                placeholder="-- Select Catalog SKU --"
+                searchPlaceholder="Search SKU name, color, category..."
+                onCreateNew={{
+                  label: '+ Create New SKU...',
+                  onClick: () => setShowAddSku(true),
                 }}
-                required={!isService}
-              >
-                <option value="">-- Select Catalog SKU --</option>
-                <option value="__CREATE_NEW_SKU__" className="text-indigo-600 font-semibold">
-                  + Create New SKU...
-                </option>
-                {(() => {
-                  const { expectedCategory, suggested, others } = groupItemsByCategory(
-                    itemsCatalog,
-                    alloc.component_name
-                  );
-                  if (suggested.length === 0) {
-                    return itemsCatalog.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name} {item.color ? `[${item.color}]` : ''} ({item.category || 'General'})
-                      </option>
-                    ));
-                  }
-                  return (
-                    <>
-                      <optgroup label={`Suggested (${expectedCategory})`}>
-                        {suggested.map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.name} {item.color ? `[${item.color}]` : ''} ({item.category || 'General'})
-                          </option>
-                        ))}
-                      </optgroup>
-                      {others.length > 0 && (
-                        <optgroup label="All Other SKUs">
-                          {others.map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.name} {item.color ? `[${item.color}]` : ''} ({item.category || 'General'})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </>
-                  );
-                })()}
-              </select>
+                onChange={setSelectedSkuId}
+              />
             </div>
           )}
 
@@ -370,19 +367,17 @@ export function ReceiveAllocationModal({
               <label htmlFor="receive-modal-vendor" className="block font-bold text-slate-700 mb-1">
                 Supplier
               </label>
-              <select
+              <CompactSearchSelect
                 id="receive-modal-vendor"
-                className={inputClass}
+                ariaLabel="Supplier"
+                size="md"
                 value={vendorId}
-                onChange={(e) => setVendorId(e.target.value)}
-              >
-                <option value="">-- Use Default / Internal Supplier --</option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} {s.contact ? `(${s.contact})` : ''}
-                  </option>
-                ))}
-              </select>
+                options={supplierOptions}
+                emptyOptionLabel="-- Use Default / Internal Supplier --"
+                placeholder="-- Use Default / Internal Supplier --"
+                searchPlaceholder="Search supplier name..."
+                onChange={setVendorId}
+              />
             </div>
           )}
 

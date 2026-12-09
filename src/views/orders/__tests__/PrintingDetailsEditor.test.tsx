@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { BomAllocationList } from '../BomAllocationList';
 import type {
   Item,
@@ -116,7 +116,7 @@ describe('Printing single-row UI & PrintingDetailsEditor', () => {
     expect(screen.queryByText('Uses Order Bottles')).not.toBeInTheDocument();
   });
 
-  it('supports multi-bottle and multi-variant additions and commits structured printing_details', () => {
+  it('supports multi-bottle and multi-variant additions and commits structured printing_details', async () => {
     const onFieldChange = vi.fn().mockResolvedValue(true);
     const alloc = makePrintingAlloc();
     render(
@@ -183,6 +183,10 @@ describe('Printing single-row UI & PrintingDetailsEditor', () => {
     const qty2 = screen.getByLabelText('Printing quantity 2-1');
     fireEvent.change(qty2, { target: { value: '250' } });
     fireEvent.blur(qty2);
+
+    await waitFor(() => {
+      expect(screen.getByText('Saved')).toBeInTheDocument();
+    });
 
     expect(onFieldChange).toHaveBeenLastCalledWith('alloc-print', 'printing_details', [
       {

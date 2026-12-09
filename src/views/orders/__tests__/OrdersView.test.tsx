@@ -1038,4 +1038,202 @@ describe('OrdersView', () => {
 
     expect(screen.queryByRole('button', { name: /Search: “ORD-101”/i })).not.toBeInTheDocument();
   });
+
+  it('hides zeroed-out KPI strip when initial load fails with an error and zero orders', async () => {
+    const hookVal = {
+      ...buildHookValue([]),
+      orders: [],
+      error: 'Network failed while fetching orders',
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    expect(await screen.findByText('Network failed while fetching orders')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Active Orders/i })).not.toBeInTheDocument();
+  });
+
+  it('scopes Confirmed KPI drilldown to active orders even when completed orders are loaded', async () => {
+    const activeConfirmed = makeOrder({
+      id: 'ord-active',
+      order_no: 'ORD-201',
+      status: 'in_progress',
+      follow_up_steps: [makeStep('yes')],
+    });
+    const archivedConfirmed = makeOrder({
+      id: 'ord-archived',
+      order_no: 'ORD-200',
+      status: 'completed',
+      follow_up_steps: [makeStep('yes')],
+    });
+    const hookVal = {
+      ...buildHookValue([activeConfirmed, archivedConfirmed]),
+      includeCompleted: true,
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    expect(await screen.findByText('ORD-200')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Confirmed/i }));
+
+    expect(screen.getByText('ORD-201')).toBeInTheDocument();
+    expect(screen.queryByText('ORD-200')).not.toBeInTheDocument();
+  });
+
+  it('preserves UnifiedOrderCard section isolation across By Order <-> By Component switches', async () => {
+    const order = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a1', component_name: 'Bottles', sort_order: 1, status: 'pending' }),
+        makeAlloc({ id: 'a2', component_name: 'Box', sort_order: 4, status: 'pending' }),
+      ],
+    });
+    useUnifiedOrdersDataMock.mockReturnValue(buildHookValue([order]));
+
+    render(<OrdersView />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '1. Bottles' }));
+    expect(screen.queryByText('Box')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /By Component/i }));
+    fireEvent.click(screen.getByRole('button', { name: /By Order/i }));
+
+    expect(await screen.findByText('Bottles')).toBeInTheDocument();
+    expect(screen.queryByText('Box')).not.toBeInTheDocument();
+  });
+
+  it('requires ConfirmModal confirmation before deleting BOM rows and batch details', async () => {
+    const order = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a1', component_name: 'Bottles', sort_order: 1, status: 'pending', qty: 500 }),
+        makeAlloc({ id: 'a2', component_name: 'Bottles', sort_order: 1, status: 'pending', qty: 500 }),
+      ],
+      batch_details: [
+        {
+          id: 'bd-1',
+          order_id: 'ord-1',
+          sort_order: 1,
+          fragrance_name: 'Royal Oud Oil',
+          party_name: 'Aurora Perfumes',
+          variants: [{ variant: '50ml', qty: 500 }],
+          total_qty: 500,
+          updated_by: 'Admin',
+          updated_by_user_id: null,
+          updated_at: '2026-12-01T12:00:00Z',
+          created_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+    });
+    const hookVal = buildHookValue([order]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    // Split Bottles (500 + 500 = 1,000) shows Split 1,000 instead of Qty != Order
+    expect(await screen.findAllByText('Split 1,000')).toHaveLength(2);
+    expect(screen.queryByText('Qty ≠ Order')).not.toBeInTheDocument();
+
+    // Delete BOM row opens ConfirmModal first
+    const deleteBomButtons = screen.getAllByRole('button', { name: 'Delete Bottles' });
+    fireEvent.click(deleteBomButtons[0]);
+    expect(hookVal.handleDeleteAllocationRow).not.toHaveBeenCalled();
+
+    const bomDialog = await screen.findByRole('dialog');
+    expect(within(bomDialog).getByText('Remove "Bottles" Row?')).toBeInTheDocument();
+    fireEvent.click(within(bomDialog).getByRole('button', { name: 'Yes, Remove Row' }));
+
+    await waitFor(() => {
+      expect(hookVal.handleDeleteAllocationRow).toHaveBeenCalledWith('a1', 'Bottles');
+    });
+
+    // Delete batch detail opens ConfirmModal first
+    fireEvent.click(screen.getByRole('button', { name: 'Remove fragrance Royal Oud Oil' }));
+    expect(hookVal.handleDeleteBatchDetail).not.toHaveBeenCalled();
+
+    const batchDialog = await screen.findByRole('dialog');
+    expect(within(batchDialog).getByText('Remove Fragrance "Royal Oud Oil"?')).toBeInTheDocument();
+    fireEvent.click(within(batchDialog).getByRole('button', { name: 'Yes, Remove Fragrance' }));
+
+    await waitFor(() => {
+      expect(hookVal.handleDeleteBatchDetail).toHaveBeenCalledWith('ord-1', 'bd-1');
+    });
+  });
+
+  it('keeps collapsed order card menus unclipped and supports searchable SKU & toggleable batch variants', async () => {
+    const order = makeOrder();
+    const hookVal = {
+      ...buildHookValue([order]),
+      expandedOrderIds: new Set<string>(),
+      items: [
+        ...ITEMS,
+        {
+          id: 'item-2',
+          name: '50ml Amber Vial',
+          category: 'Bottles',
+          unit: 'pcs',
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    const { container } = render(<OrdersView />);
+
+    // Collapsed card must not have overflow-hidden clipping its dropdown menus
+    const orderCard = container.querySelector('.rounded-2xl.bg-white') as HTMLElement;
+    expect(orderCard.className).not.toContain('overflow-hidden');
+
+    fireEvent.click(await screen.findByTitle(/Print Job Card/i));
+    expect(await screen.findByRole('menu', { name: 'Print options' })).toBeInTheDocument();
+
+    // Open New Orders modal and toggle variant chips
+    fireEvent.click(screen.getByRole('button', { name: /New Orders/i }));
+    const createDialog = await screen.findByRole('dialog');
+    const chip50 = within(createDialog).getByRole('button', { name: /\+?\s*50ml/i });
+    fireEvent.click(chip50);
+    expect(chip50).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(chip50);
+    expect(chip50).toHaveAttribute('aria-pressed', 'false');
+
+    // Searchable SKU picker in BomAllocationRow
+    const onFieldChange = vi.fn().mockResolvedValue(true);
+    render(
+      <table>
+        <tbody>
+          <BomAllocationRow
+            index={0}
+            alloc={makeAlloc({ id: 'alloc-sku', stock_item_id: null })}
+            allAllocations={[makeAlloc({ id: 'alloc-sku', stock_item_id: null })]}
+            order={order}
+            items={hookVal.items}
+            suppliers={SUPPLIERS}
+            canEditOrders={true}
+            canAllocateStockBom={true}
+            canReverseAllocation={true}
+            canAccessItems={true}
+            isArchived={false}
+            isDuplicating={false}
+            onFieldChange={onFieldChange}
+            onDuplicateRow={vi.fn()}
+            onDeleteRow={vi.fn()}
+            onInitiateReceive={vi.fn()}
+            onOpenCustomReceive={vi.fn()}
+            onRevertAllocation={vi.fn()}
+            onOpenNewSkuModal={vi.fn()}
+            onNavigateToBatch={vi.fn()}
+          />
+        </tbody>
+      </table>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stock SKU for Bottles' }));
+    const skuSearch = await screen.findByPlaceholderText('Search SKU name, color, category...');
+    fireEvent.change(skuSearch, { target: { value: 'Amber Vial' } });
+    fireEvent.click(await screen.findByRole('option', { name: /50ml Amber Vial/i }));
+
+    await waitFor(() => {
+      expect(onFieldChange).toHaveBeenCalledWith('alloc-sku', 'stock_item_id', 'item-2');
+    });
+  });
 });

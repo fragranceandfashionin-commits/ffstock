@@ -150,7 +150,7 @@ export function SectionSlotsBody({
                 {missingStickerStagesInDb ? (
                   <>
                     <strong>Migration pending:</strong> Run{' '}
-                    <code className="font-mono bg-amber-100 px-1 py-0.2 rounded">
+                    <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
                       20261208000000_update_order_sections_and_batch_details.sql
                     </code>{' '}
                     for Sticker Dimension &amp; Design checkpoints.

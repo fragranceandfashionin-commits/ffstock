@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Plus } from 'lucide-react';
-import { Button, Modal, inputClass } from '@/components/ui';
+import { Button, CompactSearchSelect, Modal, type SearchSelectOption } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import type { Item, MaterialAllocationWithVendorRelations, Supplier } from '@/lib/types/database';
 import { AddItemModal } from '../items/AddItemModal';
@@ -171,62 +171,48 @@ export function BulkVendorReceiveModal({
                     </div>
                   ) : (
                     <div className="flex items-center gap-2 mt-1">
-                      <select
-                        className={`${inputClass} flex-1 min-w-0 max-w-full truncate py-1.5 text-xs ${
-                          !currentSkuId ? 'border-amber-400 bg-amber-50 font-semibold' : ''
-                        }`}
+                      <CompactSearchSelect
+                        className="flex-1 min-w-0"
+                        size="sm"
+                        hasError={!currentSkuId}
+                        ariaLabel={`Warehouse SKU for ${item.component_name}`}
                         value={currentSkuId}
-                        onChange={(e) => {
-                          if (e.target.value === '__CREATE_NEW_SKU__') {
-                            setSkuCreateTarget(item);
-                          } else {
-                            setSkuMappings((prev) => ({ ...prev, [item.id]: e.target.value }));
-                          }
+                        emptyOptionLabel="-- Select Catalog SKU * --"
+                        placeholder="-- Select Catalog SKU * --"
+                        searchPlaceholder="Search SKU name, color, category..."
+                        onCreateNew={{
+                          label: '+ Create New SKU...',
+                          onClick: () => setSkuCreateTarget(item),
                         }}
-                      >
-                        <option value="">-- Select Catalog SKU * --</option>
-                        <option value="__CREATE_NEW_SKU__" className="text-indigo-600 font-semibold">
-                          + Create New SKU...
-                        </option>
-                        {(() => {
+                        options={(() => {
                           const { expectedCategory, suggested, others } = groupItemsByCategory(
                             itemsCatalog,
                             item.component_name
                           );
+                          const fmt = (i: Item, group?: string): SearchSelectOption => ({
+                            value: i.id,
+                            label: `${i.name}${i.color ? ` [${i.color}]` : ''}`,
+                            sublabel: i.category || 'General',
+                            group,
+                            title: `${i.name}${i.color ? ` [${i.color}]` : ''} (${i.category || 'General'})`,
+                          });
                           if (suggested.length === 0) {
-                            return itemsCatalog.map((i) => (
-                              <option key={i.id} value={i.id}>
-                                {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
-                              </option>
-                            ));
+                            return itemsCatalog.map((i) => fmt(i));
                           }
-                          return (
-                            <>
-                              <optgroup label={`Suggested (${expectedCategory})`}>
-                                {suggested.map((i) => (
-                                  <option key={i.id} value={i.id}>
-                                    {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
-                                  </option>
-                                ))}
-                              </optgroup>
-                              {others.length > 0 && (
-                                <optgroup label="All Other SKUs">
-                                  {others.map((i) => (
-                                    <option key={i.id} value={i.id}>
-                                      {i.name} {i.color ? `[${i.color}]` : ''} ({i.category || 'General'})
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              )}
-                            </>
-                          );
+                          return [
+                            ...suggested.map((i) => fmt(i, `Suggested (${expectedCategory})`)),
+                            ...others.map((i) => fmt(i, 'All Other SKUs')),
+                          ];
                         })()}
-                      </select>
+                        onChange={(val) =>
+                          setSkuMappings((prev) => ({ ...prev, [item.id]: val }))
+                        }
+                      />
 
                       <button
                         type="button"
                         onClick={() => setSkuCreateTarget(item)}
-                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 hover:border-indigo-300 cursor-pointer"
+                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 hover:border-indigo-300 cursor-pointer min-h-[40px] lg:min-h-[34px]"
                         title={`Create new SKU for ${item.component_name}`}
                       >
                         <Plus className="h-3.5 w-3.5" />
