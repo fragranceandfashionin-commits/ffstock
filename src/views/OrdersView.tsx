@@ -1434,7 +1434,7 @@ export function OrdersView({
     <>
       <div
         className={classNames(
-          'space-y-3',
+          'space-y-3 min-w-0',
           printJob ? 'print:hidden' : undefined
         )}
       >

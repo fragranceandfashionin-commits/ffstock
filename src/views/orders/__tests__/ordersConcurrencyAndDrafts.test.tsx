@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import type {
   Client,
   Item,
@@ -414,5 +414,69 @@ describe('Draft preservation under background Realtime refreshes', () => {
     // Unmount flushes trimmed unsaved draft before destroying component
     unmount();
     expect(onMessageSave).toHaveBeenCalledWith('step-1', 'Urgent bottle confirmation');
+  });
+
+  it('FollowUpStepRow renders full non-truncating Yes/No/Pending controls across row, compact, and popover variants', () => {
+    const step: OrderFollowUpStep = {
+      ...makeBaseOrder().follow_up_steps[0],
+      label: 'Box Keyline Received',
+      party_type: 'vendor',
+      updated_by: 'Plant General Manager',
+    };
+    const onStatusChange = vi.fn();
+    const onMessageSave = vi.fn().mockResolvedValue(true);
+
+    const { rerender, container } = render(
+      <FollowUpStepRow
+        step={step}
+        orderId="ord-1"
+        variant="popover"
+        isReadOnly={false}
+        onStatusChange={onStatusChange}
+        onMessageSave={onMessageSave}
+      />
+    );
+
+    const popoverRadios = screen.getByRole('radiogroup', { name: 'Box Keyline Received status' });
+    expect(popoverRadios.className).toContain('grid-cols-3');
+    expect(popoverRadios.className).toContain('w-full');
+    expect(container.firstElementChild?.className).not.toContain('border-slate-200/80');
+
+    for (const label of ['Yes', 'No', 'Pending'] as const) {
+      const btn = within(popoverRadios).getByRole('radio', { name: label });
+      expect(btn.className).toContain('whitespace-nowrap');
+      expect(btn.innerHTML).not.toContain('truncate');
+    }
+
+    fireEvent.click(within(popoverRadios).getByRole('radio', { name: 'Yes' }));
+    expect(onStatusChange).toHaveBeenCalledWith('step-1', 'yes', 'ord-1');
+
+    // Compact variant uses 2-tier non-cramped layout with shrink-0 radiogroup
+    rerender(
+      <FollowUpStepRow
+        step={step}
+        orderId="ord-1"
+        compact
+        isReadOnly={false}
+        onStatusChange={onStatusChange}
+        onMessageSave={onMessageSave}
+      />
+    );
+    const compactRadios = screen.getByRole('radiogroup', { name: 'Box Keyline Received status' });
+    expect(compactRadios.className).toContain('shrink-0');
+    expect(compactRadios.className).toContain('grid-cols-3');
+
+    // Read-only disables buttons cleanly
+    rerender(
+      <FollowUpStepRow
+        step={step}
+        orderId="ord-1"
+        variant="popover"
+        isReadOnly={true}
+        onStatusChange={onStatusChange}
+        onMessageSave={onMessageSave}
+      />
+    );
+    expect(within(screen.getByRole('radiogroup')).getByRole('radio', { name: 'No' })).toBeDisabled();
   });
 });

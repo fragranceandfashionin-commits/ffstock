@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -141,8 +141,7 @@ export function OrdersChecklistView({
     top: number;
     left: number;
     width: number;
-    openUpward: boolean;
-  }>({ top: 0, left: 0, width: 520, openUpward: false });
+  }>({ top: 0, left: 0, width: 440 });
 
   const activeCellData = useMemo(() => {
     if (!activeCell) return null;
@@ -177,21 +176,35 @@ export function OrdersChecklistView({
     const el = activeTriggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const width = Math.min(540, Math.max(window.innerWidth - 16, 280));
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const openUpward = spaceBelow < 180 && rect.top > 180;
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-    const top = openUpward ? Math.max(8, rect.top - 6) : rect.bottom + 6;
+    const width = Math.min(440, Math.max(264, window.innerWidth - 16));
+    const measuredHeight = popoverRef.current?.getBoundingClientRect().height ?? 0;
+    const popHeight = measuredHeight > 0 ? measuredHeight : 236;
+    const spaceBelow = window.innerHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    const openUpward = spaceBelow < popHeight + 6 && spaceAbove > spaceBelow;
+    const preferredLeft =
+      rect.left + width <= window.innerWidth - 8 ? rect.left : rect.right - width;
+    const left = Math.max(8, Math.min(preferredLeft, window.innerWidth - width - 8));
+    const rawTop = openUpward ? rect.top - popHeight - 6 : rect.bottom + 6;
+    const top = Math.max(8, Math.min(rawTop, Math.max(8, window.innerHeight - popHeight - 8)));
     setPopoverCoords((prev) =>
-      prev.top === top && prev.left === left && prev.width === width && prev.openUpward === openUpward
-        ? prev
-        : { top, left, width, openUpward }
+      prev.top === top && prev.left === left && prev.width === width ? prev : { top, left, width }
     );
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeCellData) return;
     updatePopoverPosition();
+  }, [
+    activeCellData,
+    activeCellData?.step.status,
+    activeCellData?.step.custom_message,
+    activeCellData?.step.updated_at,
+    updatePopoverPosition,
+  ]);
+
+  useEffect(() => {
+    if (!activeCellData) return;
 
     let scrollRaf: number | null = null;
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
@@ -349,7 +362,7 @@ export function OrdersChecklistView({
         title={tooltip}
         onClick={(e) => handleCellClick(order.id, step, e.currentTarget)}
         className={classNames(
-          'inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition cursor-pointer whitespace-nowrap',
+          'inline-flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-bold transition cursor-pointer whitespace-nowrap',
           statusChip.cls,
           isActive && 'ring-2 ring-indigo-500 ring-offset-1'
         )}
@@ -360,6 +373,12 @@ export function OrdersChecklistView({
       </button>
     );
   };
+
+  const isPopoverReadOnly = activeCellData
+    ? !canEditFollowUps ||
+      activeCellData.order.status === 'completed' ||
+      activeCellData.order.status === 'cancelled'
+    : false;
 
   const popoverNode = activeCellData
     ? createPortal(
@@ -372,39 +391,48 @@ export function OrdersChecklistView({
             top: popoverCoords.top,
             left: popoverCoords.left,
             width: popoverCoords.width,
-            transform: popoverCoords.openUpward ? 'translateY(-100%)' : undefined,
+            maxHeight: 'calc(100vh - 16px)',
+            overflowY: 'auto',
           }}
-          className="z-[90] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl space-y-2"
+          className="z-[90] rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-2xl space-y-3"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
-            <div className="flex items-center gap-2 min-w-0 text-xs">
-              <span className="font-mono font-bold bg-slate-900 text-white px-1.5 py-0.5 rounded">
-                {activeCellData.order.order_no}
-              </span>
-              <span className="font-bold text-slate-800 truncate">
+          <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-2 min-w-0 text-xs">
+                <span className="font-mono font-bold bg-slate-900 text-white px-1.5 py-0.5 rounded shrink-0">
+                  {activeCellData.order.order_no}
+                </span>
+                <span className="font-bold text-indigo-950 truncate">
+                  {activeCellData.order.client?.name || 'Direct / Internal'}
+                </span>
+              </div>
+              <div className="text-[11px] font-medium text-slate-600 truncate">
                 {activeCellData.order.product_name}
-              </span>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => closePopover(true)}
-              aria-label="Close step popover"
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isPopoverReadOnly && (
+                <span className="rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                  Read-only
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => closePopover(true)}
+                aria-label="Close step popover"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           <FollowUpStepRow
             key={`${activeCellData.order.id}:${activeCellData.step.id}`}
             step={activeCellData.step}
             orderId={activeCellData.order.id}
-            isReadOnly={
-              !canEditFollowUps ||
-              activeCellData.order.status === 'completed' ||
-              activeCellData.order.status === 'cancelled'
-            }
-            compact
+            isReadOnly={isPopoverReadOnly}
+            variant="popover"
             onStatusChange={(stepId, nextStatus, rowOrderId) =>
               onStepStatusChange(rowOrderId ?? activeCellData.order.id, stepId, nextStatus)
             }
@@ -418,7 +446,7 @@ export function OrdersChecklistView({
     : null;
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2.5 min-w-0">
       {/* Checklist Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/95 px-3 py-2 shadow-2xs">
         <div className="flex items-center gap-2">
@@ -470,7 +498,7 @@ export function OrdersChecklistView({
       {subMode === 'focused' ? (
         isDesktopLayout ? (
           /* Desktop Spreadsheet Table */
-          <div className="rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-x-auto">
+          <div className="w-full max-w-full rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-bold uppercase tracking-wider text-slate-500">
@@ -705,25 +733,27 @@ export function OrdersChecklistView({
         )
       ) : isDesktopLayout ? (
         /* Sub-Mode 2: All-Steps Pipeline Matrix (Desktop) */
-        <div className="rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-x-auto">
+        <div className="w-full max-w-full rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-bold text-slate-600">
-                  <th className="py-2.5 px-3 whitespace-nowrap">Order</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Client / Product</th>
+                  <th className="py-2 px-2.5 whitespace-nowrap">Order</th>
+                  <th className="py-2 px-2.5 whitespace-nowrap">Client / Product</th>
                   {matrixStages.map((stage) => (
                     <th
                       key={stage.step_key}
-                      className="py-2.5 px-2 text-center whitespace-nowrap"
+                      className="py-2 px-1 text-center whitespace-nowrap"
                       title={`#${stage.sort_order} ${stage.label}`}
                     >
-                      <span className="font-mono text-[10px] text-slate-400 mr-1">
-                        #{stage.sort_order}
-                      </span>
-                      <span>{stage.shortLabel}</span>
+                      <div className="flex flex-col items-center leading-tight">
+                        <span className="font-mono text-[10px] text-slate-400">
+                          #{stage.sort_order}
+                        </span>
+                        <span className="text-[11px]">{stage.shortLabel}</span>
+                      </div>
                     </th>
                   ))}
-                  <th className="py-2.5 px-3 text-center whitespace-nowrap">BOM</th>
+                  <th className="py-2 px-2.5 text-center whitespace-nowrap">BOM</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -743,12 +773,12 @@ export function OrdersChecklistView({
 
                   return (
                     <tr key={order.id} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-2 px-3 whitespace-nowrap">
+                      <td className="py-2 px-2.5 whitespace-nowrap">
                         <div className="flex flex-col items-start gap-1">
                           <button
                             type="button"
                             onClick={() => onOpenOrderCard(order.id)}
-                            className="inline-flex items-center gap-1 font-mono text-xs font-bold bg-slate-900 text-white px-2 py-0.5 rounded-md hover:bg-indigo-700 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 font-mono text-[11px] font-bold bg-slate-900 text-white px-2 py-0.5 rounded-md hover:bg-indigo-700 transition cursor-pointer"
                             title="Open full order card"
                           >
                             <span>{order.order_no}</span>
@@ -762,7 +792,7 @@ export function OrdersChecklistView({
                         </div>
                       </td>
 
-                      <td className="py-2 px-3 min-w-[160px] max-w-[220px]">
+                      <td className="py-2 px-2.5 min-w-[135px] max-w-[175px]">
                         <div className="font-bold text-indigo-950 truncate">
                           {order.client?.name || 'Direct / Internal'}
                         </div>
@@ -792,13 +822,13 @@ export function OrdersChecklistView({
                         </td>
                       ) : (
                         matrixStages.map((stage) => (
-                          <td key={stage.step_key} className="py-2 px-1.5 text-center">
+                          <td key={stage.step_key} className="py-2 px-1 text-center">
                             {renderStepChipButton(order, stage, stepByKey.get(stage.step_key))}
                           </td>
                         ))
                       )}
 
-                      <td className="py-2 px-3 text-center">{renderBomSummaryCell(order)}</td>
+                      <td className="py-2 px-2.5 text-center">{renderBomSummaryCell(order)}</td>
                     </tr>
                   );
                 })}

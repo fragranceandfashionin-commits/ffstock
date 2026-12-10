@@ -346,7 +346,7 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
         )}
 
         {/* Main View Container */}
-        <main className="mx-auto max-w-7xl 2xl:max-w-[1440px] w-full px-3 py-4 sm:px-6 sm:py-6 pb-24 lg:pb-8 print:p-0 print:pb-0 print:max-w-none flex-1">
+        <main className="mx-auto max-w-7xl 2xl:max-w-[1440px] w-full min-w-0 px-3 py-4 sm:px-6 sm:py-6 pb-24 lg:pb-8 print:p-0 print:pb-0 print:max-w-none flex-1">
           {children}
         </main>
 

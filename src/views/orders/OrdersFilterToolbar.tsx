@@ -244,7 +244,7 @@ export function OrdersFilterToolbar({
   const archiveActiveCount = (includeCompleted ? 1 : 0) + (includeCancelled ? 1 : 0);
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 min-w-0">
       {/* Compact Sticky Chrome: Mode Switcher + Primary Search & Status Row */}
       <div className="lg:sticky lg:top-16 lg:z-30 lg:bg-slate-50/95 lg:backdrop-blur-xs lg:py-1 space-y-2">
         <div className="min-w-0 w-full flex flex-wrap items-center justify-between gap-2">
@@ -725,7 +725,7 @@ export function OrdersFilterToolbar({
               <div
                 role="group"
                 aria-label="Step bottleneck filters"
-                className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5"
+                className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto sm:overflow-visible sm:flex-wrap scrollbar-none py-0.5"
               >
                 {visibleStepChips.map((st) => {
                   const isSelected = stepFilter === st.stepKey;
@@ -752,7 +752,7 @@ export function OrdersFilterToolbar({
                         onStepFilterChange(isSelected ? 'all' : st.stepKey);
                       }}
                       className={classNames(
-                        'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0',
+                        'inline-flex items-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0',
                         chipTone
                       )}
                     >

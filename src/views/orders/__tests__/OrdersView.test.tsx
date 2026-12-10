@@ -2126,4 +2126,100 @@ describe('OrdersView', () => {
     expect(screen.getByDisplayValue('100ml Clear')).toBeInTheDocument();
     expect(screen.queryByDisplayValue('Gold Sticker')).not.toBeInTheDocument();
   });
+
+  it('renders Matrix step popover with client context, full Yes/No/Pending controls, viewport clamping, and read-only badge', async () => {
+    const orderActive = makeOrder({
+      id: 'ord-1',
+      order_no: 'PO-2026-013',
+      product_name: '100ml perfumes',
+      client: { ...CLIENTS[0], name: 'mock' },
+      follow_up_steps: [
+        {
+          ...makeStep('yes'),
+          id: 's2',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor',
+          updated_by: 'Plant General Manager',
+        },
+      ],
+    });
+    const orderDone = makeOrder({
+      id: 'ord-2',
+      order_no: 'PO-2026-014',
+      status: 'completed',
+      product_name: '50ml perfumes',
+      follow_up_steps: [
+        {
+          ...makeStep('yes'),
+          id: 's2-done',
+          order_id: 'ord-2',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor',
+        },
+      ],
+    });
+
+    const hookVal = {
+      ...buildHookValue([orderActive, orderDone]),
+      expandedOrderIds: new Set<string>(),
+    };
+    useUnifiedOrdersDataMock.mockImplementation(() => hookVal);
+
+    render(<OrdersView />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Checklist/i }));
+
+    // Open active step popover
+    const activeCell = await screen.findByRole('button', { name: /PO-2026-013 · #2 Box Keyline Received/i });
+    vi.spyOn(activeCell, 'getBoundingClientRect').mockReturnValue({
+      top: 760,
+      bottom: 788,
+      left: 1180,
+      right: 1260,
+      width: 80,
+      height: 28,
+      x: 1180,
+      y: 760,
+      toJSON: () => ({}),
+    });
+    fireEvent.click(activeCell);
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Edit Box Keyline Received for PO-2026-013',
+    });
+    expect(within(dialog).getByText('PO-2026-013')).toBeInTheDocument();
+    expect(within(dialog).getByText('mock')).toBeInTheDocument();
+    expect(within(dialog).getByText('100ml perfumes')).toBeInTheDocument();
+    expect(within(dialog).getByText('Plant General Manager')).toBeInTheDocument();
+
+    // Clamped inside viewport horizontally and vertically
+    const topPx = parseFloat((dialog as HTMLElement).style.top);
+    const leftPx = parseFloat((dialog as HTMLElement).style.left);
+    expect(topPx).toBeGreaterThanOrEqual(8);
+    expect(leftPx).toBeGreaterThanOrEqual(8);
+    expect(leftPx + parseFloat((dialog as HTMLElement).style.width)).toBeLessThanOrEqual(
+      window.innerWidth - 8
+    );
+
+    const radios = within(dialog).getByRole('radiogroup', { name: 'Box Keyline Received status' });
+    fireEvent.click(within(radios).getByRole('radio', { name: 'Pending' }));
+    expect(hookVal.handleStepStatusChange).toHaveBeenCalledWith('ord-1', 's2', 'pending');
+
+    // Switch to completed order step -> displays Read-only badge and disabled radio controls
+    const doneCell = screen.getByRole('button', { name: /PO-2026-014 · #2 Box Keyline Received/i });
+    fireEvent.click(doneCell);
+    const doneDialog = await screen.findByRole('dialog', {
+      name: 'Edit Box Keyline Received for PO-2026-014',
+    });
+    expect(within(doneDialog).getByText('Read-only')).toBeInTheDocument();
+    expect(
+      within(within(doneDialog).getByRole('radiogroup')).getByRole('radio', { name: 'No' })
+    ).toBeDisabled();
+  });
 });
