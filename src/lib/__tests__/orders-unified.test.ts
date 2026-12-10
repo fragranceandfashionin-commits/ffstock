@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   UNIFIED_ORDER_ARCHIVE_LIMIT,
   UNIFIED_ORDER_CHUNK_SIZE,
+  checkOrdersSchemaReadiness,
   fetchUnifiedOrders,
 } from '../queries/orders-unified';
 import { supabase } from '../supabase';
@@ -334,5 +335,41 @@ describe('orders-unified query layer', () => {
 
     expect(capturedLimit).toBe(UNIFIED_ORDER_ARCHIVE_LIMIT);
     expect(result.map((o) => o.id)).toEqual(['act-1', 'pin-1', 'arch-1']);
+  });
+
+  it('checkOrdersSchemaReadiness detects missing printing_details, order_date, and order_batch_details even with zero rows', async () => {
+    const makeProbeChain = (err: unknown) => ({
+      select: vi.fn().mockReturnValue({
+        limit: vi.fn().mockResolvedValue({ data: [], error: err }),
+      }),
+    });
+
+    (supabase.from as any).mockImplementation((table: string) => {
+      if (table === 'material_allocations') {
+        return makeProbeChain({ code: 'PGRST204', message: "Could not find the 'printing_details' column" });
+      }
+      if (table === 'production_orders') {
+        return makeProbeChain({ code: '42703', message: 'column production_orders.order_date does not exist' });
+      }
+      if (table === 'order_batch_details') {
+        return makeProbeChain({ code: 'PGRST205', message: "Could not find the table 'public.order_batch_details'" });
+      }
+      throw new Error(`Unexpected table ${table}`);
+    });
+
+    const missing = await checkOrdersSchemaReadiness();
+    expect(missing).toEqual({
+      missingPrintingDetails: true,
+      missingOrderDate: true,
+      missingBatchDetails: true,
+    });
+
+    (supabase.from as any).mockImplementation(() => makeProbeChain(null));
+    const ready = await checkOrdersSchemaReadiness();
+    expect(ready).toEqual({
+      missingPrintingDetails: false,
+      missingOrderDate: false,
+      missingBatchDetails: false,
+    });
   });
 });

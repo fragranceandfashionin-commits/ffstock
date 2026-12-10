@@ -1,15 +1,15 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   fetchBatches,
   fetchStages,
   fetchBatchesStock,
-  fetchMovements,
-  fetchDispatches,
+  fetchMovementsForBatches,
+  fetchDispatchesForBatches,
+  fetchAllocationsForBatches,
   fetchCaps,
   fetchAtomizers,
   fetchBoxes,
   fetchComponentStockSummary,
-  fetchBatchAllocations,
 } from '@/lib/queries';
 import { invalidateCache } from '@/lib/cache';
 import { supabase } from '@/lib/supabase';
@@ -53,6 +53,12 @@ export function useOutwardData(initialBatchId?: string) {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const hasAppliedInitialBatchRef = useRef(false);
+  const batchesRef = useRef<BatchWithRelations[] | null>(batches);
+  const stagesRef = useRef<Stage[] | null>(stages);
+  batchesRef.current = batches;
+  stagesRef.current = stages;
 
   // Group all batches by item_id
   const itemGroups = useMemo<ItemGroup[]>(() => {
@@ -141,9 +147,10 @@ export function useOutwardData(initialBatchId?: string) {
   useEffect(() => {
     if (!batches || batches.length === 0) return;
 
-    if (initialBatchId) {
+    if (initialBatchId && !hasAppliedInitialBatchRef.current) {
       const found = batches.find((b) => b.id === initialBatchId);
       if (found) {
+        hasAppliedInitialBatchRef.current = true;
         setSelectedItemId(found.item_id);
         setActiveBatchId(found.id);
         return;
@@ -195,7 +202,7 @@ export function useOutwardData(initialBatchId?: string) {
     [batches, selectedItemId]
   );
 
-  // Refresh data for all batches of the selected item
+  // Refresh data for all batches of the selected item (batched in 3 .in() queries instead of 3N)
   const refreshItemData = useCallback(async () => {
     if (itemBatchIds.length === 0) {
       setPerBatchStock(new Map());
@@ -206,94 +213,124 @@ export function useOutwardData(initialBatchId?: string) {
     }
 
     try {
-      const [stkMap, rawMovs, rawDisps, rawAllocs] = await Promise.all([
+      const [stkMap, movs, disps, allocs] = await Promise.all([
         fetchBatchesStock(itemBatchIds),
-        Promise.all(itemBatchIds.map((id) => fetchMovements(id).catch(() => []))),
-        Promise.all(itemBatchIds.map((id) => fetchDispatches(id).catch(() => []))),
-        Promise.all(itemBatchIds.map((id) => fetchBatchAllocations(id).catch(() => []))),
+        fetchMovementsForBatches(itemBatchIds).catch(() => [] as MovementWithRelations[]),
+        fetchDispatchesForBatches(itemBatchIds).catch(() => [] as Dispatch[]),
+        fetchAllocationsForBatches(itemBatchIds, batchesRef.current ?? undefined).catch(
+          () => [] as BatchAllocationWithRelations[]
+        ),
       ]);
 
       setPerBatchStock(stkMap);
 
-      // Merge and deduplicate movements across all batches of the selected item
-      const movMap = new Map<string, MovementWithRelations>();
-      for (const movList of rawMovs) {
-        for (const m of movList) {
-          movMap.set(m.id, m);
-        }
-      }
-      const sortedMovs = Array.from(movMap.values()).sort((a, b) => {
+      const sortedMovs = [...movs].sort((a, b) => {
         const timeA = new Date(a.moved_on || a.created_at || 0).getTime();
         const timeB = new Date(b.moved_on || b.created_at || 0).getTime();
         return timeB - timeA;
       });
       setMovements(sortedMovs);
 
-      // Merge and deduplicate dispatches
-      const dispMap = new Map<string, Dispatch>();
-      for (const dispList of rawDisps) {
-        for (const d of dispList) {
-          dispMap.set(d.id, d);
-        }
-      }
-      const sortedDisps = Array.from(dispMap.values()).sort((a, b) => {
+      const sortedDisps = [...disps].sort((a, b) => {
         const timeA = new Date(a.dispatched_on || a.created_at || 0).getTime();
         const timeB = new Date(b.dispatched_on || b.created_at || 0).getTime();
         return timeB - timeA;
       });
       setDispatches(sortedDisps);
 
-      // Merge and deduplicate allocations
-      const allocMap = new Map<string, BatchAllocationWithRelations>();
-      for (const allocList of rawAllocs) {
-        for (const a of allocList) {
-          allocMap.set(a.id, a);
-        }
-      }
-      setAllocations(Array.from(allocMap.values()));
+      setAllocations(allocs);
     } catch (err) {
       console.error('Error refreshing item outward data:', err);
     }
   }, [itemBatchIds]);
 
+  const refreshItemDataRef = useRef(refreshItemData);
+  refreshItemDataRef.current = refreshItemData;
+
   useEffect(() => {
     refreshItemData();
   }, [refreshItemData]);
 
-  // Realtime subscription across outward-related tables
+  // Realtime subscription across outward-related tables (single stable subscription)
   useEffect(() => {
-    let timer: NodeJS.Timeout | null = null;
-    const debouncedRefresh = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        invalidateCache();
-        refreshItemData();
-      }, 300);
-    };
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const dirtyPrefixes = new Set<string>();
+    let needsBatchesRefresh = false;
+    let needsStockSummaryRefresh = false;
 
-    const debouncedBatchesRefresh = () => {
+    const scheduleSync = (opts: {
+      prefix: string;
+      refreshBatches?: boolean;
+      refreshStockSummary?: boolean;
+    }) => {
+      dirtyPrefixes.add(opts.prefix);
+      if (opts.refreshBatches) needsBatchesRefresh = true;
+      if (opts.refreshStockSummary) needsStockSummaryRefresh = true;
+
       if (timer) clearTimeout(timer);
       timer = setTimeout(async () => {
-        invalidateCache();
-        const b = await fetchBatches().catch(() => []);
-        setBatches(b);
-        refreshItemData();
+        timer = null;
+        const prefixes = Array.from(dirtyPrefixes);
+        dirtyPrefixes.clear();
+        const doBatches = needsBatchesRefresh;
+        const doStockSummary = needsStockSummaryRefresh;
+        needsBatchesRefresh = false;
+        needsStockSummaryRefresh = false;
+
+        for (const p of prefixes) {
+          invalidateCache(p);
+        }
+
+        let latestBatches = batchesRef.current ?? [];
+        if (doBatches) {
+          latestBatches = await fetchBatches().catch(() => latestBatches);
+          batchesRef.current = latestBatches;
+          setBatches(latestBatches);
+        }
+
+        await refreshItemDataRef.current();
+
+        if (doStockSummary) {
+          const summary = await fetchComponentStockSummary(null, {
+            stages: stagesRef.current ?? undefined,
+            batches: latestBatches,
+          }).catch(() => null);
+          if (summary) {
+            const sMap = new Map<string, ComponentStockSummary>();
+            for (const sm of summary) sMap.set(sm.item.id, sm);
+            setStockSummaryMap(sMap);
+          }
+        }
       }, 300);
     };
 
     const channel = supabase
       .channel('outward-realtime-sync-global')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'inward_batches' }, debouncedBatchesRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'batch_allocations' }, debouncedBatchesRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stage_movements' }, debouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'dispatches' }, debouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inward_batches' }, () => {
+        invalidateCache('location_stock');
+        scheduleSync({ prefix: 'batches', refreshBatches: true, refreshStockSummary: true });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'batch_allocations' }, () =>
+        scheduleSync({ prefix: 'allocations', refreshBatches: true, refreshStockSummary: true })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stage_movements' }, () => {
+        invalidateCache('location_stock');
+        scheduleSync({ prefix: 'movements', refreshStockSummary: true });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dispatches' }, () => {
+        invalidateCache('location_stock');
+        scheduleSync({ prefix: 'dispatches', refreshStockSummary: true });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_stock_receipts' }, () =>
+        scheduleSync({ prefix: 'item_stock_receipts', refreshStockSummary: true })
+      )
       .subscribe();
 
     return () => {
       if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
-  }, [refreshItemData]);
+  }, []);
 
   const processStages = useMemo(
     () => stages?.filter((s) => s.name !== 'Scrap / Defect' && s.name !== 'Dispatched') ?? [],

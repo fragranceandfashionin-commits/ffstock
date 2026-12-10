@@ -22,6 +22,21 @@ import type {
 
 import { fetchPagedRows } from './core';
 
+export class OptimisticConcurrencyError extends Error {
+  constructor(message = 'This record was just updated by another operator — refreshed with latest data.') {
+    super(message);
+    this.name = 'OptimisticConcurrencyError';
+  }
+}
+
+function isMissingUpdatedAtColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown };
+  const code = typeof errObj.code === 'string' ? errObj.code : '';
+  const msg = typeof errObj.message === 'string' ? errObj.message : '';
+  return (code === 'PGRST204' || code === '42703') && msg.includes('updated_at');
+}
+
 // --------------- CLIENTS ---------------
 
 export async function fetchClients(): Promise<Client[]> {
@@ -161,7 +176,6 @@ export async function createProductionOrder(payload: {
     }
     throw error;
   }
-  invalidateCache('clients');
   return data as ProductionOrder;
 }
 
@@ -233,6 +247,39 @@ export async function updateProductionOrder(
     }
   }
 
+  // Validate date ordering on partial updates where only order_date or only due_date was sent
+  const needsCrossDateCheck =
+    (normalized.order_date !== undefined && normalized.due_date === undefined) ||
+    (typeof normalized.due_date === 'string' && normalized.order_date === undefined);
+
+  if (needsCrossDateCheck) {
+    const { data: existingDates, error: fetchDatesErr } = await supabase
+      .from('production_orders')
+      .select('order_date, due_date')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (fetchDatesErr) {
+      if (isMissingOrderDateSchemaError(fetchDatesErr)) {
+        if (normalized.order_date !== undefined) {
+          throw new Error(
+            'Database migration 20261210000000_add_order_date_and_mandatory_due_date.sql is required before updating order dates.'
+          );
+        }
+      } else {
+        throw fetchDatesErr;
+      }
+    } else if (existingDates) {
+      const existingRow = existingDates as { order_date?: string | null; due_date?: string | null };
+      const effectiveOrderDate = normalized.order_date ?? existingRow.order_date ?? null;
+      const effectiveDueDate =
+        normalized.due_date !== undefined ? normalized.due_date : (existingRow.due_date ?? null);
+      if (effectiveOrderDate && effectiveDueDate && effectiveDueDate < effectiveOrderDate) {
+        throw new Error('Target due date cannot be earlier than order date.');
+      }
+    }
+  }
+
   const { data, error } = await supabase
     .from('production_orders')
     .update(normalized)
@@ -244,6 +291,12 @@ export async function updateProductionOrder(
       throw new Error(
         'Database migration 20261210000000_add_order_date_and_mandatory_due_date.sql is required before updating order dates.'
       );
+    }
+    const errMsg = typeof (error as { message?: unknown }).message === 'string'
+      ? (error as { message: string }).message
+      : '';
+    if (errMsg.includes('production_orders_due_date_after_order_date_check')) {
+      throw new Error('Target due date cannot be earlier than order date.');
     }
     throw error;
   }
@@ -257,7 +310,6 @@ export async function updateProductionOrder(
     if (bomSyncErr) throw bomSyncErr;
   }
 
-  invalidateCache('clients');
   return data as ProductionOrder;
 }
 
@@ -269,7 +321,6 @@ export async function completeProductionOrder(id: string): Promise<ProductionOrd
     .select()
     .single();
   if (error) throw error;
-  invalidateCache('clients');
   return data as ProductionOrder;
 }
 
@@ -281,7 +332,6 @@ export async function cancelProductionOrder(id: string): Promise<ProductionOrder
     .select()
     .single();
   if (error) throw error;
-  invalidateCache('clients');
   return data as ProductionOrder;
 }
 
@@ -290,7 +340,6 @@ export async function reopenProductionOrder(id: string): Promise<ProductionOrder
     p_order_id: id,
   });
   if (error) throw error;
-  invalidateCache('clients');
   return data as ProductionOrder;
 }
 
@@ -314,12 +363,41 @@ function isMissingPrintingDetailsColumnError(error: unknown): boolean {
 
 export async function updateMaterialAllocation(
   id: string,
-  payload: Partial<Omit<MaterialAllocation, 'id' | 'order_id' | 'created_at'>>
+  payload: Partial<Omit<MaterialAllocation, 'id' | 'order_id' | 'created_at'>>,
+  options?: { expectedUpdatedAt?: string | null }
 ): Promise<MaterialAllocation> {
   const body = { ...payload };
   if (body.printing_details !== undefined) {
     body.printing_details = normalizePrintingDetails(body.printing_details);
   }
+
+  if (options?.expectedUpdatedAt) {
+    const { data, error } = await supabase
+      .from('material_allocations')
+      .update(body)
+      .eq('id', id)
+      .eq('updated_at', options.expectedUpdatedAt)
+      .select()
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingPrintingDetailsColumnError(error)) {
+        throw new Error(
+          'Database migration 20261209000000_add_printing_details_to_allocations.sql is required before saving structured printing details.'
+        );
+      }
+      if (!isMissingUpdatedAtColumnError(error)) {
+        throw error;
+      }
+      // Fallback if updated_at migration is pending
+    } else {
+      if (!data) {
+        throw new OptimisticConcurrencyError();
+      }
+      return data as MaterialAllocation;
+    }
+  }
+
   const { data, error } = await supabase
     .from('material_allocations')
     .update(body)
@@ -335,6 +413,23 @@ export async function updateMaterialAllocation(
     throw error;
   }
   return data as MaterialAllocation;
+}
+
+export async function fetchMaterialAllocationById(
+  id: string
+): Promise<MaterialAllocationWithVendorRelations | null> {
+  const { data, error } = await supabase
+    .from('material_allocations')
+    .select(`
+      *,
+      inward_batch:inward_batches!inward_batch_id(id, batch_no, location),
+      stock_item:items(*),
+      vendor:suppliers(*)
+    `)
+    .eq('id', id)
+    .maybeSingle();
+  if (error) throw error;
+  return (data as MaterialAllocationWithVendorRelations | null) ?? null;
 }
 
 export async function markAllocationReceived(
@@ -354,6 +449,7 @@ export async function markAllocationReceived(
   receipt_id?: string;
   stock_warning?: string | null;
   order_status?: string;
+  updated_at?: string;
 }> {
   const { data, error } = await supabase.rpc('receive_material_allocation_rpc', {
     p_allocation_id: id,
@@ -366,7 +462,6 @@ export async function markAllocationReceived(
   if (error) throw error;
 
   invalidateCache('batches');
-  invalidateCache('clients');
   invalidateCache('item_stock_receipts');
   invalidateCache('location_stock');
   return data;
@@ -377,6 +472,7 @@ export async function revertAllocationToPending(id: string): Promise<{
   allocation_id: string;
   status: string;
   order_status?: string;
+  updated_at?: string;
 }> {
   const { data, error } = await supabase.rpc('revert_material_allocation_rpc', {
     p_allocation_id: id,
@@ -384,7 +480,6 @@ export async function revertAllocationToPending(id: string): Promise<{
   if (error) throw error;
 
   invalidateCache('batches');
-  invalidateCache('clients');
   invalidateCache('item_stock_receipts');
   invalidateCache('location_stock');
   return data;
@@ -406,6 +501,7 @@ export async function batchMarkAllocationsReceived(
     receipt_id?: string;
     component_name?: string;
     order_status?: string;
+    updated_at?: string;
   }>;
 }> {
   if (!allocationIds || allocationIds.length === 0) {
@@ -419,7 +515,6 @@ export async function batchMarkAllocationsReceived(
   if (error) throw error;
 
   invalidateCache('batches');
-  invalidateCache('clients');
   invalidateCache('item_stock_receipts');
   invalidateCache('location_stock');
   return data;
@@ -427,7 +522,15 @@ export async function batchMarkAllocationsReceived(
 
 export async function batchRevertAllocationsToPending(
   allocationIds: string[]
-): Promise<{ success: boolean; reverted_count: number }> {
+): Promise<{
+  success: boolean;
+  reverted_count: number;
+  allocations?: Array<{
+    allocation_id: string;
+    order_status?: string;
+    updated_at?: string;
+  }>;
+}> {
   if (!allocationIds || allocationIds.length === 0) {
     return { success: true, reverted_count: 0 };
   }
@@ -437,7 +540,6 @@ export async function batchRevertAllocationsToPending(
   if (error) throw error;
 
   invalidateCache('batches');
-  invalidateCache('clients');
   invalidateCache('item_stock_receipts');
   invalidateCache('location_stock');
   return data;
@@ -478,7 +580,6 @@ export async function fetchRecentlyReceivedAllocations(
 export async function deleteAllocation(id: string): Promise<void> {
   const { error } = await supabase.from('material_allocations').delete().eq('id', id);
   if (error) throw error;
-  invalidateCache('clients');
 }
 
 export async function addAllocationRow(payload: {
@@ -515,7 +616,6 @@ export async function addAllocationRow(payload: {
     .select()
     .single();
   if (error) throw error;
-  invalidateCache('clients');
   return data as MaterialAllocation;
 }
 
@@ -627,52 +727,62 @@ export async function fetchCompletedOrders(limit = 100): Promise<UnifiedProducti
   const stepsByOrder = new Map<string, OrderFollowUpStep[]>();
   const batchesByOrder = new Map<string, OrderBatchDetail[]>();
 
+  const chunks: string[][] = [];
   for (let i = 0; i < orderIds.length; i += COMPLETED_ORDER_CHUNK_SIZE) {
-    const chunk = orderIds.slice(i, i + COMPLETED_ORDER_CHUNK_SIZE);
-    const [allocRes, stepsRes, batchRes] = await Promise.all([
-      supabase
-        .from('material_allocations')
-        .select('*, inward_batch:inward_batches!inward_batch_id(id, batch_no, location), stock_item:items(*), vendor:suppliers(*)')
-        .in('order_id', chunk)
-        .order('sort_order', { ascending: true })
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('order_follow_up_steps')
-        .select('*')
-        .in('order_id', chunk)
-        .order('sort_order', { ascending: true }),
-      supabase
-        .from('order_batch_details')
-        .select('*')
-        .in('order_id', chunk)
-        .order('sort_order', { ascending: true })
-        .order('created_at', { ascending: true }),
-    ]);
+    chunks.push(orderIds.slice(i, i + COMPLETED_ORDER_CHUNK_SIZE));
+  }
 
-    if (allocRes.error) throw allocRes.error;
-    if (stepsRes.error) throw stepsRes.error;
-    if (batchRes.error && !isMissingBatchDetailsError(batchRes.error)) {
-      throw batchRes.error;
-    }
+  const chunkResults = await Promise.all(
+    chunks.map(async (chunk) => {
+      const [allocRes, stepsRes, batchRes] = await Promise.all([
+        supabase
+          .from('material_allocations')
+          .select('*, inward_batch:inward_batches!inward_batch_id(id, batch_no, location), stock_item:items(*), vendor:suppliers(*)')
+          .in('order_id', chunk)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('order_follow_up_steps')
+          .select('*')
+          .in('order_id', chunk)
+          .order('sort_order', { ascending: true }),
+        supabase
+          .from('order_batch_details')
+          .select('*')
+          .in('order_id', chunk)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true }),
+      ]);
 
-    for (const alloc of (allocRes.data ?? []) as MaterialAllocation[]) {
+      if (allocRes.error) throw allocRes.error;
+      if (stepsRes.error) throw stepsRes.error;
+      if (batchRes.error && !isMissingBatchDetailsError(batchRes.error)) {
+        throw batchRes.error;
+      }
+
+      return {
+        allocs: (allocRes.data ?? []) as MaterialAllocation[],
+        steps: (stepsRes.data ?? []) as OrderFollowUpStep[],
+        batches: !batchRes.error ? ((batchRes.data ?? []) as OrderBatchDetail[]) : [],
+      };
+    })
+  );
+
+  for (const res of chunkResults) {
+    for (const alloc of res.allocs) {
       const list = allocsByOrder.get(alloc.order_id);
       if (list) list.push(alloc);
       else allocsByOrder.set(alloc.order_id, [alloc]);
     }
-
-    for (const step of (stepsRes.data ?? []) as OrderFollowUpStep[]) {
+    for (const step of res.steps) {
       const list = stepsByOrder.get(step.order_id);
       if (list) list.push(step);
       else stepsByOrder.set(step.order_id, [step]);
     }
-
-    if (!batchRes.error) {
-      for (const bd of (batchRes.data ?? []) as OrderBatchDetail[]) {
-        const list = batchesByOrder.get(bd.order_id);
-        if (list) list.push(bd);
-        else batchesByOrder.set(bd.order_id, [bd]);
-      }
+    for (const bd of res.batches) {
+      const list = batchesByOrder.get(bd.order_id);
+      if (list) list.push(bd);
+      else batchesByOrder.set(bd.order_id, [bd]);
     }
   }
 
@@ -745,7 +855,8 @@ export async function addOrderBatchDetail(payload: {
 
 export async function updateOrderBatchDetail(
   id: string,
-  payload: Partial<Pick<OrderBatchDetail, 'fragrance_name' | 'party_name' | 'variants' | 'sort_order'>>
+  payload: Partial<Pick<OrderBatchDetail, 'fragrance_name' | 'party_name' | 'variants' | 'sort_order'>>,
+  options?: { expectedUpdatedAt?: string | null }
 ): Promise<OrderBatchDetail> {
   const updateBody: Record<string, unknown> = {};
 
@@ -779,6 +890,21 @@ export async function updateOrderBatchDetail(
     throw new Error('No batch detail changes provided.');
   }
 
+  if (options?.expectedUpdatedAt) {
+    const { data, error } = await supabase
+      .from('order_batch_details')
+      .update(updateBody)
+      .eq('id', id)
+      .eq('updated_at', options.expectedUpdatedAt)
+      .select()
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      throw new OptimisticConcurrencyError();
+    }
+    return data as OrderBatchDetail;
+  }
+
   const { data, error } = await supabase
     .from('order_batch_details')
     .update(updateBody)
@@ -787,6 +913,16 @@ export async function updateOrderBatchDetail(
     .single();
   if (error) throw error;
   return data as OrderBatchDetail;
+}
+
+export async function fetchOrderBatchDetailById(id: string): Promise<OrderBatchDetail | null> {
+  const { data, error } = await supabase
+    .from('order_batch_details')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+  if (error) throw error;
+  return (data as OrderBatchDetail | null) ?? null;
 }
 
 export async function deleteOrderBatchDetail(id: string): Promise<void> {

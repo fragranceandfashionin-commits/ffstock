@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Droplets, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui';
 import type {
@@ -265,7 +265,7 @@ type PersistedBatchRowProps = {
   onDeleteBatchDetail: BatchDetailsPanelProps['onDeleteBatchDetail'];
 };
 
-function PersistedBatchRow({
+const PersistedBatchRow = memo(function PersistedBatchRow({
   layout,
   orderId,
   index,
@@ -295,6 +295,7 @@ function PersistedBatchRow({
   const focusedFieldRef = useRef<'fragrance' | 'party' | 'variants' | null>(null);
   const skipBlurRef = useRef(false);
   const isDeletedRef = useRef(false);
+  const isMountedRef = useRef(true);
   const savedTimerRef = useRef<number | null>(null);
   const lastSyncedRef = useRef({
     fragrance: savedFragrance,
@@ -322,26 +323,43 @@ function PersistedBatchRow({
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     const synced = lastSyncedRef.current;
     return () => {
+      isMountedRef.current = false;
       if (savedTimerRef.current !== null) {
         window.clearTimeout(savedTimerRef.current);
       }
       const cur = latestRef.current;
-      if (cur.isReadOnly || isDeletedRef.current) return;
+      if (!cur.row || cur.isReadOnly || isDeletedRef.current) return;
 
       const patch: Partial<Pick<OrderBatchDetail, 'fragrance_name' | 'party_name' | 'variants'>> = {};
       const trimmedFrag = cur.draftFragrance.trim();
-      if (trimmedFrag && trimmedFrag.length <= 120 && trimmedFrag !== synced.fragrance) {
+      if (
+        trimmedFrag &&
+        trimmedFrag.length <= 120 &&
+        trimmedFrag !== synced.fragrance &&
+        trimmedFrag !== cur.row.fragrance_name
+      ) {
+        synced.fragrance = trimmedFrag;
         patch.fragrance_name = trimmedFrag;
       }
       const trimmedParty = cur.draftParty.trim();
-      if (trimmedParty.length <= 120 && trimmedParty !== synced.party) {
+      if (
+        trimmedParty.length <= 120 &&
+        trimmedParty !== synced.party &&
+        trimmedParty !== (cur.row.party_name ?? '')
+      ) {
+        synced.party = trimmedParty;
         patch.party_name = trimmedParty || null;
       }
       const validated = validateVariantsList(cur.draftVariants);
-      if (validated.ok && serializeVariants(validated.variants) !== synced.variantsKey) {
-        patch.variants = validated.variants;
+      if (validated.ok) {
+        const nextKey = serializeVariants(validated.variants);
+        if (nextKey !== synced.variantsKey && nextKey !== serializeVariants(cur.row.variants ?? [])) {
+          synced.variantsKey = nextKey;
+          patch.variants = validated.variants;
+        }
       }
       if (Object.keys(patch).length > 0) {
         void cur.onUpdateBatchDetail(cur.orderId, cur.row.id, patch);
@@ -407,18 +425,21 @@ function PersistedBatchRow({
       return;
     }
     setFragranceError(null);
-    if (trimmed === row.fragrance_name) {
+    if (trimmed === lastSyncedRef.current.fragrance && trimmed === row.fragrance_name) {
       if (draftFragrance !== trimmed) setDraftFragrance(trimmed);
-      lastSyncedRef.current.fragrance = trimmed;
       return;
     }
+    const prevSynced = lastSyncedRef.current.fragrance;
+    lastSyncedRef.current.fragrance = trimmed;
+    setDraftFragrance(trimmed);
     setSaving(true);
     const ok = await onUpdateBatchDetail(orderId, row.id, { fragrance_name: trimmed });
+    if (!isMountedRef.current) return;
     setSaving(false);
     if (ok) {
-      lastSyncedRef.current.fragrance = trimmed;
-      setDraftFragrance(trimmed);
       markSaved();
+    } else {
+      lastSyncedRef.current.fragrance = prevSynced;
     }
   };
 
@@ -429,18 +450,21 @@ function PersistedBatchRow({
     if (trimmed.length > 120) {
       return;
     }
-    if (trimmed === (row.party_name ?? '')) {
+    if (trimmed === lastSyncedRef.current.party && trimmed === (row.party_name ?? '')) {
       if (draftParty !== trimmed) setDraftParty(trimmed);
-      lastSyncedRef.current.party = trimmed;
       return;
     }
+    const prevSynced = lastSyncedRef.current.party;
+    lastSyncedRef.current.party = trimmed;
+    setDraftParty(trimmed);
     setSaving(true);
     const ok = await onUpdateBatchDetail(orderId, row.id, { party_name: trimmed || null });
+    if (!isMountedRef.current) return;
     setSaving(false);
     if (ok) {
-      lastSyncedRef.current.party = trimmed;
-      setDraftParty(trimmed);
       markSaved();
+    } else {
+      lastSyncedRef.current.party = prevSynced;
     }
   };
 
@@ -457,13 +481,17 @@ function PersistedBatchRow({
     if (nextKey === lastSyncedRef.current.variantsKey) {
       return;
     }
+    const prevSynced = lastSyncedRef.current.variantsKey;
+    lastSyncedRef.current.variantsKey = nextKey;
+    setDraftVariants(toDraftVariantInputs(validation.variants));
     setSaving(true);
     const ok = await onUpdateBatchDetail(orderId, row.id, { variants: validation.variants });
+    if (!isMountedRef.current) return;
     setSaving(false);
     if (ok) {
-      lastSyncedRef.current.variantsKey = nextKey;
-      setDraftVariants(toDraftVariantInputs(validation.variants));
       markSaved();
+    } else {
+      lastSyncedRef.current.variantsKey = prevSynced;
     }
   };
 
@@ -795,7 +823,7 @@ function PersistedBatchRow({
       </td>
     </tr>
   );
-}
+});
 
 export function BatchDetailsPanel({
   order,

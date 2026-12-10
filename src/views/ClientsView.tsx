@@ -30,6 +30,7 @@ import {
   deleteClient,
 } from '@/lib/queries';
 import { supabase } from '@/lib/supabase';
+import { invalidateCache } from '@/lib/cache';
 import type { Client } from '@/lib/supabase';
 import type { View } from '@/lib/types';
 import type { NavigationContext } from '@/components/AppShell';
@@ -100,27 +101,34 @@ export function ClientsView({ initialClientId, onViewChange }: ClientsViewProps)
     loadData();
   }, [loadData]);
 
-  // Real-time updates
+  // Real-time updates with debounce & targeted cache invalidation
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const debouncedReload = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        invalidateCache('clients');
+        void loadData(true);
+      }, 450);
+    };
+
     const channel = supabase
       .channel('clients_realtime')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'clients' },
-        () => {
-          loadData(true);
-        }
+        debouncedReload
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'production_orders' },
-        () => {
-          loadData(true);
-        }
+        debouncedReload
       )
       .subscribe();
 
     return () => {
+      if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
   }, [loadData]);

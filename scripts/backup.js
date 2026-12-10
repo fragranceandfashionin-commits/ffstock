@@ -81,7 +81,7 @@ export const VIEWS = [
   { name: 'v_component_stock', sortKey: 'item_id' }
 ];
 
-// DDL for all 15 tables + 4 views to make the SQL dump 100% self-contained and reproducible
+// DDL for all 16 tables + 4 views to make the SQL dump 100% self-contained and reproducible
 export const TABLE_DDL = `
 -- ============================================================================
 -- SCHEMA DEFINITION DDL (Self-Contained Restore — Synced with 2026-12 Schema)
@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS production_orders (
   product_name text NOT NULL,
   variants jsonb DEFAULT '[]'::jsonb,
   total_qty integer NOT NULL DEFAULT 0,
+  order_date date NOT NULL DEFAULT CURRENT_DATE,
   due_date date,
   status text NOT NULL DEFAULT 'planning',
   notes text,

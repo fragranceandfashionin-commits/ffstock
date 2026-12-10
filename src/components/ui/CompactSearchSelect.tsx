@@ -110,12 +110,24 @@ export function CompactSearchSelect({
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUpward = spaceBelow < 260 && rect.top > 260;
     const clampedLeft = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+    const nextTop = openUpward ? Math.max(8, rect.top - 4) : rect.bottom + 4;
 
-    setCoords({
-      top: openUpward ? Math.max(8, rect.top - 4) : rect.bottom + 4,
-      left: clampedLeft,
-      width: menuWidth,
-      openUpward,
+    setCoords((prev) => {
+      if (
+        prev &&
+        prev.top === nextTop &&
+        prev.left === clampedLeft &&
+        prev.width === menuWidth &&
+        prev.openUpward === openUpward
+      ) {
+        return prev;
+      }
+      return {
+        top: nextTop,
+        left: clampedLeft,
+        width: menuWidth,
+        openUpward,
+      };
     });
   };
 
@@ -127,6 +139,8 @@ export function CompactSearchSelect({
       searchInputRef.current?.focus();
     });
 
+    let scrollRaf: number | null = null;
+
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -136,7 +150,13 @@ export function CompactSearchSelect({
       setIsOpen(false);
     };
 
-    const handleScrollOrResize = () => updatePosition();
+    const handleScrollOrResize = () => {
+      if (scrollRaf !== null) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = null;
+        updatePosition();
+      });
+    };
 
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('touchstart', handlePointerDown);
@@ -145,6 +165,7 @@ export function CompactSearchSelect({
 
     return () => {
       window.cancelAnimationFrame(raf);
+      if (scrollRaf !== null) window.cancelAnimationFrame(scrollRaf);
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('touchstart', handlePointerDown);
       window.removeEventListener('resize', handleScrollOrResize);

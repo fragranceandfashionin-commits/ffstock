@@ -96,7 +96,8 @@ function renderPrintBomTable(
                           {b.variants
                             .map((v) => {
                               const head = [v.variant_name, v.process].filter(Boolean).join(' — ');
-                              return head ? `${head} (${v.qty.toLocaleString()})` : v.qty.toLocaleString();
+                              const formattedQty = (v.qty ?? 0).toLocaleString();
+                              return head ? `${head} (${formattedQty})` : formattedQty;
                             })
                             .join(' | ')}
                         </span>
@@ -136,8 +137,8 @@ function renderPrintBatchDetailsBlock(
   fallbackPartyName: string | null | undefined
 ) {
   return (
-    <div className="border border-slate-300 rounded overflow-hidden">
-      <div className="bg-slate-100 px-2.5 py-1.5 border-b border-slate-300 text-[11px] font-bold uppercase tracking-wider text-slate-800 flex justify-between">
+    <div className="border border-slate-300 rounded overflow-hidden print:overflow-visible">
+      <div className="bg-slate-100 px-2.5 py-1.5 border-b border-slate-300 text-[11px] font-bold uppercase tracking-wider text-slate-800 flex justify-between break-after-avoid">
         <span>Batch Details (Fragrances &amp; Variant Breakdown)</span>
         <span className="font-mono">
           {batchDetails.length} {batchDetails.length === 1 ? 'Fragrance' : 'Fragrances'} •{' '}
@@ -166,10 +167,12 @@ function renderPrintBatchDetailsBlock(
                   {bd.party_name || fallbackPartyName || '-'}
                 </td>
                 <td className="p-2 border-r border-slate-200 font-mono text-[11px]">
-                  {(bd.variants ?? []).map((v) => `${v.variant}: ${v.qty.toLocaleString()}`).join(' | ')}
+                  {(bd.variants ?? [])
+                    .map((v) => `${v.variant}: ${(v.qty ?? 0).toLocaleString()}`)
+                    .join(' | ')}
                 </td>
                 <td className="p-2 text-center font-mono font-bold">
-                  {bd.total_qty.toLocaleString()}
+                  {(bd.total_qty ?? 0).toLocaleString()}
                 </td>
               </tr>
             ))}
@@ -332,7 +335,8 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
           <p className="text-xs font-bold uppercase text-slate-700">Product Details</p>
           <p className="font-bold text-base text-slate-900">{order.product_name}</p>
           <p className="text-xs font-semibold text-slate-800">
-            Total Units: <span className="font-mono text-sm">{order.total_qty.toLocaleString()}</span>
+            Total Units:{' '}
+            <span className="font-mono text-sm">{(order.total_qty ?? 0).toLocaleString()}</span>
           </p>
           {order.due_date && (
             <p className="text-xs font-semibold text-slate-800">
@@ -382,8 +386,8 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
           )}
 
           {grouped.sections.map((section) => (
-            <div key={section.id} className="space-y-2 break-inside-avoid">
-              <div className="bg-slate-900 text-white px-3 py-1.5 rounded text-xs font-bold flex items-center justify-between">
+            <div key={section.id} className="space-y-2">
+              <div className="bg-slate-900 text-white px-3 py-1.5 rounded text-xs font-bold flex items-center justify-between break-inside-avoid break-after-avoid">
                 <span>
                   {section.number}. {section.title}
                 </span>
@@ -414,7 +418,7 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
                   return (
                     <div
                       key={`print-step-${st.id}`}
-                      className="border border-slate-300 rounded px-2.5 py-1.5 text-xs flex flex-wrap justify-between items-center gap-2 bg-slate-50"
+                      className="border border-slate-300 rounded px-2.5 py-1.5 text-xs flex flex-wrap justify-between items-center gap-2 bg-slate-50 break-inside-avoid"
                     >
                       <div>
                         <span className="font-mono text-slate-500 mr-1.5">#{st.sort_order}</span>
@@ -460,8 +464,8 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
             if (!hasBomSlots) return null;
 
             return (
-              <div key={section.id} className="space-y-2 break-inside-avoid">
-                <div className="bg-slate-900 text-white px-3 py-1.5 rounded text-xs font-bold">
+              <div key={section.id} className="space-y-2">
+                <div className="bg-slate-900 text-white px-3 py-1.5 rounded text-xs font-bold break-inside-avoid break-after-avoid">
                   {section.number}. {section.title}
                 </div>
                 {section.orderedSlots.map((slot) => {

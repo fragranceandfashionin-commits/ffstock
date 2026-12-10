@@ -73,6 +73,7 @@ export type MaterialAllocation = {
   received_at: string | null;
   remarks: string | null;
   created_at: string;
+  updated_at?: string;
   // Extended fields
   qty?: number;
   qty_received?: number | null;

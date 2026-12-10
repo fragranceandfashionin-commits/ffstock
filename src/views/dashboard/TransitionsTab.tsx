@@ -1,8 +1,10 @@
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Undo2 } from 'lucide-react';
 import { Card, Badge } from '@/components/ui';
 import type { DashboardCalculations } from './dashboardCalculations';
 import type { BatchWithRelations, MovementWithRelations } from '@/lib/supabase';
 import { formatNumber, formatDate } from '@/lib/utils';
+import { DashboardPaginationBar } from './DashboardPaginationBar';
 
 export type TransitionsTabProps = {
   filteredMovements: DashboardCalculations['enrichedMovements'];
@@ -15,6 +17,25 @@ export function TransitionsTab({
   filteredMovements,
   onOpenReversalModal,
 }: TransitionsTabProps) {
+  const [pageSize, setPageSize] = useState<number>(50);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
+  const effectiveSize = pageSize === -1 ? Math.max(1, filteredMovements.length) : pageSize;
+  const totalPages = Math.max(1, Math.ceil(filteredMovements.length / effectiveSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const paginatedMovements = useMemo(() => {
+    if (pageSize === -1) return filteredMovements;
+    const start = (safePage - 1) * pageSize;
+    return filteredMovements.slice(start, start + pageSize);
+  }, [filteredMovements, pageSize, safePage]);
+
   return (
     <Card className="p-0 overflow-hidden border-slate-200 shadow-2xs">
       <div className="flex items-center justify-between bg-slate-50 px-5 py-4 border-b border-slate-200">
@@ -35,9 +56,21 @@ export function TransitionsTab({
         </div>
       ) : (
         <div>
+          <DashboardPaginationBar
+            totalItems={filteredMovements.length}
+            pageSize={pageSize}
+            currentPage={safePage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setCurrentPage(1);
+            }}
+            onPageChange={setCurrentPage}
+            isTop
+          />
+
           {/* Mobile View: Cards (< sm) */}
           <div className="p-3.5 space-y-3 sm:hidden">
-            {filteredMovements.map((m) => {
+            {paginatedMovements.map((m) => {
               const isScrap = (m.remarks ?? '').startsWith('[SCRAP') || m.to_stage?.name === 'Scrap / Defect';
               const isReversal = (m.remarks ?? '').startsWith('[REVERSAL');
 
@@ -154,7 +187,7 @@ export function TransitionsTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredMovements.map((m) => {
+                {paginatedMovements.map((m) => {
                   const isScrap = (m.remarks ?? '').startsWith('[SCRAP') || m.to_stage?.name === 'Scrap / Defect';
                   const isReversal = (m.remarks ?? '').startsWith('[REVERSAL');
 
@@ -240,6 +273,17 @@ export function TransitionsTab({
               </tbody>
             </table>
           </div>
+
+          <DashboardPaginationBar
+            totalItems={filteredMovements.length}
+            pageSize={pageSize}
+            currentPage={safePage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setCurrentPage(1);
+            }}
+            onPageChange={setCurrentPage}
+          />
         </div>
       )}
     </Card>

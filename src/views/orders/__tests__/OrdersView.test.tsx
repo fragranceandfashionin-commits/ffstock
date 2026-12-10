@@ -1342,4 +1342,28 @@ describe('OrdersView', () => {
       );
     });
   });
+
+  it('shows proactive migration banner when schemaReadiness detects missing printing_details or order_date', async () => {
+    const hookVal = {
+      ...buildHookValue([makeOrder()]),
+      schemaReadiness: {
+        missingPrintingDetails: true,
+        missingOrderDate: true,
+        missingBatchDetails: false,
+      },
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    expect(
+      await screen.findByText('Database Migration Required for Printing Details & Order Dates')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('20261209000000_add_printing_details_to_allocations.sql')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('20261210000000_add_order_date_and_mandatory_due_date.sql')
+    ).toBeInTheDocument();
+  });
 });

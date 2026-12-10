@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -22,7 +22,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { Button, Card } from '@/components/ui';
+import { Button, Card, type SearchSelectOption } from '@/components/ui';
 import type { NavigationContext } from '@/components/AppShell';
 import type { View } from '@/lib/types';
 import type {
@@ -63,7 +63,12 @@ export type UnifiedOrderCardProps = {
   canEditFollowUps: boolean;
   canAllocateStockBom: boolean;
   canReverseAllocation: boolean;
-  canAccessView: (view: View) => boolean;
+  canAccessItems?: boolean;
+  canAccessView?: (view: View) => boolean;
+  today?: string;
+  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, { inFlight: string | null; failed: string | null }>>;
+  precomputedSupplierOptions?: SearchSelectOption[];
+  precomputedSkuOptionsByCategory?: Map<string, SearchSelectOption[]>;
   duplicatingAllocId: string | null;
   onToggleExpand: (orderId: string) => void;
   onViewChange?: (view: View, context?: NavigationContext) => void;
@@ -143,7 +148,7 @@ const SECTION_JUMP_LABELS: Record<ContextualSectionId, string> = {
   raw_material_custom: '6. Batch',
 };
 
-export function UnifiedOrderCard({
+export const UnifiedOrderCard = memo(function UnifiedOrderCard({
   order,
   isExpanded,
   uiState,
@@ -154,7 +159,12 @@ export function UnifiedOrderCard({
   canEditFollowUps,
   canAllocateStockBom,
   canReverseAllocation,
+  canAccessItems,
   canAccessView,
+  today: propToday,
+  sharedPrintingTrackRef,
+  precomputedSupplierOptions,
+  precomputedSkuOptionsByCategory,
   duplicatingAllocId,
   onToggleExpand,
   onViewChange,
@@ -253,35 +263,68 @@ export function UnifiedOrderCard({
     };
   }, [printMenuOpen, moreMenuOpen]);
 
-  const today = getTodayDateString();
+  const effectiveToday = propToday ?? getTodayDateString();
+  const today = effectiveToday;
+  const effectiveCanAccessItems = canAccessItems ?? (canAccessView ? canAccessView('items') : false);
   const isArchived = order.status === 'completed' || order.status === 'cancelled';
   const isOrderReadOnly = !canEditOrders || isArchived;
   const isFollowUpReadOnly = !canEditFollowUps || isArchived;
-  const isOrderOverdue = !isArchived && Boolean(order.due_date && order.due_date < today);
+  const isOrderOverdue = !isArchived && Boolean(order.due_date && order.due_date < effectiveToday);
 
   const allocations = order.material_allocations;
-  const steps = sortFollowUpSteps(order.follow_up_steps);
-  const followUpStats = computeOrderFollowUpStats(steps);
+  const steps = useMemo(() => sortFollowUpSteps(order.follow_up_steps), [order.follow_up_steps]);
+  const followUpStats = useMemo(() => computeOrderFollowUpStats(steps), [steps]);
 
   const totalBom = allocations.length;
-  const receivedBom = allocations.filter((a) => a.status === 'received').length;
+  const receivedBom = useMemo(
+    () => allocations.filter((a) => a.status === 'received').length,
+    [allocations]
+  );
   const bomPct = totalBom > 0 ? Math.round((receivedBom / totalBom) * 100) : 0;
   const allBomReceived = totalBom > 0 && receivedBom === totalBom;
 
-  const grouped = groupOrderIntoContextualSections(allocations, steps);
-  const completedSectionsCount = grouped.sections.filter((s) => !s.hasActionNeeded).length;
-  const visibleSections = grouped.sections.filter((s) => {
-    if (focusedSectionId && s.id !== focusedSectionId) return false;
-    if (actionNeededOnly && !s.hasActionNeeded) return false;
-    return true;
-  });
+  const grouped = useMemo(
+    () => (isExpanded ? groupOrderIntoContextualSections(allocations, steps) : null),
+    [isExpanded, allocations, steps]
+  );
+  const completedSectionsCount = useMemo(
+    () => (grouped ? grouped.sections.filter((s) => !s.hasActionNeeded).length : 0),
+    [grouped]
+  );
+  const visibleSections = useMemo(
+    () =>
+      grouped
+        ? grouped.sections.filter((s) => {
+            if (focusedSectionId && s.id !== focusedSectionId) return false;
+            if (actionNeededOnly && !s.hasActionNeeded) return false;
+            return true;
+          })
+        : [],
+    [grouped, focusedSectionId, actionNeededOnly]
+  );
 
   const statusMeta = ORDER_STATUS_BADGE[order.status];
   const waPhone = normalizePhoneForWhatsApp(order.client?.phone);
-  const summaryMessage = buildWhatsAppFollowUpMessage(order);
+  const summaryMessage = useMemo(
+    () => (waPhone ? buildWhatsAppFollowUpMessage(order) : ''),
+    [waPhone, order]
+  );
   const waHref = waPhone
     ? `https://wa.me/${waPhone}?text=${encodeURIComponent(summaryMessage)}`
     : undefined;
+
+  const handleFollowUpStatusChange = useCallback(
+    (stepId: string, nextStatus: FollowUpStatus, rowOrderId?: string) => {
+      onStepStatusChange(rowOrderId ?? order.id, stepId, nextStatus);
+    },
+    [onStepStatusChange, order.id]
+  );
+
+  const handleFollowUpMessageSave = useCallback(
+    (stepId: string, nextMessage: string, rowOrderId?: string) =>
+      onStepMessageSave(rowOrderId ?? order.id, stepId, nextMessage),
+    [onStepMessageSave, order.id]
+  );
 
   const toggleSection = (sectionId: ContextualSectionId) => {
     setCollapsedSections((prev) => {
@@ -295,9 +338,12 @@ export function UnifiedOrderCard({
   const handleExpandAllSections = () => {
     updateUiState((prev) => ({ ...prev, focusedSectionId: null, collapsedSections: new Set() }));
   };
-  const handleCollapseAllSections = () =>
+  const handleCollapseAllSections = () => {
+    if (!grouped) return;
     setCollapsedSections(new Set(grouped.sections.map((s) => s.id)));
+  };
   const handleCollapseDoneSections = () => {
+    if (!grouped) return;
     updateUiState((prev) => ({
       ...prev,
       focusedSectionId: null,
@@ -354,7 +400,7 @@ export function UnifiedOrderCard({
 
             <div className="inline-flex items-center gap-1.5 min-w-0">
               <Building2 className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-              {canAccessView('clients') && order.client_id ? (
+              {canAccessView?.('clients') && order.client_id ? (
                 <button
                   type="button"
                   onClick={() => onViewChange?.('clients', { clientId: order.client_id })}
@@ -540,7 +586,7 @@ export function UnifiedOrderCard({
               variant="outline"
               size="sm"
               className="px-2 py-1 min-h-[34px] sm:min-h-[30px]"
-              onClick={() => onCopySummary(summaryMessage)}
+              onClick={() => onCopySummary(summaryMessage || buildWhatsAppFollowUpMessage(order))}
               title="Copy follow-up summary to clipboard"
               aria-label={`Copy follow-up summary for ${order.order_no}`}
             >
@@ -784,16 +830,13 @@ export function UnifiedOrderCard({
           )}
 
           {/* Order Confirmation Strip (Step #1) */}
-          {grouped.orderConfirmationStep && (
+          {grouped?.orderConfirmationStep && (
             <FollowUpStepRow
               step={grouped.orderConfirmationStep}
+              orderId={order.id}
               isReadOnly={isFollowUpReadOnly}
-              onStatusChange={(stepId, nextStatus) =>
-                onStepStatusChange(order.id, stepId, nextStatus)
-              }
-              onMessageSave={(stepId, nextMessage) =>
-                onStepMessageSave(order.id, stepId, nextMessage)
-              }
+              onStatusChange={handleFollowUpStatusChange}
+              onMessageSave={handleFollowUpMessageSave}
             />
           )}
 
@@ -860,7 +903,7 @@ export function UnifiedOrderCard({
               >
                 All Sections
               </button>
-              {grouped.sections.map((sec) => {
+              {(grouped?.sections ?? []).map((sec) => {
                 const isSelected = focusedSectionId === sec.id;
                 const dotColor =
                   sec.stepsNoCount > 0
@@ -997,7 +1040,7 @@ export function UnifiedOrderCard({
                           canEditFollowUps={canEditFollowUps}
                           canAllocateStockBom={canAllocateStockBom}
                           canReverseAllocation={canReverseAllocation}
-                          canAccessItems={canAccessView('items')}
+                          canAccessItems={effectiveCanAccessItems}
                           isOrderReadOnly={isOrderReadOnly}
                           isFollowUpReadOnly={isFollowUpReadOnly}
                           isArchived={isArchived}
@@ -1018,6 +1061,9 @@ export function UnifiedOrderCard({
                           onOpenNewSkuModal={onOpenNewSkuModal}
                           onInitFollowUpSteps={onInitFollowUpSteps}
                           onViewChange={onViewChange}
+                          sharedPrintingTrackRef={sharedPrintingTrackRef}
+                          precomputedSupplierOptions={precomputedSupplierOptions}
+                          precomputedSkuOptionsByCategory={precomputedSkuOptionsByCategory}
                         />
                       </div>
                     )}
@@ -1045,4 +1091,4 @@ export function UnifiedOrderCard({
       )}
     </Card>
   );
-}
+});

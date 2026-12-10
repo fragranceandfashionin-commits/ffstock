@@ -99,7 +99,7 @@ export function PendingBySupplierPanel({
 }: PendingBySupplierPanelProps) {
   const toast = useToast();
   const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
-  const today = getTodayDateString();
+  const today = useMemo(() => getTodayDateString(), []);
 
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(new Set());
   const [hasInitializedExpansion, setHasInitializedExpansion] = useState(false);
@@ -189,6 +189,10 @@ export function PendingBySupplierPanel({
     [filteredItems, today]
   );
 
+  const groupedByVendorRef = useRef(groupedByVendor);
+  groupedByVendorRef.current = groupedByVendor;
+  const lastSearchQueryRef = useRef('');
+
   useEffect(() => {
     if (!hasInitializedExpansion && groupedByVendor.length > 0) {
       const initialKeys = new Set<string>();
@@ -214,9 +218,11 @@ export function PendingBySupplierPanel({
   }, [groupedByVendor, hasInitializedExpansion, initialOrderId]);
 
   useEffect(() => {
-    if (searchQuery.trim()) {
+    const trimmed = searchQuery.trim();
+    if (trimmed && trimmed !== lastSearchQueryRef.current) {
+      lastSearchQueryRef.current = trimmed;
       const searchKeys = new Set<string>();
-      for (const vg of groupedByVendor.slice(0, 3)) {
+      for (const vg of groupedByVendorRef.current.slice(0, 3)) {
         for (const og of vg.orderGroups) {
           if (searchKeys.size >= 8) break;
           searchKeys.add(getVendorOrderGroupKey(vg.vendor.id, og.orderId));
@@ -224,8 +230,10 @@ export function PendingBySupplierPanel({
         if (searchKeys.size >= 8) break;
       }
       setExpandedGroupKeys(searchKeys);
+    } else if (!trimmed) {
+      lastSearchQueryRef.current = '';
     }
-  }, [searchQuery, groupedByVendor]);
+  }, [searchQuery]);
 
   const toggleGroupExpand = (groupKey: string) => {
     setExpandedGroupKeys((prev) => {

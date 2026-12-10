@@ -10,6 +10,20 @@ import {
 } from './core';
 import { fetchStages, ensureScrapStage } from './stages';
 
+function isMissingRpcError(err: unknown, fnName: string): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = typeof e.code === 'string' ? e.code : '';
+  const msg = typeof e.message === 'string' ? e.message.toLowerCase() : '';
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    msg.includes('could not find the function') ||
+    msg.includes(`function public.${fnName.toLowerCase()}`) ||
+    (msg.includes('schema cache') && msg.includes(fnName.toLowerCase()))
+  );
+}
+
 export async function insertStageMovement(payload: {
   batch_id: string;
   from_stage_id: string;
@@ -142,39 +156,39 @@ export async function insertSplitStageMovementAndScrap(payload: {
   }
 
   // 1. Try atomic PostgreSQL stored procedure first
-  try {
-    const { data: rpcData, error: rpcError } = await supabase.rpc('record_split_movement_and_scrap', {
-      p_batch_id: payload.batch_id,
-      p_from_stage_id: payload.from_stage_id,
-      p_to_stage_id: payload.to_stage_id,
-      p_qty_forward: payload.qty_forward,
-      p_qty_scrapped: payload.qty_scrapped,
-      p_scrap_reason: payload.scrap_reason || 'Defect / Damage on transfer',
-      p_scrap_stage_id: scrapStageId,
-      p_variant_name: payload.variant_name?.trim() || null,
-      p_cap_name: payload.cap_name?.trim() || null,
-      p_atomizer_name: payload.atomizer_name?.trim() || null,
-      p_box_name: payload.box_name?.trim() || null,
-      p_color: payload.color?.trim() || null,
-      p_printing_design: payload.printing_design?.trim() || null,
-      p_cap_item_id: payload.cap_item_id || null,
-      p_atomizer_item_id: payload.atomizer_item_id || null,
-      p_box_item_id: payload.box_item_id || null,
-      p_cap_qty_used: payload.cap_item_id ? payload.qty_forward : null,
-      p_atomizer_qty_used: payload.atomizer_item_id ? payload.qty_forward : null,
-      p_box_qty_used: payload.box_item_id ? payload.qty_forward : null,
-      p_remarks: payload.remarks?.trim() || null,
-      p_done_by: payload.done_by?.trim() || null,
-      p_moved_on: getTodayDateString(),
-    });
+  const { data: rpcData, error: rpcError } = await supabase.rpc('record_split_movement_and_scrap', {
+    p_batch_id: payload.batch_id,
+    p_from_stage_id: payload.from_stage_id,
+    p_to_stage_id: payload.to_stage_id,
+    p_qty_forward: payload.qty_forward,
+    p_qty_scrapped: payload.qty_scrapped,
+    p_scrap_reason: payload.scrap_reason || 'Defect / Damage on transfer',
+    p_scrap_stage_id: scrapStageId,
+    p_variant_name: payload.variant_name?.trim() || null,
+    p_cap_name: payload.cap_name?.trim() || null,
+    p_atomizer_name: payload.atomizer_name?.trim() || null,
+    p_box_name: payload.box_name?.trim() || null,
+    p_color: payload.color?.trim() || null,
+    p_printing_design: payload.printing_design?.trim() || null,
+    p_cap_item_id: payload.cap_item_id || null,
+    p_atomizer_item_id: payload.atomizer_item_id || null,
+    p_box_item_id: payload.box_item_id || null,
+    p_cap_qty_used: payload.cap_item_id ? payload.qty_forward : null,
+    p_atomizer_qty_used: payload.atomizer_item_id ? payload.qty_forward : null,
+    p_box_qty_used: payload.box_item_id ? payload.qty_forward : null,
+    p_remarks: payload.remarks?.trim() || null,
+    p_done_by: payload.done_by?.trim() || null,
+    p_moved_on: getTodayDateString(),
+  });
 
-    if (!rpcError && rpcData) {
-      invalidateCache('movements');
-      invalidateCache('location_stock');
-      return rpcData;
-    }
-  } catch {
-    // Graceful fallback to client sequential inserts if RPC is not yet present
+  if (!rpcError && rpcData) {
+    invalidateCache('movements');
+    invalidateCache('location_stock');
+    return rpcData;
+  }
+
+  if (rpcError && !isMissingRpcError(rpcError, 'record_split_movement_and_scrap')) {
+    throw rpcError;
   }
 
   // 2. Sequential fallback execution
@@ -254,27 +268,27 @@ export async function insertMultiVariantStageMovements(payload: {
   }
 
   // 1. Try atomic PostgreSQL stored procedure first
-  try {
-    const { data: rpcData, error: rpcError } = await supabase.rpc('record_multi_variant_movements', {
-      p_batch_id: payload.batch_id,
-      p_from_stage_id: payload.from_stage_id,
-      p_to_stage_id: payload.to_stage_id,
-      p_variants: validVariants,
-      p_scrapped_qty: payload.scrapped_qty || 0,
-      p_scrap_reason: payload.scrap_reason || 'Multi-variant split loss',
-      p_scrap_stage_id: scrapStageId,
-      p_general_remarks: payload.general_remarks || null,
-      p_done_by: payload.done_by || null,
-      p_moved_on: today,
-    });
+  const { data: rpcData, error: rpcError } = await supabase.rpc('record_multi_variant_movements', {
+    p_batch_id: payload.batch_id,
+    p_from_stage_id: payload.from_stage_id,
+    p_to_stage_id: payload.to_stage_id,
+    p_variants: validVariants,
+    p_scrapped_qty: payload.scrapped_qty || 0,
+    p_scrap_reason: payload.scrap_reason || 'Multi-variant split loss',
+    p_scrap_stage_id: scrapStageId,
+    p_general_remarks: payload.general_remarks || null,
+    p_done_by: payload.done_by || null,
+    p_moved_on: today,
+  });
 
-    if (!rpcError && rpcData) {
-      invalidateCache('movements');
-      invalidateCache('location_stock');
-      return rpcData;
-    }
-  } catch {
-    // Graceful fallback to client batch insert
+  if (!rpcError && rpcData) {
+    invalidateCache('movements');
+    invalidateCache('location_stock');
+    return rpcData;
+  }
+
+  if (rpcError && !isMissingRpcError(rpcError, 'record_multi_variant_movements')) {
+    throw rpcError;
   }
 
   // 2. Sequential fallback execution
@@ -421,6 +435,64 @@ export async function fetchMovements(batchId?: string): Promise<MovementWithRela
   }, CACHE_TTL.SHORT);
 }
 
+export async function fetchMovementsForBatches(batchIds: string[]): Promise<MovementWithRelations[]> {
+  if (!batchIds || batchIds.length === 0) return [];
+  const uniqueIds = Array.from(new Set(batchIds)).sort();
+  const cacheKey = `movements_batches_${uniqueIds.join(',')}`;
+
+  return fetchWithCache(cacheKey, async () => {
+    const CHUNK_SIZE = 100;
+    const chunks: string[][] = [];
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      chunks.push(uniqueIds.slice(i, i + CHUNK_SIZE));
+    }
+
+    try {
+      const results = await Promise.all(
+        chunks.map(async (chunk) => {
+          const { data, error } = await supabase
+            .from('stage_movements')
+            .select('*, from_stage:stages!from_stage_id(*), to_stage:stages!to_stage_id(*)')
+            .in('batch_id', chunk)
+            .order('moved_on', { ascending: false })
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false });
+          if (error) throw error;
+          return (data ?? []) as Record<string, unknown>[];
+        })
+      );
+      return results.flat().map(normalizeRawMovementRecord) as MovementWithRelations[];
+    } catch {
+      // Fallback: manual in-memory stage join
+      const [stages, rawChunks] = await Promise.all([
+        fetchStages().catch(() => []),
+        Promise.all(
+          chunks.map(async (chunk) => {
+            const { data, error } = await supabase
+              .from('stage_movements')
+              .select('*')
+              .in('batch_id', chunk)
+              .order('moved_on', { ascending: false })
+              .order('created_at', { ascending: false })
+              .order('id', { ascending: false });
+            if (error) throw error;
+            return (data ?? []) as Record<string, unknown>[];
+          })
+        ),
+      ]);
+      const stageMap = new Map(stages.map((s) => [s.id, s]));
+      return rawChunks.flat().map((m) => {
+        const normalized = normalizeRawMovementRecord(m);
+        return {
+          ...normalized,
+          from_stage: stageMap.get(m.from_stage_id as string) ?? null,
+          to_stage: stageMap.get(m.to_stage_id as string) ?? null,
+        };
+      }) as MovementWithRelations[];
+    }
+  }, CACHE_TTL.SHORT);
+}
+
 export type BatchSplit = {
   batch_id: string;
   batch_no: string;
@@ -452,66 +524,43 @@ export async function insertMultiBatchStageMovement(payload: {
   const today = payload.moved_on || getTodayDateString();
 
   // 1. Try atomic PostgreSQL RPC
-  try {
-    const { data: rpcData, error: rpcError } = await supabase.rpc('execute_multi_batch_stage_movement', {
-      p_batch_splits: payload.splits.map((s) => ({ batch_id: s.batch_id, qty: s.qty })),
-      p_from_stage_id: payload.from_stage_id,
-      p_to_stage_id: payload.to_stage_id,
-      p_moved_on: today,
-      p_variant_name: payload.variant_name || null,
-      p_color: payload.color || null,
-      p_printing_design: payload.printing_design || null,
-      p_cap_name: payload.cap_name || null,
-      p_atomizer_name: payload.atomizer_name || null,
-      p_box_name: payload.box_name || null,
-      p_cap_item_id: payload.cap_item_id || null,
-      p_atomizer_item_id: payload.atomizer_item_id || null,
-      p_box_item_id: payload.box_item_id || null,
-      p_remarks: payload.remarks || null,
-      p_done_by: payload.done_by || null,
-      p_scrap_splits: payload.scrap_splits?.length
-        ? payload.scrap_splits.map((s) => ({ batch_id: s.batch_id, qty: s.qty }))
-        : null,
-      p_scrap_reason: payload.scrap_reason || null,
-      p_scrap_stage_id: payload.scrap_stage_id || null,
-    });
+  const { data: rpcData, error: rpcError } = await supabase.rpc('execute_multi_batch_stage_movement', {
+    p_batch_splits: payload.splits.map((s) => ({ batch_id: s.batch_id, qty: s.qty })),
+    p_from_stage_id: payload.from_stage_id,
+    p_to_stage_id: payload.to_stage_id,
+    p_moved_on: today,
+    p_variant_name: payload.variant_name || null,
+    p_color: payload.color || null,
+    p_printing_design: payload.printing_design || null,
+    p_cap_name: payload.cap_name || null,
+    p_atomizer_name: payload.atomizer_name || null,
+    p_box_name: payload.box_name || null,
+    p_cap_item_id: payload.cap_item_id || null,
+    p_atomizer_item_id: payload.atomizer_item_id || null,
+    p_box_item_id: payload.box_item_id || null,
+    p_remarks: payload.remarks || null,
+    p_done_by: payload.done_by || null,
+    p_scrap_splits: payload.scrap_splits?.length
+      ? payload.scrap_splits.map((s) => ({ batch_id: s.batch_id, qty: s.qty }))
+      : null,
+    p_scrap_reason: payload.scrap_reason || null,
+    p_scrap_stage_id: payload.scrap_stage_id || null,
+  });
 
-    if (!rpcError && rpcData) {
-      if (typeof rpcData === 'object' && rpcData !== null && 'success' in rpcData && !(rpcData as { success?: boolean }).success) {
-        throw new Error((rpcData as { error?: string }).error || 'Multi-batch movement failed.');
-      }
-      invalidateCache('movements');
-      invalidateCache('location_stock');
-      return rpcData;
+  if (!rpcError && rpcData) {
+    if (typeof rpcData === 'object' && rpcData !== null && 'success' in rpcData && !(rpcData as { success?: boolean }).success) {
+      throw new Error((rpcData as { error?: string }).error || 'Multi-batch movement failed.');
     }
+    invalidateCache('movements');
+    invalidateCache('location_stock');
+    return rpcData;
+  }
 
-    if (rpcError) {
-      const isRecoverableRpcError =
-        rpcError.code === 'PGRST202' ||
-        rpcError.code === '42883' ||
-        rpcError.code === 'P0001' ||
-        rpcError.message?.toLowerCase().includes('schema cache') ||
-        rpcError.message?.toLowerCase().includes('not found') ||
-        rpcError.message?.toLowerCase().includes('function public.execute_multi_batch_stage_movement');
-      if (!isRecoverableRpcError) {
-        throw rpcError;
-      }
-      console.warn('execute_multi_batch_stage_movement RPC unavailable or encountered ledger RLS lock error. Using client sequential fallback:', rpcError.message);
+  if (rpcError) {
+    if (!isMissingRpcError(rpcError, 'execute_multi_batch_stage_movement')) {
+      throw rpcError;
     }
-  } catch (err: unknown) {
-    const postgrestErr = err as { code?: string; message?: string };
-    const isRecoverableRpcError =
-      postgrestErr?.code === 'PGRST202' ||
-      postgrestErr?.code === '42883' ||
-      postgrestErr?.code === 'P0001' ||
-      postgrestErr?.message?.toLowerCase().includes('schema cache') ||
-      postgrestErr?.message?.toLowerCase().includes('not found') ||
-      postgrestErr?.message?.toLowerCase().includes('function public.execute_multi_batch_stage_movement');
-    if (!isRecoverableRpcError && (postgrestErr?.message || postgrestErr?.code)) {
-      throw err;
-    }
-    console.warn('Falling back to client sequential inserts for multi-batch movement:', postgrestErr?.message);
-    // Fall back to client sequential inserts if migration pending
+    console.warn('execute_multi_batch_stage_movement RPC unavailable. Using client sequential fallback:', rpcError.message);
   }
 
   // 2. Sequential fallback execution

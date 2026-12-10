@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   fetchStages,
   fetchBatches,
@@ -9,9 +9,6 @@ import {
   fetchItems,
   fetchComponentStockSummary,
   fetchBatchAllocations,
-  fetchProductionOrders,
-  fetchVendorPendingList,
-  fetchClients,
   fetchItemStockReceipts,
 } from '@/lib/queries';
 import { invalidateCache } from '@/lib/cache';
@@ -57,6 +54,36 @@ export function useDashboardData(
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const onToastErrorRef = useRef(onToastError);
+  useEffect(() => {
+    onToastErrorRef.current = onToastError;
+  }, [onToastError]);
+
+  const fetchVendorPortalMetrics = useCallback(async (): Promise<VendorPortalMetrics> => {
+    const [activeOrdersRes, pendingVendorRes, activeClientsRes] = await Promise.all([
+      supabase
+        .from('production_orders')
+        .select('id', { count: 'exact', head: true })
+        .in('status', ['planning', 'in_progress']),
+      supabase
+        .from('material_allocations')
+        .select('id, order:production_orders!inner(status)', { count: 'exact', head: true })
+        .eq('status', 'pending')
+        .eq('source', 'vendor')
+        .in('order.status', ['planning', 'in_progress']),
+      supabase
+        .from('clients')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'active'),
+    ]);
+
+    return {
+      activeOrdersCount: activeOrdersRes.count ?? 0,
+      pendingVendorAllocationsCount: pendingVendorRes.count ?? 0,
+      clientsCount: activeClientsRes.count ?? 0,
+    };
+  }, []);
+
   const loadData = useCallback(async () => {
     try {
       setError(null);
@@ -69,9 +96,7 @@ export function useDashboardData(
         suppliersData,
         itemsData,
         allocationsData,
-        ordersData,
-        pendingVendorData,
-        clientsData,
+        metricsData,
         receiptsData,
       ] = await Promise.all([
         fetchStages(),
@@ -82,9 +107,11 @@ export function useDashboardData(
         fetchSuppliers(),
         fetchItems(),
         fetchBatchAllocations().catch(() => [] as BatchAllocationWithRelations[]),
-        fetchProductionOrders().catch(() => []),
-        fetchVendorPendingList().catch(() => []),
-        fetchClients().catch(() => []),
+        fetchVendorPortalMetrics().catch(() => ({
+          activeOrdersCount: 0,
+          pendingVendorAllocationsCount: 0,
+          clientsCount: 0,
+        })),
         fetchItemStockReceipts().catch(() => []),
       ]);
 
@@ -107,57 +134,102 @@ export function useDashboardData(
       setItems(itemsData);
       setComponentStocks(componentStocksData);
       setAllocations(allocationsData);
-      setVendorPortalMetrics({
-        activeOrdersCount: (ordersData as { status: string }[]).filter(
-          (o) => o.status === 'planning' || o.status === 'in_progress'
-        ).length,
-        pendingVendorAllocationsCount: (pendingVendorData as unknown[]).length,
-        clientsCount: (clientsData as { status: string }[]).filter((c) => c.status === 'active').length,
-      });
+      setVendorPortalMetrics(metricsData);
     } catch (err) {
       const msg = getErrorMessage(err, 'Failed to load factory dashboard records');
       setError(msg);
-      if (onToastError) onToastError(msg, 'Data sync failed');
+      if (onToastErrorRef.current) onToastErrorRef.current(msg, 'Data sync failed');
     } finally {
       setLoading(false);
     }
-  }, [asOfDate, onToastError]);
+  }, [asOfDate, fetchVendorPortalMetrics]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  // Realtime live syncing with targeted cache invalidation
+  // Realtime live syncing with accumulated dirty-prefix invalidation
   useEffect(() => {
-    let timer: NodeJS.Timeout | null = null;
-    const debouncedReload = (cachePrefix?: string) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const dirtyPrefixes = new Set<string>();
+    let needsInventoryReload = false;
+    let needsMetricsOnly = false;
+
+    const scheduleReload = (opts: { prefix?: string; metricsOnly?: boolean }) => {
+      if (opts.prefix) {
+        dirtyPrefixes.add(opts.prefix);
+      }
+      if (opts.metricsOnly) {
+        needsMetricsOnly = true;
+      } else {
+        needsInventoryReload = true;
+      }
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        if (cachePrefix) {
-          invalidateCache(cachePrefix);
-        } else {
-          invalidateCache();
+        timer = null;
+        const prefixes = Array.from(dirtyPrefixes);
+        dirtyPrefixes.clear();
+        const runFull = needsInventoryReload;
+        const runMetrics = needsMetricsOnly;
+        needsInventoryReload = false;
+        needsMetricsOnly = false;
+
+        for (const prefix of prefixes) {
+          invalidateCache(prefix);
         }
-        loadData();
-      }, 300);
+
+        if (runFull) {
+          void loadData();
+        } else if (runMetrics) {
+          void fetchVendorPortalMetrics()
+            .then((m) => setVendorPortalMetrics(m))
+            .catch(() => {});
+        }
+      }, 350);
     };
 
     const channel = supabase
       .channel('dashboard-realtime-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'inward_batches' }, () => debouncedReload('batches'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'batch_allocations' }, () => debouncedReload('allocations'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stage_movements' }, () => debouncedReload('movements'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'dispatches' }, () => debouncedReload('dispatches'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_stock_receipts' }, () => debouncedReload('item_stock_receipts'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, () => debouncedReload('suppliers'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => debouncedReload('items'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inward_batches' }, () => {
+        invalidateCache('location_stock');
+        scheduleReload({ prefix: 'batches' });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'batch_allocations' }, () =>
+        scheduleReload({ prefix: 'allocations' })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stage_movements' }, () => {
+        invalidateCache('location_stock');
+        scheduleReload({ prefix: 'movements' });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dispatches' }, () => {
+        invalidateCache('location_stock');
+        scheduleReload({ prefix: 'dispatches' });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_stock_receipts' }, () =>
+        scheduleReload({ prefix: 'item_stock_receipts' })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, () =>
+        scheduleReload({ prefix: 'suppliers' })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () =>
+        scheduleReload({ prefix: 'items' })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'production_orders' }, () =>
+        scheduleReload({ metricsOnly: true })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'material_allocations' }, () =>
+        scheduleReload({ metricsOnly: true })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, () =>
+        scheduleReload({ prefix: 'clients', metricsOnly: true })
+      )
       .subscribe();
 
     return () => {
       if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
-  }, [loadData]);
+  }, [loadData, fetchVendorPortalMetrics]);
 
   return {
     stages,

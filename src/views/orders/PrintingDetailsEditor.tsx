@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Plus, X } from 'lucide-react';
 import { COMMON_PRINTING_DESIGNS } from '@/lib/constants';
 import type {
@@ -120,6 +120,10 @@ function extractValidPrintingEntries(groups: DraftBottleGroup[]): {
   return { entries, hasIncompleteWithText, hasAnyText };
 }
 
+export type PrintingDraftReadResult =
+  | { valid: true; entries: PrintingBottleEntry[] | undefined }
+  | { valid: false; error: string };
+
 export type PrintingDetailsEditorProps = {
   layout: 'table' | 'card';
   alloc: MaterialAllocation;
@@ -128,11 +132,12 @@ export type PrintingDetailsEditorProps = {
   items: Item[];
   isReadOnly: boolean;
   isReceived: boolean;
-  draftGetterRef?: React.MutableRefObject<(() => PrintingBottleEntry[] | undefined) | null>;
+  draftGetterRef?: React.MutableRefObject<(() => PrintingDraftReadResult) | null>;
+  sharedTrackRef?: React.MutableRefObject<Map<string, { inFlight: string | null; failed: string | null }>>;
   onCommitPrintingDetails: (nextDetails: PrintingBottleEntry[]) => Promise<boolean> | void;
 };
 
-export function PrintingDetailsEditor({
+export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
   layout,
   alloc,
   allAllocations,
@@ -141,6 +146,7 @@ export function PrintingDetailsEditor({
   isReadOnly,
   isReceived,
   draftGetterRef,
+  sharedTrackRef,
   onCommitPrintingDetails,
 }: PrintingDetailsEditorProps) {
   const isLocked = isReadOnly || isReceived;
@@ -162,7 +168,43 @@ export function PrintingDetailsEditor({
   const isFocusedRef = useRef(false);
   const skipNextBlurRef = useRef(false);
   const lastSyncedRef = useRef(savedSerialized);
+  const localInFlightRef = useRef<string | null>(null);
+  const localFailedRef = useRef<string | null>(null);
   const savedTimerRef = useRef<number | null>(null);
+
+  const getTrack = useCallback(() => {
+    if (!sharedTrackRef) return null;
+    let entry = sharedTrackRef.current.get(alloc.id);
+    if (!entry) {
+      entry = { inFlight: null, failed: null };
+      sharedTrackRef.current.set(alloc.id, entry);
+    }
+    return entry;
+  }, [sharedTrackRef, alloc.id]);
+  const getInFlight = useCallback(
+    () => (sharedTrackRef ? (getTrack()?.inFlight ?? null) : localInFlightRef.current),
+    [sharedTrackRef, getTrack]
+  );
+  const setInFlight = useCallback(
+    (val: string | null) => {
+      localInFlightRef.current = val;
+      const t = getTrack();
+      if (t) t.inFlight = val;
+    },
+    [getTrack]
+  );
+  const getFailed = useCallback(
+    () => (sharedTrackRef ? (getTrack()?.failed ?? null) : localFailedRef.current),
+    [sharedTrackRef, getTrack]
+  );
+  const setFailed = useCallback(
+    (val: string | null) => {
+      localFailedRef.current = val;
+      const t = getTrack();
+      if (t) t.failed = val;
+    },
+    [getTrack]
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -234,24 +276,38 @@ export function PrintingDetailsEditor({
     isLocked,
     savedSerialized,
     onCommitPrintingDetails,
+    getFailed,
+    getInFlight,
+    setInFlight,
   });
   latestRef.current = {
     groups,
     isLocked,
     savedSerialized,
     onCommitPrintingDetails,
+    getFailed,
+    getInFlight,
+    setInFlight,
   };
 
   useEffect(() => {
     if (!draftGetterRef) return;
-    draftGetterRef.current = () => {
+    draftGetterRef.current = (): PrintingDraftReadResult => {
       const cur = latestRef.current;
       const { entries, hasIncompleteWithText, hasAnyText } = extractValidPrintingEntries(cur.groups);
-      if (!hasAnyText && cur.savedSerialized === '[]') return undefined;
-      if (hasAnyText && hasIncompleteWithText && entries.length === 0) return undefined;
+      if (hasAnyText && hasIncompleteWithText) {
+        const msg = 'Enter a valid whole number quantity (>= 1) for each printing line.';
+        setValidationError(msg);
+        return { valid: false, error: msg };
+      }
+      if (!hasAnyText && cur.savedSerialized === '[]') {
+        return { valid: true, entries: undefined };
+      }
       const nextSerialized = serializePrintingDetails(entries);
-      if (nextSerialized === lastSyncedRef.current) return undefined;
-      return entries;
+      if (nextSerialized === lastSyncedRef.current) {
+        return { valid: true, entries: undefined };
+      }
+      return { valid: true, entries };
     };
     return () => {
       if (draftGetterRef) {
@@ -268,34 +324,43 @@ export function PrintingDetailsEditor({
       const { entries, hasIncompleteWithText, hasAnyText } = extractValidPrintingEntries(cur.groups);
       if (hasAnyText && hasIncompleteWithText && entries.length === 0) return;
       const nextSerialized = serializePrintingDetails(entries);
+      if (
+        nextSerialized === cur.getFailed() ||
+        nextSerialized === cur.getInFlight()
+      ) {
+        return;
+      }
       if (nextSerialized !== lastSyncedRef.current) {
         lastSyncedRef.current = nextSerialized;
+        cur.setInFlight(nextSerialized);
         void cur.onCommitPrintingDetails(entries);
       }
     };
   }, []);
 
-  // Reconcile external updates when editor is idle
+  // Reconcile external updates when editor is idle (do not depend on groups so keystrokes never re-trigger)
   useEffect(() => {
     if (isFocusedRef.current) return;
+    const curGroups = latestRef.current.groups;
     if (savedSerialized !== lastSyncedRef.current) {
-      const currentValid = extractValidPrintingEntries(groups);
+      const currentValid = extractValidPrintingEntries(curGroups);
       const localSerialized = serializePrintingDetails(currentValid.entries);
       if (localSerialized === lastSyncedRef.current) {
         lastSyncedRef.current = savedSerialized;
+        setFailed(null);
         setGroups((prev) => toDraftGroups(savedNormalized, defaultQtyStr, prev));
         setValidationError(null);
       }
     } else if (
       savedSerialized === '[]' &&
-      groups.length === 1 &&
-      groups[0].variants.length === 1 &&
-      !extractValidPrintingEntries(groups).hasAnyText &&
-      groups[0].variants[0].qty !== defaultQtyStr
+      curGroups.length === 1 &&
+      curGroups[0].variants.length === 1 &&
+      !extractValidPrintingEntries(curGroups).hasAnyText &&
+      curGroups[0].variants[0].qty !== defaultQtyStr
     ) {
       setGroups((prev) => toDraftGroups(savedNormalized, defaultQtyStr, prev));
     }
-  }, [savedSerialized, savedNormalized, defaultQtyStr, groups]);
+  }, [savedSerialized, savedNormalized, defaultQtyStr, setFailed]);
 
   const commitDrafts = async (
     candidateGroups: DraftBottleGroup[] = groups,
@@ -308,17 +373,24 @@ export function PrintingDetailsEditor({
 
     if (!hasAnyText) {
       setValidationError(null);
-      if (lastSyncedRef.current !== '[]') {
+      if (lastSyncedRef.current !== '[]' && getInFlight() !== '[]') {
         const prevSynced = lastSyncedRef.current;
+        lastSyncedRef.current = '[]';
+        setInFlight('[]');
         setSaving(true);
         const ok = await onCommitPrintingDetails([]);
+        if (getInFlight() === '[]') {
+          setInFlight(null);
+        }
         if (!isMountedRef.current) return;
         setSaving(false);
         if (ok !== false) {
-          lastSyncedRef.current = '[]';
+          setFailed(null);
           markSaved();
         } else {
           lastSyncedRef.current = prevSynced;
+          setFailed('[]');
+          setValidationError('Save failed — please retry or check database migrations.');
         }
       }
       return;
@@ -334,23 +406,34 @@ export function PrintingDetailsEditor({
     }
 
     const nextSerialized = serializePrintingDetails(entries);
-    if (nextSerialized !== lastSyncedRef.current) {
+    if (
+      nextSerialized !== lastSyncedRef.current &&
+      nextSerialized !== getInFlight()
+    ) {
       const prevSynced = lastSyncedRef.current;
+      lastSyncedRef.current = nextSerialized;
+      setInFlight(nextSerialized);
       setSaving(true);
       const ok = await onCommitPrintingDetails(entries);
+      if (getInFlight() === nextSerialized) {
+        setInFlight(null);
+      }
       if (!isMountedRef.current) return;
       setSaving(false);
       if (ok !== false) {
-        lastSyncedRef.current = nextSerialized;
+        setFailed(null);
         markSaved();
       } else {
         lastSyncedRef.current = prevSynced;
+        setFailed(nextSerialized);
+        setValidationError('Save failed — please retry or check database migrations.');
       }
     }
   };
 
   const revertToSaved = () => {
     isFocusedRef.current = false;
+    setFailed(null);
     setGroups((prev) => toDraftGroups(savedNormalized, defaultQtyStr, prev));
     setValidationError(null);
   };
@@ -386,6 +469,7 @@ export function PrintingDetailsEditor({
   };
 
   const updateBottleName = (bIdx: number, value: string) => {
+    setFailed(null);
     setValidationError(null);
     setGroups((prev) =>
       prev.map((b, idx) => (idx === bIdx ? { ...b, bottle_name: value } : b))
@@ -394,6 +478,7 @@ export function PrintingDetailsEditor({
 
   const addBottleGroup = () => {
     if (isLocked) return;
+    setFailed(null);
     setValidationError(null);
     setGroups((prev) => [
       ...prev,
@@ -407,6 +492,7 @@ export function PrintingDetailsEditor({
 
   const removeBottleGroup = (bIdx: number) => {
     if (isLocked || groups.length <= 1) return;
+    setFailed(null);
     const next = groups.filter((_, idx) => idx !== bIdx);
     setGroups(next);
     void commitDrafts(next, { showIncompleteError: true });
@@ -418,6 +504,7 @@ export function PrintingDetailsEditor({
     field: 'variant_name' | 'process' | 'qty',
     value: string
   ) => {
+    setFailed(null);
     setValidationError(null);
     setGroups((prev) =>
       prev.map((b, idx) =>
@@ -433,6 +520,7 @@ export function PrintingDetailsEditor({
 
   const addVariantRow = (bIdx: number) => {
     if (isLocked) return;
+    setFailed(null);
     setValidationError(null);
     setGroups((prev) =>
       prev.map((b, idx) =>
@@ -453,6 +541,7 @@ export function PrintingDetailsEditor({
     if (isLocked) return;
     const targetBottle = groups[bIdx];
     if (!targetBottle || targetBottle.variants.length <= 1) return;
+    setFailed(null);
     const next = groups.map((b, idx) =>
       idx === bIdx
         ? { ...b, variants: b.variants.filter((_, vi) => vi !== vIdx) }
@@ -685,7 +774,7 @@ export function PrintingDetailsEditor({
             )}
             {hasQtyMismatch && (
               <span className="font-mono font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                Qty ≠ Order ({order.total_qty.toLocaleString()})
+                Qty ≠ Order ({(order.total_qty ?? 0).toLocaleString()})
               </span>
             )}
             {savedNormalized.length === 0 && alloc.description && (
@@ -890,4 +979,4 @@ export function PrintingDetailsEditor({
       )}
     </div>
   );
-}
+});

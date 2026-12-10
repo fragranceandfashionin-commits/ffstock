@@ -4,6 +4,7 @@ import { PageHeader, ErrorBanner, Button, ConfirmModal } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import {
   fetchItems,
+  fetchStages,
   fetchComponentStockSummary,
   fetchSuppliers,
   fetchBatches,
@@ -12,6 +13,10 @@ import {
   fetchAtomizers,
   fetchBoxes,
   fetchBatchAllocations,
+  fetchMovements,
+  fetchDispatches,
+  fetchItemStockReceipts,
+  fetchPagedRows,
 } from '@/lib/queries';
 import { invalidateCache } from '@/lib/cache';
 import { supabase, type Item, type ComponentStockSummary, type Supplier, type BatchWithRelations, type BatchAllocationWithRelations } from '@/lib/supabase';
@@ -87,16 +92,38 @@ export function ItemsView({
     if (!isSilent) setLoading(true);
     setError(null);
     try {
-      const [itms, supps, b, allocs] = await Promise.all([
+      const [itms, stgs, supps, b, allocs, movs, disps, receipts, orderAllocs] = await Promise.all([
         fetchItems(),
+        fetchStages().catch(() => []),
         fetchSuppliers().catch(() => [] as Supplier[]),
         fetchBatches().catch(() => [] as BatchWithRelations[]),
         fetchBatchAllocations().catch(() => [] as BatchAllocationWithRelations[]),
+        fetchMovements().catch(() => []),
+        fetchDispatches().catch(() => []),
+        fetchItemStockReceipts().catch(() => []),
+        fetchPagedRows<{ inward_batch_id?: string | null }>('material_allocations', {
+          select: 'inward_batch_id',
+          notNull: 'inward_batch_id',
+          order: { column: 'id', ascending: true },
+        }).catch(() => [] as { inward_batch_id?: string | null }[]),
       ]);
 
       const [summary, used, c, a, bx] = await Promise.all([
-        fetchComponentStockSummary(null, { items: itms, batches: b, allocations: allocs }).catch(() => [] as ComponentStockSummary[]),
-        fetchUsedBatchIds().catch(() => new Set<string>()),
+        fetchComponentStockSummary(null, {
+          items: itms,
+          stages: stgs,
+          batches: b,
+          movements: movs,
+          dispatches: disps,
+          receipts,
+          allocations: allocs,
+        }).catch(() => [] as ComponentStockSummary[]),
+        fetchUsedBatchIds({
+          movements: movs,
+          dispatches: disps,
+          allocations: allocs,
+          orderAllocations: orderAllocs,
+        }).catch(() => new Set<string>()),
         fetchCaps().catch(() => [] as Item[]),
         fetchAtomizers().catch(() => [] as Item[]),
         fetchBoxes().catch(() => [] as Item[]),
@@ -149,27 +176,42 @@ export function ItemsView({
     }
   }, [initialOpenInwardModal, initialItemId]);
 
-  // Realtime multi-user live sync
+  // Realtime multi-user live sync with targeted prefix invalidation
   useEffect(() => {
-    let timer: NodeJS.Timeout | null = null;
-    const debouncedReload = () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const dirtyPrefixes = new Set<string>();
+    const debouncedReload = (prefix: string) => {
+      dirtyPrefixes.add(prefix);
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        invalidateCache();
-        load(true);
-      }, 300);
+        timer = null;
+        for (const p of dirtyPrefixes) {
+          invalidateCache(p);
+        }
+        dirtyPrefixes.clear();
+        void load(true);
+      }, 350);
     };
 
     const channel = supabase
       .channel('items-and-batches-realtime-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, debouncedReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'inward_batches' }, debouncedReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'batch_allocations' }, debouncedReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_stock_receipts' }, debouncedReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'material_allocations' }, debouncedReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stage_movements' }, debouncedReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'dispatches' }, debouncedReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, debouncedReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => debouncedReload('items'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inward_batches' }, () => {
+        invalidateCache('location_stock');
+        debouncedReload('batches');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'batch_allocations' }, () => debouncedReload('allocations'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_stock_receipts' }, () => debouncedReload('item_stock_receipts'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'material_allocations' }, () => debouncedReload('batches'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stage_movements' }, () => {
+        invalidateCache('location_stock');
+        debouncedReload('movements');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dispatches' }, () => {
+        invalidateCache('location_stock');
+        debouncedReload('dispatches');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, () => debouncedReload('suppliers'))
       .subscribe();
 
     return () => {

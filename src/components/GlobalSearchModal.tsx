@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Search,
   Box,
@@ -12,92 +12,18 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  fetchBatches,
-  fetchItems,
-  fetchSuppliers,
-  fetchDispatches,
-  fetchMovements,
-  fetchProductionOrders,
-  fetchClients,
+  fetchGlobalSearchResults,
+  fetchGlobalSearchSuggestions,
+  type GlobalSearchResult,
+  type GlobalSearchSuggestions,
+  type SearchFilterCategory,
 } from '@/lib/queries';
-import type {
-  BatchWithRelations,
-  Item,
-  Supplier,
-  Dispatch,
-  MovementWithRelations,
-  ProductionOrderWithRelations,
-  Client,
-} from '@/lib/supabase';
-import { formatDate, formatNumber, classNames } from '@/lib/utils';
+import { classNames } from '@/lib/utils';
 import type { View } from '@/lib/types';
 import type { NavigationContext } from '@/components/AppShell';
 import { useAuth } from '@/lib/auth';
 
-export type GlobalSearchResult =
-  | {
-      type: 'batch';
-      id: string;
-      title: string;
-      subtitle: string;
-      tag?: string;
-      meta?: string;
-      batch: BatchWithRelations;
-    }
-  | {
-      type: 'item';
-      id: string;
-      title: string;
-      subtitle: string;
-      tag?: string;
-      meta?: string;
-      item: Item;
-    }
-  | {
-      type: 'order';
-      id: string;
-      title: string;
-      subtitle: string;
-      tag?: string;
-      meta?: string;
-      order: ProductionOrderWithRelations;
-    }
-  | {
-      type: 'client';
-      id: string;
-      title: string;
-      subtitle: string;
-      tag?: string;
-      meta?: string;
-      client: Client;
-    }
-  | {
-      type: 'dispatch';
-      id: string;
-      title: string;
-      subtitle: string;
-      tag?: string;
-      meta?: string;
-      dispatch: Dispatch;
-    }
-  | {
-      type: 'supplier';
-      id: string;
-      title: string;
-      subtitle: string;
-      tag?: string;
-      meta?: string;
-      supplier: Supplier;
-    }
-  | {
-      type: 'movement';
-      id: string;
-      title: string;
-      subtitle: string;
-      tag?: string;
-      meta?: string;
-      movement: MovementWithRelations;
-    };
+export type { GlobalSearchResult };
 
 export type GlobalSearchModalProps = {
   isOpen: boolean;
@@ -105,7 +31,7 @@ export type GlobalSearchModalProps = {
   onNavigate: (view: View, context?: NavigationContext) => void;
 };
 
-type FilterCategory = 'ALL' | 'batch' | 'order' | 'item' | 'client' | 'dispatch' | 'supplier' | 'movement';
+type FilterCategory = SearchFilterCategory;
 
 export function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchModalProps) {
   const { canAccessView } = useAuth();
@@ -113,231 +39,108 @@ export function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchM
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('ALL');
   const [selectedIndex, setSelectedIndex] = useState(0);
 
-  // Cached data sets for fast sub-millisecond querying
-  const [batches, setBatches] = useState<BatchWithRelations[]>([]);
-  const [items, setItems] = useState<Item[]>([]);
-  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
-  const [dispatches, setDispatches] = useState<Dispatch[]>([]);
-  const [movements, setMovements] = useState<MovementWithRelations[]>([]);
-  const [orders, setOrders] = useState<ProductionOrderWithRelations[]>([]);
-  const [clients, setClients] = useState<Client[]>([]);
+  const [results, setResults] = useState<GlobalSearchResult[]>([]);
+  const [suggestions, setSuggestions] = useState<GlobalSearchSuggestions>({
+    orders: [],
+    batches: [],
+    clients: [],
+  });
   const [loading, setLoading] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const searchEpochRef = useRef(0);
 
-  // Load data whenever search opens
+  const canAccessOrders = canAccessView('orders') || canAccessView('order-history');
+  const canAccessClients = canAccessView('clients');
+  const canAccessDashboard = canAccessView('dashboard');
+  const canAccessItems = canAccessView('items');
+  const canAccessOutward = canAccessView('outward');
+  const canAccessSuppliers = canAccessView('suppliers');
+
+  // Focus and load lightweight quick suggestions when modal opens (no full-table downloads)
   useEffect(() => {
     if (!isOpen) {
       setQuery('');
       setActiveCategory('ALL');
       setSelectedIndex(0);
+      setResults([]);
+      setLoading(false);
       return;
     }
 
     let isSubscribed = true;
-    setLoading(true);
-    Promise.all([
-      fetchBatches().catch(() => []),
-      fetchItems().catch(() => []),
-      fetchSuppliers().catch(() => []),
-      fetchDispatches().catch(() => []),
-      fetchMovements().catch(() => []),
-      fetchProductionOrders().catch(() => []),
-      fetchClients().catch(() => []),
-    ])
-      .then(([b, i, s, d, m, ord, cli]) => {
-        if (!isSubscribed) return;
-        setBatches(b);
-        setItems(i);
-        setSuppliers(s);
-        setDispatches(d);
-        setMovements(m);
-        setOrders(ord);
-        setClients(cli);
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 50);
+
+    void fetchGlobalSearchSuggestions({
+      orders: canAccessOrders,
+      dashboard: canAccessDashboard,
+      clients: canAccessClients,
+    })
+      .then((next) => {
+        if (isSubscribed) setSuggestions(next);
       })
-      .finally(() => {
-        if (!isSubscribed) return;
-        setLoading(false);
-        setTimeout(() => inputRef.current?.focus(), 50);
+      .catch(() => {
+        // Non-blocking: quick suggestions are optional
       });
 
     return () => {
       isSubscribed = false;
+      window.clearTimeout(focusTimer);
     };
-  }, [isOpen]);
+  }, [isOpen, canAccessOrders, canAccessDashboard, canAccessClients]);
 
-  // Unified Fuzzy Search Engine
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-
-    const res: GlobalSearchResult[] = [];
-
-    // 1. Search Production Orders
-    if (
-      (activeCategory === 'ALL' || activeCategory === 'order') &&
-      (canAccessView('orders') || canAccessView('order-history'))
-    ) {
-      for (const ord of orders) {
-        const matchOrderNo = ord.order_no.toLowerCase().includes(q);
-        const matchProd = ord.product_name.toLowerCase().includes(q);
-        const matchClient = (ord.client?.name || '').toLowerCase().includes(q);
-        const matchCompany = (ord.client?.company_name || '').toLowerCase().includes(q);
-        const matchNotes = (ord.notes || '').toLowerCase().includes(q);
-
-        if (matchOrderNo || matchProd || matchClient || matchCompany || matchNotes) {
-          res.push({
-            type: 'order',
-            id: `order-${ord.id}`,
-            title: `${ord.order_no} • ${ord.product_name}`,
-            subtitle: `Client: ${ord.client?.name || '—'} • Qty: ${formatNumber(ord.total_qty)} pcs • Status: ${ord.status}`,
-            tag: `📋 ${ord.status === 'completed' ? 'Completed Order' : 'Order'}`,
-            meta: ord.due_date ? `Due ${formatDate(ord.due_date)}` : undefined,
-            order: ord,
-          });
-        }
-      }
+  // Debounced server-side search
+  useEffect(() => {
+    if (!isOpen) return;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      searchEpochRef.current += 1;
+      setResults([]);
+      setLoading(false);
+      return;
     }
 
-    // 2. Search Clients
-    if ((activeCategory === 'ALL' || activeCategory === 'client') && canAccessView('clients')) {
-      for (const c of clients) {
-        const matchName = c.name.toLowerCase().includes(q);
-        const matchComp = (c.company_name || '').toLowerCase().includes(q);
-        const matchEmail = (c.email || '').toLowerCase().includes(q);
-        const matchPhone = (c.phone || '').toLowerCase().includes(q);
-        const matchPref = (c.preferences || '').toLowerCase().includes(q);
+    const epoch = ++searchEpochRef.current;
+    setLoading(true);
 
-        if (matchName || matchComp || matchEmail || matchPhone || matchPref) {
-          res.push({
-            type: 'client',
-            id: `client-${c.id}`,
-            title: `${c.name}${c.company_name ? ` (${c.company_name})` : ''}`,
-            subtitle: `${c.phone ? `Ph: ${c.phone} • ` : ''}${c.email || 'Client Profile'}${c.preferences ? ` • ${c.preferences}` : ''}`,
-            tag: `👥 ${c.status === 'active' ? 'Active Client' : 'Inactive Client'}`,
-            meta: `Registered ${formatDate(c.created_at)}`,
-            client: c,
-          });
-        }
-      }
-    }
+    const timer = window.setTimeout(() => {
+      void fetchGlobalSearchResults(trimmed, activeCategory, {
+        orders: canAccessOrders,
+        clients: canAccessClients,
+        dashboard: canAccessDashboard,
+        items: canAccessItems,
+        outward: canAccessOutward,
+        suppliers: canAccessSuppliers,
+      })
+        .then((res) => {
+          if (searchEpochRef.current !== epoch) return;
+          setResults(res);
+        })
+        .catch(() => {
+          if (searchEpochRef.current !== epoch) return;
+          setResults([]);
+        })
+        .finally(() => {
+          if (searchEpochRef.current !== epoch) return;
+          setLoading(false);
+        });
+    }, 200);
 
-    // 3. Search Batches
-    if ((activeCategory === 'ALL' || activeCategory === 'batch') && canAccessView('dashboard')) {
-      for (const b of batches) {
-        const matchBatchNo = b.batch_no.toLowerCase().includes(q);
-        const matchBrand = (b.brand_name || '').toLowerCase().includes(q);
-        const matchItem = (b.item?.name || '').toLowerCase().includes(q);
-        const matchSupplier = (b.supplier?.name || '').toLowerCase().includes(q);
-        const matchLocation = (b.location || '').toLowerCase().includes(q);
-        const matchColor = (b.color || '').toLowerCase().includes(q);
-
-        if (matchBatchNo || matchBrand || matchItem || matchSupplier || matchLocation || matchColor) {
-          res.push({
-            type: 'batch',
-            id: `batch-${b.id}`,
-            title: b.brand_name ? `${b.brand_name} • Batch ${b.batch_no}` : `Batch ${b.batch_no}`,
-            subtitle: `${b.item?.name || 'Product'} • Supplier: ${b.supplier?.name || '—'} • ${formatNumber(b.qty_received)} pcs`,
-            tag: b.brand_name ? `🏢 ${b.brand_name}` : (b.color || b.location),
-            meta: `Received ${formatDate(b.received_on)} • Bay ${b.location}`,
-            batch: b,
-          });
-        }
-      }
-    }
-
-    // 4. Search Items & BOM Components
-    if ((activeCategory === 'ALL' || activeCategory === 'item') && canAccessView('items')) {
-      for (const itm of items) {
-        const matchName = itm.name.toLowerCase().includes(q);
-        const matchCat = (itm.category || '').toLowerCase().includes(q);
-        const matchColor = (itm.color || '').toLowerCase().includes(q);
-        const matchDesc = (itm.description || '').toLowerCase().includes(q);
-
-        if (matchName || matchCat || matchColor || matchDesc) {
-          res.push({
-            type: 'item',
-            id: `item-${itm.id}`,
-            title: itm.name,
-            subtitle: `Category: ${itm.category || 'Bottle'} • Unit: ${itm.unit || 'pcs'}${itm.description ? ` • ${itm.description}` : ''}`,
-            tag: itm.category || 'Item',
-            meta: itm.color ? `Color: ${itm.color}` : undefined,
-            item: itm,
-          });
-        }
-      }
-    }
-
-    // 5. Search Customer Invoices & Dispatches
-    if ((activeCategory === 'ALL' || activeCategory === 'dispatch') && (canAccessView('dashboard') || canAccessView('outward'))) {
-      for (const d of dispatches) {
-        const matchInvoice = (d.invoice_no || '').toLowerCase().includes(q);
-        const matchCust = (d.customer_name || '').toLowerCase().includes(q);
-        const matchVariant = (d.variant_name || '').toLowerCase().includes(q);
-        const matchSpecs = (d.product_specs || '').toLowerCase().includes(q);
-        const matchColor = (d.color || '').toLowerCase().includes(q);
-
-        if (matchInvoice || matchCust || matchVariant || matchSpecs || matchColor) {
-          res.push({
-            type: 'dispatch',
-            id: `dispatch-${d.id}`,
-            title: `Invoice #${d.invoice_no || '—'}${d.variant_name ? ` • 🏷️ ${d.variant_name}` : ''}`,
-            subtitle: `Customer: ${d.customer_name} • Shipped: ${formatNumber(d.qty)} pcs`,
-            tag: d.variant_name ? `🏷️ ${d.variant_name}` : 'Customer Order',
-            meta: `Dispatched ${formatDate(d.dispatched_on)}`,
-            dispatch: d,
-          });
-        }
-      }
-    }
-
-    // 6. Search Suppliers
-    if ((activeCategory === 'ALL' || activeCategory === 'supplier') && canAccessView('suppliers')) {
-      for (const s of suppliers) {
-        const matchName = s.name.toLowerCase().includes(q);
-        const matchContact = (s.contact || '').toLowerCase().includes(q);
-
-        if (matchName || matchContact) {
-          res.push({
-            type: 'supplier',
-            id: `supplier-${s.id}`,
-            title: s.name,
-            subtitle: s.contact ? `Contact: ${s.contact}` : 'Supplier Partner',
-            tag: 'Supplier',
-            meta: `Registered ${formatDate(s.created_at)}`,
-            supplier: s,
-          });
-        }
-      }
-    }
-
-    // 7. Search Movements & Operations
-    if ((activeCategory === 'ALL' || activeCategory === 'movement') && canAccessView('outward')) {
-      for (const m of movements) {
-        const matchVariant = (m.variant_name || '').toLowerCase().includes(q);
-        const matchRemarks = (m.remarks || '').toLowerCase().includes(q);
-        const matchDoneBy = (m.done_by || '').toLowerCase().includes(q);
-        const matchCap = (m.cap_name || '').toLowerCase().includes(q);
-        const matchAtomizer = (m.atomizer_name || '').toLowerCase().includes(q);
-        const matchBox = (m.box_name || '').toLowerCase().includes(q);
-
-        if (matchVariant || matchRemarks || matchDoneBy || matchCap || matchAtomizer || matchBox) {
-          res.push({
-            type: 'movement',
-            id: `movement-${m.id}`,
-            title: `Movement: ${formatNumber(m.qty_moved)} pcs (${m.from_stage?.name ?? 'Stage'} → ${m.to_stage?.name ?? 'Stage'})${m.variant_name ? ` • 🏷️ ${m.variant_name}` : ''}`,
-            subtitle: m.remarks ? `Remarks: "${m.remarks}"` : `Logged on ${formatDate(m.moved_on)}`,
-            tag: m.variant_name ? `🏷️ ${m.variant_name}` : (m.done_by ? `By: ${m.done_by}` : 'Movement'),
-            meta: `${formatDate(m.moved_on)}`,
-            movement: m,
-          });
-        }
-      }
-    }
-
-    return res.slice(0, 50); // Cap for clean fast rendering
-  }, [query, activeCategory, orders, clients, batches, items, suppliers, dispatches, movements, canAccessView]);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    isOpen,
+    query,
+    activeCategory,
+    canAccessOrders,
+    canAccessClients,
+    canAccessDashboard,
+    canAccessItems,
+    canAccessOutward,
+    canAccessSuppliers,
+  ]);
 
   // Keep selection within bounds
   useEffect(() => {
@@ -491,7 +294,7 @@ export function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchM
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500">
                 <span className="font-medium">Quick suggestions:</span>
-                {orders.slice(0, 2).map((o) => (
+                {suggestions.orders.map((o) => (
                   <button
                     key={o.id}
                     type="button"
@@ -501,7 +304,7 @@ export function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchM
                     {o.order_no}
                   </button>
                 ))}
-                {batches.slice(0, 2).map((b) => (
+                {suggestions.batches.map((b) => (
                   <button
                     key={b.id}
                     type="button"
@@ -511,7 +314,7 @@ export function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchM
                     {b.batch_no}
                   </button>
                 ))}
-                {clients.slice(0, 2).map((c) => (
+                {suggestions.clients.map((c) => (
                   <button
                     key={c.id}
                     type="button"

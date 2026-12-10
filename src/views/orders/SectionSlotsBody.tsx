@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import { AlertTriangle, Plus } from 'lucide-react';
-import { Button } from '@/components/ui';
+import { Button, type SearchSelectOption } from '@/components/ui';
 import type { NavigationContext } from '@/components/AppShell';
 import type { View } from '@/lib/types';
 import type {
@@ -83,13 +83,16 @@ export type SectionSlotsBodyProps = {
   }) => void;
   onInitFollowUpSteps: (orderId: string) => Promise<boolean>;
   onViewChange?: (view: View, context?: NavigationContext) => void;
+  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, { inFlight: string | null; failed: string | null }>>;
+  precomputedSupplierOptions?: SearchSelectOption[];
+  precomputedSkuOptionsByCategory?: Map<string, SearchSelectOption[]>;
 };
 
 /**
  * Shared body renderer for a contextual order section, used both inside
  * expanded Order Cards and inside the cross-order By Component tracker.
  */
-export function SectionSlotsBody({
+export const SectionSlotsBody = memo(function SectionSlotsBody({
   section,
   order,
   items,
@@ -122,9 +125,25 @@ export function SectionSlotsBody({
   onOpenNewSkuModal,
   onInitFollowUpSteps,
   onViewChange,
+  sharedPrintingTrackRef,
+  precomputedSupplierOptions,
+  precomputedSkuOptionsByCategory,
 }: SectionSlotsBodyProps) {
   const [customRowName, setCustomRowName] = useState('');
   const [initializingSteps, setInitializingSteps] = useState(false);
+
+  const handleFollowUpStatusChange = useCallback(
+    (stepId: string, nextStatus: FollowUpStatus, rowOrderId?: string) => {
+      onStepStatusChange(rowOrderId ?? order.id, stepId, nextStatus);
+    },
+    [onStepStatusChange, order.id]
+  );
+
+  const handleFollowUpMessageSave = useCallback(
+    (stepId: string, nextMessage: string, rowOrderId?: string) =>
+      onStepMessageSave(rowOrderId ?? order.id, stepId, nextMessage),
+    [onStepMessageSave, order.id]
+  );
 
   const allocations = order.material_allocations;
   const hasSteps = order.follow_up_steps.length > 0;
@@ -215,6 +234,9 @@ export function SectionSlotsBody({
               onRevertAllocation={onRevertAllocation}
               onOpenNewSkuModal={onOpenNewSkuModal}
               onViewChange={onViewChange}
+              sharedPrintingTrackRef={sharedPrintingTrackRef}
+              precomputedSupplierOptions={precomputedSupplierOptions}
+              precomputedSkuOptionsByCategory={precomputedSkuOptionsByCategory}
             />
           );
         }
@@ -225,13 +247,10 @@ export function SectionSlotsBody({
             <FollowUpStepRow
               key={slot.step.id}
               step={slot.step}
+              orderId={order.id}
               isReadOnly={isFollowUpReadOnly}
-              onStatusChange={(stepId, nextStatus) =>
-                onStepStatusChange(order.id, stepId, nextStatus)
-              }
-              onMessageSave={(stepId, nextMessage) =>
-                onStepMessageSave(order.id, stepId, nextMessage)
-              }
+              onStatusChange={handleFollowUpStatusChange}
+              onMessageSave={handleFollowUpMessageSave}
             />
           );
         }
@@ -278,4 +297,4 @@ export function SectionSlotsBody({
       )}
     </div>
   );
-}
+});

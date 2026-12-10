@@ -16,6 +16,7 @@ import {
 import { useToast } from '@/components/Toast';
 import { fetchSuppliers, insertSuppliers, updateSupplierExtended } from '@/lib/queries';
 import { supabase } from '@/lib/supabase';
+import { invalidateCache } from '@/lib/cache';
 import type { Supplier, ExtendedSupplier } from '@/lib/supabase';
 import { getErrorMessage, formatDate, downloadCSV, getTodayDateString } from '@/lib/utils';
 import { useAuth } from '@/lib/auth';
@@ -108,20 +109,29 @@ export function SuppliersView({ initialSupplierId }: SuppliersViewProps = {}) {
     load();
   }, [load]);
 
-  // Realtime live syncing across multi-user terminals
+  // Realtime live syncing across multi-user terminals with debounce & cache invalidation
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const debouncedReload = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        invalidateCache('suppliers');
+        void load(true);
+      }, 450);
+    };
+
     const channel = supabase
       .channel('suppliers-realtime-sync')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'suppliers' },
-        () => {
-          load(true);
-        }
+        debouncedReload
       )
       .subscribe();
 
     return () => {
+      if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
   }, [load]);

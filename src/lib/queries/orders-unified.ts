@@ -21,6 +21,64 @@ export type FetchUnifiedOrdersOptions = {
   pinnedOrderId?: string;
 };
 
+export type OrdersSchemaReadiness = {
+  missingPrintingDetails: boolean;
+  missingOrderDate: boolean;
+  missingBatchDetails: boolean;
+};
+
+function isMissingColumnError(error: unknown, columnName: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown };
+  const code = typeof errObj.code === 'string' ? errObj.code : '';
+  const msg = typeof errObj.message === 'string' ? errObj.message : '';
+  return (code === 'PGRST204' || code === '42703') && msg.includes(columnName);
+}
+
+function isMissingTableError(error: unknown, tableName: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown };
+  const code = typeof errObj.code === 'string' ? errObj.code : '';
+  const msg = typeof errObj.message === 'string' ? errObj.message : '';
+  return (
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    (msg.includes(tableName) && (msg.includes('Could not find') || msg.includes('does not exist')))
+  );
+}
+
+/**
+ * Lightweight zero-row schema probe so missing migrations are detected
+ * proactively on /orders even when production_orders is empty.
+ */
+export async function checkOrdersSchemaReadiness(): Promise<OrdersSchemaReadiness> {
+  try {
+    const [printingRes, orderDateRes, batchRes] = await Promise.all([
+      supabase.from('material_allocations').select('printing_details').limit(0),
+      supabase.from('production_orders').select('order_date').limit(0),
+      supabase.from('order_batch_details').select('id').limit(0),
+    ]);
+
+    return {
+      missingPrintingDetails: Boolean(
+        printingRes.error && isMissingColumnError(printingRes.error, 'printing_details')
+      ),
+      missingOrderDate: Boolean(
+        orderDateRes.error && isMissingColumnError(orderDateRes.error, 'order_date')
+      ),
+      missingBatchDetails: Boolean(
+        batchRes.error && isMissingTableError(batchRes.error, 'order_batch_details')
+      ),
+    };
+  } catch {
+    return {
+      missingPrintingDetails: false,
+      missingOrderDate: false,
+      missingBatchDetails: false,
+    };
+  }
+}
+
 type RawOrderRow = ProductionOrder & { client: Client | null };
 
 function isActiveOrderStatus(status: ProductionOrder['status']): boolean {
@@ -117,63 +175,74 @@ function isMissingBatchDetailsTableError(error: unknown): boolean {
   );
 }
 
-  // 4. Chunked child fetching (<= 40 order IDs per call to stay safely under PostgREST 1,000-row cap)
+  // 4. Parallel chunked child fetching (<= 40 order IDs per call to stay safely under PostgREST 1,000-row cap)
   const orderIds = mergedOrders.map((o) => o.id);
   const allocsByOrder = new Map<string, MaterialAllocation[]>();
   const stepsByOrder = new Map<string, OrderFollowUpStep[]>();
   const batchesByOrder = new Map<string, OrderBatchDetail[]>();
 
+  const chunks: string[][] = [];
   for (let i = 0; i < orderIds.length; i += UNIFIED_ORDER_CHUNK_SIZE) {
-    const chunk = orderIds.slice(i, i + UNIFIED_ORDER_CHUNK_SIZE);
+    chunks.push(orderIds.slice(i, i + UNIFIED_ORDER_CHUNK_SIZE));
+  }
 
-    const [allocRes, stepsRes, batchRes] = await Promise.all([
-      supabase
-        .from('material_allocations')
-        .select('*, inward_batch:inward_batches!inward_batch_id(id, batch_no, location)')
-        .in('order_id', chunk)
-        .order('sort_order', { ascending: true })
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('order_follow_up_steps')
-        .select('*')
-        .in('order_id', chunk)
-        .order('sort_order', { ascending: true }),
-      supabase
-        .from('order_batch_details')
-        .select('*')
-        .in('order_id', chunk)
-        .order('sort_order', { ascending: true })
-        .order('created_at', { ascending: true }),
-    ]);
+  const chunkResults = await Promise.all(
+    chunks.map(async (chunk) => {
+      const [allocRes, stepsRes, batchRes] = await Promise.all([
+        supabase
+          .from('material_allocations')
+          .select('*, inward_batch:inward_batches!inward_batch_id(id, batch_no, location)')
+          .in('order_id', chunk)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('order_follow_up_steps')
+          .select('*')
+          .in('order_id', chunk)
+          .order('sort_order', { ascending: true }),
+        supabase
+          .from('order_batch_details')
+          .select('*')
+          .in('order_id', chunk)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true }),
+      ]);
 
-    if (allocRes.error) {
-      throw new Error(getErrorMessage(allocRes.error, 'Failed to load order BOM allocations'));
-    }
-    if (stepsRes.error) {
-      throw new Error(getErrorMessage(stepsRes.error, 'Failed to load order follow-up steps'));
-    }
-    if (batchRes.error && !isMissingBatchDetailsTableError(batchRes.error)) {
-      throw new Error(getErrorMessage(batchRes.error, 'Failed to load order batch details'));
-    }
+      if (allocRes.error) {
+        throw new Error(getErrorMessage(allocRes.error, 'Failed to load order BOM allocations'));
+      }
+      if (stepsRes.error) {
+        throw new Error(getErrorMessage(stepsRes.error, 'Failed to load order follow-up steps'));
+      }
+      if (batchRes.error && !isMissingBatchDetailsTableError(batchRes.error)) {
+        throw new Error(getErrorMessage(batchRes.error, 'Failed to load order batch details'));
+      }
 
-    for (const alloc of (allocRes.data ?? []) as MaterialAllocation[]) {
+      return {
+        allocs: (allocRes.data ?? []) as MaterialAllocation[],
+        steps: (stepsRes.data ?? []) as OrderFollowUpStep[],
+        batches: !batchRes.error ? ((batchRes.data ?? []) as OrderBatchDetail[]) : [],
+      };
+    })
+  );
+
+  for (const res of chunkResults) {
+    for (const alloc of res.allocs) {
       const existing = allocsByOrder.get(alloc.order_id);
       if (existing) existing.push(alloc);
       else allocsByOrder.set(alloc.order_id, [alloc]);
     }
 
-    for (const step of (stepsRes.data ?? []) as OrderFollowUpStep[]) {
+    for (const step of res.steps) {
       const existing = stepsByOrder.get(step.order_id);
       if (existing) existing.push(step);
       else stepsByOrder.set(step.order_id, [step]);
     }
 
-    if (!batchRes.error) {
-      for (const bd of (batchRes.data ?? []) as OrderBatchDetail[]) {
-        const existing = batchesByOrder.get(bd.order_id);
-        if (existing) existing.push(bd);
-        else batchesByOrder.set(bd.order_id, [bd]);
-      }
+    for (const bd of res.batches) {
+      const existing = batchesByOrder.get(bd.order_id);
+      if (existing) existing.push(bd);
+      else batchesByOrder.set(bd.order_id, [bd]);
     }
   }
 

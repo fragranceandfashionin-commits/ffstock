@@ -1,3 +1,5 @@
+import { memo, useCallback } from 'react';
+import type { SearchSelectOption } from '@/components/ui';
 import type { NavigationContext } from '@/components/AppShell';
 import type { View } from '@/lib/types';
 import type {
@@ -8,7 +10,7 @@ import type {
   UnifiedProductionOrder,
 } from '@/lib/types/database';
 import { BomAllocationRow } from './BomAllocationRow';
-import { isPrintingComponent } from './orderBomUtils';
+import { getCategoryForComponent, isPrintingComponent } from './orderBomUtils';
 import type { AllocationDraftOverride } from './useUnifiedOrdersData';
 
 export type BomAllocationListProps = {
@@ -50,10 +52,14 @@ export type BomAllocationListProps = {
     initialCategory: string;
     initialName: string;
   }) => void;
+  onNavigateToBatch?: never;
   onViewChange?: (view: View, context?: NavigationContext) => void;
+  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, { inFlight: string | null; failed: string | null }>>;
+  precomputedSupplierOptions?: SearchSelectOption[];
+  precomputedSkuOptionsByCategory?: Map<string, SearchSelectOption[]>;
 };
 
-export function BomAllocationList({
+export const BomAllocationList = memo(function BomAllocationList({
   allocations,
   allAllocations,
   order,
@@ -76,17 +82,23 @@ export function BomAllocationList({
   onRevertAllocation,
   onOpenNewSkuModal,
   onViewChange,
+  sharedPrintingTrackRef,
+  precomputedSupplierOptions,
+  precomputedSkuOptionsByCategory,
 }: BomAllocationListProps) {
+  const navigateToBatch = useCallback(
+    (batchNo: string) => {
+      onViewChange?.('items', {
+        batchId: batchNo,
+        activeTab: 'batches',
+      });
+    },
+    [onViewChange]
+  );
+
   if (allocations.length === 0) return null;
 
   const isPrintingTable = allocations.every((a) => isPrintingComponent(a.component_name));
-
-  const navigateToBatch = (batchNo: string) => {
-    onViewChange?.('items', {
-      batchId: batchNo,
-      activeTab: 'batches',
-    });
-  };
 
   if (!isDesktopLayout) {
     return (
@@ -116,6 +128,11 @@ export function BomAllocationList({
             onRevertAllocation={onRevertAllocation}
             onOpenNewSkuModal={onOpenNewSkuModal}
             onNavigateToBatch={navigateToBatch}
+            sharedPrintingTrackRef={sharedPrintingTrackRef}
+            supplierOptionsOverride={precomputedSupplierOptions}
+            skuOptionsOverride={precomputedSkuOptionsByCategory?.get(
+              getCategoryForComponent(alloc.component_name)
+            )}
           />
         ))}
       </div>
@@ -176,10 +193,15 @@ export function BomAllocationList({
               onRevertAllocation={onRevertAllocation}
               onOpenNewSkuModal={onOpenNewSkuModal}
               onNavigateToBatch={navigateToBatch}
+              sharedPrintingTrackRef={sharedPrintingTrackRef}
+              supplierOptionsOverride={precomputedSupplierOptions}
+              skuOptionsOverride={precomputedSkuOptionsByCategory?.get(
+                getCategoryForComponent(alloc.component_name)
+              )}
             />
           ))}
         </tbody>
       </table>
     </div>
   );
-}
+});

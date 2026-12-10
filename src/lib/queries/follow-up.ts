@@ -2,6 +2,7 @@ import { supabase } from '../supabase';
 import { fetchWithCache, CACHE_TTL } from '../cache';
 import { getErrorMessage } from '../utils';
 import { normalizeFollowUpItems, sortFollowUpSteps } from '@/views/follow-up/followUpUtils';
+import { OptimisticConcurrencyError } from './vendor-portal';
 import type {
   FollowUpStage,
   FollowUpStatus,
@@ -123,23 +124,32 @@ export async function fetchOrdersWithFollowUps(
     return [];
   }
 
-  // 4. Chunked step fetching (<= 40 order IDs per query to stay safely under PostgREST 1000-row cap)
+  // 4. Parallel chunked step fetching (<= 40 order IDs per query to stay safely under PostgREST 1000-row cap)
   const orderIds = mergedOrders.map((o) => o.id);
   const stepsByOrder = new Map<string, OrderFollowUpStep[]>();
 
+  const chunks: string[][] = [];
   for (let i = 0; i < orderIds.length; i += FOLLOW_UP_STEP_CHUNK_SIZE) {
-    const chunk = orderIds.slice(i, i + FOLLOW_UP_STEP_CHUNK_SIZE);
-    const { data: stepRows, error: stepsErr } = await supabase
-      .from('order_follow_up_steps')
-      .select('*')
-      .in('order_id', chunk)
-      .order('sort_order', { ascending: true });
+    chunks.push(orderIds.slice(i, i + FOLLOW_UP_STEP_CHUNK_SIZE));
+  }
 
-    if (stepsErr) {
-      throw new Error(getErrorMessage(stepsErr, 'Failed to load follow-up steps'));
-    }
+  const stepChunks = await Promise.all(
+    chunks.map(async (chunk) => {
+      const { data: stepRows, error: stepsErr } = await supabase
+        .from('order_follow_up_steps')
+        .select('*')
+        .in('order_id', chunk)
+        .order('sort_order', { ascending: true });
 
-    for (const step of (stepRows ?? []) as OrderFollowUpStep[]) {
+      if (stepsErr) {
+        throw new Error(getErrorMessage(stepsErr, 'Failed to load follow-up steps'));
+      }
+      return (stepRows ?? []) as OrderFollowUpStep[];
+    })
+  );
+
+  for (const stepRows of stepChunks) {
+    for (const step of stepRows) {
       const existing = stepsByOrder.get(step.order_id);
       if (existing) {
         existing.push(step);
@@ -172,7 +182,8 @@ export async function updateFollowUpStep(
   payload: {
     status?: FollowUpStatus;
     custom_message?: string | null;
-  }
+  },
+  options?: { expectedUpdatedAt?: string | null }
 ): Promise<OrderFollowUpStep> {
   if (payload.status === undefined && payload.custom_message === undefined) {
     throw new Error('At least one field (status or custom_message) must be provided.');
@@ -196,6 +207,31 @@ export async function updateFollowUpStep(
     updatePayload.custom_message = normalized;
   }
 
+  if (options?.expectedUpdatedAt) {
+    const { data, error } = await supabase
+      .from('order_follow_up_steps')
+      .update(updatePayload)
+      .eq('id', stepId)
+      .eq('updated_at', options.expectedUpdatedAt)
+      .select()
+      .maybeSingle();
+
+    if (error) {
+      const errCode = (error as { code?: unknown }).code;
+      if (errCode === 'PGRST116' || errCode === '42501' || errCode === 42501) {
+        throw new Error(
+          'Cannot update follow-up step: this order may be archived (completed/cancelled), or your account lacks active Admin / Procurement Officer permissions.'
+        );
+      }
+      throw new Error(getErrorMessage(error, 'Failed to update follow-up step'));
+    }
+
+    if (!data) {
+      throw new OptimisticConcurrencyError();
+    }
+    return data as OrderFollowUpStep;
+  }
+
   const { data, error } = await supabase
     .from('order_follow_up_steps')
     .update(updatePayload)
@@ -214,4 +250,14 @@ export async function updateFollowUpStep(
   }
 
   return data as OrderFollowUpStep;
+}
+
+export async function fetchFollowUpStepById(stepId: string): Promise<OrderFollowUpStep | null> {
+  const { data, error } = await supabase
+    .from('order_follow_up_steps')
+    .select('*')
+    .eq('id', stepId)
+    .maybeSingle();
+  if (error) throw error;
+  return (data as OrderFollowUpStep | null) ?? null;
 }

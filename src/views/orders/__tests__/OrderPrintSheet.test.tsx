@@ -221,4 +221,35 @@ describe('OrderPrintSheet', () => {
     expect(screen.getByText(/50ml — Gold Foil Stamping \(400\)/)).toBeInTheDocument();
     expect(screen.getByText(/100ml — Silk Screen White \(600\)/)).toBeInTheDocument();
   });
+
+  it('handles nullish quantities safely and avoids outer section break-inside-avoid clipping', () => {
+    const order = makeOrder();
+    const partialOrder = {
+      ...order,
+      total_qty: undefined as unknown as number,
+      batch_details: [
+        {
+          ...order.batch_details![0],
+          total_qty: undefined as unknown as number,
+          variants: [{ variant: '100ml', qty: undefined as unknown as number }],
+        },
+      ],
+    };
+
+    const { container } = render(
+      <OrderPrintSheet
+        printJob={{ mode: 'combined', order: partialOrder }}
+        suppliers={SUPPLIERS}
+        items={ITEMS}
+      />
+    );
+
+    expect(screen.getByText('100ml: 0')).toBeInTheDocument();
+    const sectionHeader = screen.getByText('1. Bottles & Bottle Finish');
+    const headerBar = sectionHeader.parentElement;
+    const outerSection = headerBar?.parentElement;
+    expect(headerBar).toHaveClass('break-inside-avoid');
+    expect(outerSection).not.toHaveClass('break-inside-avoid');
+    expect(container.querySelector('[data-print-sheet]')).toBeInTheDocument();
+  });
 });

@@ -366,4 +366,95 @@ describe('Printing single-row UI & PrintingDetailsEditor', () => {
       screen.getByText(/Enter a valid whole number quantity/i)
     ).toBeInTheDocument();
   });
+
+  it('shows inline error on failed save and does not re-submit the failed payload on unmount', async () => {
+    const onFieldChange = vi.fn().mockResolvedValue(false);
+    const alloc = makePrintingAlloc();
+    const { unmount } = render(
+      <BomAllocationList
+        allocations={[alloc]}
+        allAllocations={[alloc]}
+        order={makeOrder()}
+        items={ITEMS}
+        suppliers={SUPPLIERS}
+        today="2026-12-08"
+        isDesktopLayout={true}
+        canEditOrders={true}
+        canAllocateStockBom={true}
+        canReverseAllocation={true}
+        canAccessItems={true}
+        isArchived={false}
+        duplicatingAllocId={null}
+        onFieldChange={onFieldChange}
+        onDuplicateRow={vi.fn()}
+        onDeleteRow={vi.fn()}
+        onInitiateReceive={vi.fn()}
+        onOpenCustomReceive={vi.fn()}
+        onRevertAllocation={vi.fn()}
+        onOpenNewSkuModal={vi.fn()}
+      />
+    );
+
+    const bottleInput = screen.getByLabelText('Printing bottle name 1') as HTMLInputElement;
+    fireEvent.focus(bottleInput);
+    fireEvent.change(bottleInput, { target: { value: '100ml Clear Glass' } });
+    fireEvent.blur(bottleInput, { relatedTarget: null });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Save failed — please retry or check database migrations/i)).toBeInTheDocument();
+    });
+    expect(bottleInput.value).toBe('100ml Clear Glass');
+    expect(onFieldChange).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(onFieldChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks Mark Done and shows validation error when any printing line has text without valid quantity', () => {
+    const onInitiateReceive = vi.fn();
+    const alloc = makePrintingAlloc({
+      printing_details: [
+        {
+          bottle_name: '100ml Clear Glass',
+          variants: [{ variant_name: '100ml', process: 'Gold Foil Stamping', qty: 1000 }],
+        },
+      ],
+    });
+
+    render(
+      <BomAllocationList
+        allocations={[alloc]}
+        allAllocations={[alloc]}
+        order={makeOrder({ material_allocations: [alloc] })}
+        items={ITEMS}
+        suppliers={SUPPLIERS}
+        today="2026-12-08"
+        isDesktopLayout={true}
+        canEditOrders={true}
+        canAllocateStockBom={true}
+        canReverseAllocation={true}
+        canAccessItems={true}
+        isArchived={false}
+        duplicatingAllocId={null}
+        onFieldChange={vi.fn().mockResolvedValue(true)}
+        onDuplicateRow={vi.fn()}
+        onDeleteRow={vi.fn()}
+        onInitiateReceive={onInitiateReceive}
+        onOpenCustomReceive={vi.fn()}
+        onRevertAllocation={vi.fn()}
+        onOpenNewSkuModal={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getAllByLabelText('Add bottle')[0]);
+    const bottle2 = screen.getByLabelText('Printing bottle name 2');
+    fireEvent.focus(bottle2);
+    fireEvent.change(bottle2, { target: { value: '50ml Amber Glass' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Mark Done/i }));
+
+    expect(onInitiateReceive).not.toHaveBeenCalled();
+    expect(screen.getByText(/Enter a valid whole number quantity/i)).toBeInTheDocument();
+    expect(screen.getByText('Fix incomplete printing line')).toBeInTheDocument();
+  });
 });

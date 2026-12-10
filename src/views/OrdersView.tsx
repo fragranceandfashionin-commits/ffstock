@@ -38,6 +38,8 @@ import { EditOrderModal } from './orders/EditOrderModal';
 import { QuickClientModal } from './orders/QuickClientModal';
 import { OrderLifecycleModals } from './orders/OrderLifecycleModals';
 import {
+  buildSkuOptionsByCategoryMap,
+  buildSupplierOptions,
   commitVariantTokens,
   hasPendingBottles,
   isServiceComponent,
@@ -116,6 +118,7 @@ export function OrdersView({
     suppliers,
     items,
     stages,
+    schemaReadiness,
     loading,
     refreshing = false,
     error,
@@ -131,6 +134,7 @@ export function OrdersView({
     receiveModalTarget,
     setReceiveModalTarget,
     loadData,
+    flushPendingFieldSaves,
     registerCreatedItems,
     handleStepStatusChange,
     handleStepMessageSave,
@@ -158,7 +162,18 @@ export function OrdersView({
     toggleOrderExpand,
     expandOrders,
     collapseAllOrders,
+    ordersRef: hookOrdersRef,
+    printingTrackByAllocRef: hookPrintingTrackRef,
   } = useUnifiedOrdersData(initialOrderId);
+
+  const fallbackOrdersRef = useRef(orders);
+  fallbackOrdersRef.current = orders;
+  const resolvedOrdersRef = hookOrdersRef ?? fallbackOrdersRef;
+
+  const fallbackPrintingTrackRef = useRef(
+    new Map<string, { inFlight: string | null; failed: string | null }>()
+  );
+  const resolvedPrintingTrackRef = hookPrintingTrackRef ?? fallbackPrintingTrackRef;
 
   // Active sub-workspace mode & lifted panel filters
   const [activeMode, setActiveMode] = useState<OrdersWorkspaceMode>(
@@ -404,9 +419,24 @@ export function OrdersView({
     }
   }, [statusFilter, hasCompletedLoaded, hasCancelledLoaded]);
 
-  const triggerPrint = useCallback((job: OrderPrintJob) => {
-    setPrintJob(job);
-  }, []);
+  const triggerPrint = useCallback(
+    async (job: OrderPrintJob) => {
+      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+      await flushPendingFieldSaves?.();
+      setPrintJob(job);
+    },
+    [flushPendingFieldSaves]
+  );
+
+  const resolvedPrintJob = useMemo<OrderPrintJob | null>(() => {
+    if (!printJob) return null;
+    if (printJob.mode === 'vendor_pending') return printJob;
+    const latestOrder = orders.find((o) => o.id === printJob.order.id) ?? printJob.order;
+    return { mode: printJob.mode, order: latestOrder };
+  }, [printJob, orders]);
 
   const clearFocusIsolation = useCallback(() => {
     setFocusedOrderId(null);
@@ -520,7 +550,7 @@ export function OrdersView({
 
   const requestDeleteBatchDetail = useCallback(
     (orderId: string, batchDetailId: string): Promise<boolean> => {
-      const targetOrder = orders.find((o) => o.id === orderId);
+      const targetOrder = resolvedOrdersRef.current.find((o) => o.id === orderId);
       const targetBatch = targetOrder?.batch_details?.find((b) => b.id === batchDetailId);
       return new Promise((resolve) => {
         setDeleteBatchTarget({
@@ -532,7 +562,48 @@ export function OrdersView({
         });
       });
     },
-    [orders]
+    [resolvedOrdersRef]
+  );
+
+  const handleCardInitiateReceive = useCallback(
+    (
+      alloc: MaterialAllocation,
+      order: UnifiedProductionOrder,
+      drafts?: AllocationDraftOverride
+    ) => {
+      handleRequestReceive(alloc, order, drafts, 'initiate');
+    },
+    [handleRequestReceive]
+  );
+
+  const handleCardOpenCustomReceive = useCallback(
+    (
+      alloc: MaterialAllocation,
+      order: UnifiedProductionOrder,
+      drafts?: AllocationDraftOverride
+    ) => {
+      handleRequestReceive(alloc, order, drafts, 'custom');
+    },
+    [handleRequestReceive]
+  );
+
+  const handleCardRevertAllocation = useCallback(
+    (alloc: MaterialAllocation, orderStatus: UnifiedProductionOrder['status']) => {
+      const matchingOrder = resolvedOrdersRef.current.find((o) => o.id === alloc.order_id);
+      setRevertModalTarget({
+        alloc,
+        orderStatus,
+        orderNo: matchingOrder?.order_no,
+      });
+    },
+    [resolvedOrdersRef]
+  );
+
+  const handleCardPrintOrder = useCallback(
+    (targetOrder: UnifiedProductionOrder, mode: 'job_card' | 'follow_up' | 'combined') => {
+      void triggerPrint({ mode, order: targetOrder });
+    },
+    [triggerPrint]
   );
 
   const handleCopySummary = useCallback(
@@ -547,7 +618,16 @@ export function OrdersView({
     [toast]
   );
 
-  const today = getTodayDateString();
+  const today = useMemo(() => getTodayDateString(), []);
+  const canAccessItems = canAccessView('items');
+  const precomputedSupplierOptions = useMemo(
+    () => buildSupplierOptions(suppliers),
+    [suppliers]
+  );
+  const precomputedSkuOptionsByCategory = useMemo(
+    () => buildSkuOptionsByCategoryMap(items),
+    [items]
+  );
   const normalizedStages = useMemo(
     () =>
       normalizeFollowUpItems(stages).sort((a, b) => {
@@ -673,7 +753,6 @@ export function OrdersView({
         setBatchClientId(initialClientId);
       }
     }
-    const today = getTodayDateString();
     if (batchItems.length === 0) {
       setBatchItems([createEmptyBatchItem()]);
     } else if (
@@ -735,7 +814,7 @@ export function OrdersView({
     }
   };
 
-  const openEditOrderModal = (order: UnifiedProductionOrder) => {
+  const openEditOrderModal = useCallback((order: UnifiedProductionOrder) => {
     setEditModalOrder(order);
     setEditProductName(order.product_name);
     setEditTotalQty(order.total_qty > 0 ? order.total_qty : 1);
@@ -747,7 +826,7 @@ export function OrdersView({
     setEditVariantInput('');
     setEditNotes(order.notes || '');
     setEditSyncPendingBomQty(false);
-  };
+  }, []);
 
   const handleSaveEditOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1160,6 +1239,59 @@ export function OrdersView({
           </div>
         )}
 
+        {!loading &&
+          !error &&
+          (schemaReadiness?.missingPrintingDetails ||
+            schemaReadiness?.missingOrderDate ||
+            (!missingStickerStagesInDb && schemaReadiness?.missingBatchDetails)) && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-950 shadow-2xs"
+            >
+              <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-bold">
+                  Database Migration Required for Printing Details &amp; Order Dates
+                </p>
+                <p className="text-rose-900">
+                  Your connected Supabase database is missing required schema updates (
+                  {[
+                    schemaReadiness?.missingBatchDetails && !missingStickerStagesInDb
+                      ? 'Batch Details table'
+                      : null,
+                    schemaReadiness?.missingPrintingDetails
+                      ? 'Structured Printing Details column'
+                      : null,
+                    schemaReadiness?.missingOrderDate ? 'Order Date column & RPC' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+                  ). Run{' '}
+                  {[
+                    schemaReadiness?.missingBatchDetails && !missingStickerStagesInDb
+                      ? '20261208000000_update_order_sections_and_batch_details.sql'
+                      : null,
+                    schemaReadiness?.missingPrintingDetails
+                      ? '20261209000000_add_printing_details_to_allocations.sql'
+                      : null,
+                    schemaReadiness?.missingOrderDate
+                      ? '20261210000000_add_order_date_and_mandatory_due_date.sql'
+                      : null,
+                    '20261210120000_fix_orders_printing_and_date_constraints.sql',
+                  ]
+                    .filter(Boolean)
+                    .map((file, idx, arr) => (
+                      <span key={file}>
+                        <code className="font-mono bg-rose-100 px-1 py-0.5 rounded">{file}</code>
+                        {idx < arr.length - 1 ? ', ' : ''}
+                      </span>
+                    ))}{' '}
+                  in Supabase SQL Editor before editing Printing rows or creating orders.
+                </p>
+              </div>
+            </div>
+          )}
+
         {/* Workspace Mode Body */}
         {loading ? (
           <TableSkeleton rows={6} cols={5} />
@@ -1462,7 +1594,12 @@ export function OrdersView({
                     canEditFollowUps={canEditFollowUps}
                     canAllocateStockBom={canAllocateStockBom}
                     canReverseAllocation={canReverseAllocation}
+                    canAccessItems={canAccessItems}
                     canAccessView={canAccessView}
+                    today={today}
+                    sharedPrintingTrackRef={resolvedPrintingTrackRef}
+                    precomputedSupplierOptions={precomputedSupplierOptions}
+                    precomputedSkuOptionsByCategory={precomputedSkuOptionsByCategory}
                     duplicatingAllocId={duplicatingAllocId}
                     onToggleExpand={toggleOrderExpand}
                     onViewChange={onViewChange}
@@ -1475,24 +1612,12 @@ export function OrdersView({
                     onAddBatchDetail={handleAddBatchDetail}
                     onUpdateBatchDetail={handleUpdateBatchDetail}
                     onDeleteBatchDetail={requestDeleteBatchDetail}
-                    onInitiateReceive={(alloc, ord, drafts) =>
-                      handleRequestReceive(alloc, ord, drafts, 'initiate')
-                    }
-                    onOpenCustomReceive={(alloc, ord, drafts) =>
-                      handleRequestReceive(alloc, ord, drafts, 'custom')
-                    }
-                    onRevertAllocation={(alloc, status) =>
-                      setRevertModalTarget({
-                        alloc,
-                        orderStatus: status,
-                        orderNo: order.order_no,
-                      })
-                    }
+                    onInitiateReceive={handleCardInitiateReceive}
+                    onOpenCustomReceive={handleCardOpenCustomReceive}
+                    onRevertAllocation={handleCardRevertAllocation}
                     onOpenNewSkuModal={setSkuTargetAllocation}
                     onCopySummary={handleCopySummary}
-                    onPrintOrder={(targetOrder, mode) =>
-                      triggerPrint({ mode, order: targetOrder })
-                    }
+                    onPrintOrder={handleCardPrintOrder}
                     onInitFollowUpSteps={handleInitFollowUpSteps}
                     missingStickerStagesInDb={missingStickerStagesInDb}
                     onJumpToCategory={handleJumpToCategory}
@@ -1675,7 +1800,7 @@ export function OrdersView({
       </div>
 
       {/* Sibling Print Sheet (Outside print:hidden wrapper) */}
-      <OrderPrintSheet printJob={printJob} suppliers={suppliers} items={items} />
+      <OrderPrintSheet printJob={resolvedPrintJob} suppliers={suppliers} items={items} />
     </>
   );
 }

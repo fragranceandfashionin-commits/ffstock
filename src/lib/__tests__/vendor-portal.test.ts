@@ -190,7 +190,7 @@ describe('vendor-portal query functions', () => {
       });
       expect(res).toEqual(mockResponse);
       expect(invalidateCache).toHaveBeenCalledWith('batches');
-      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).not.toHaveBeenCalledWith('clients');
       expect(invalidateCache).toHaveBeenCalledWith('item_stock_receipts');
       expect(invalidateCache).toHaveBeenCalledWith('location_stock');
     });
@@ -208,7 +208,7 @@ describe('vendor-portal query functions', () => {
       });
       expect(res).toEqual(mockResponse);
       expect(invalidateCache).toHaveBeenCalledWith('batches');
-      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).not.toHaveBeenCalledWith('clients');
       expect(invalidateCache).toHaveBeenCalledWith('item_stock_receipts');
       expect(invalidateCache).toHaveBeenCalledWith('location_stock');
     });
@@ -242,14 +242,14 @@ describe('vendor-portal query functions', () => {
       });
       expect(res).toEqual(mockRpcResponse);
       expect(invalidateCache).toHaveBeenCalledWith('batches');
-      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).not.toHaveBeenCalledWith('clients');
       expect(invalidateCache).toHaveBeenCalledWith('item_stock_receipts');
       expect(invalidateCache).toHaveBeenCalledWith('location_stock');
     });
   });
 
   describe('cancelProductionOrder & reopenProductionOrder', () => {
-    it('cancels an order and clears completed_at while invalidating clients cache', async () => {
+    it('cancels an order and clears completed_at without invalidating clients cache', async () => {
       const mockCancelled = { id: 'ord-1', status: 'cancelled', completed_at: null };
       const chain: any = {};
       chain.update = vi.fn().mockReturnValue(chain);
@@ -263,11 +263,11 @@ describe('vendor-portal query functions', () => {
       expect(supabase.from).toHaveBeenCalledWith('production_orders');
       expect(chain.update).toHaveBeenCalledWith({ status: 'cancelled', completed_at: null });
       expect(chain.eq).toHaveBeenCalledWith('id', 'ord-1');
-      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).not.toHaveBeenCalledWith('clients');
       expect(res).toEqual(mockCancelled);
     });
 
-    it('reopens an order via reopen_production_order_rpc and invalidates clients cache', async () => {
+    it('reopens an order via reopen_production_order_rpc without invalidating clients cache', async () => {
       const mockReopened = { id: 'ord-1', status: 'planning', completed_at: null };
       (supabase.rpc as any).mockResolvedValueOnce({ data: mockReopened, error: null });
 
@@ -276,7 +276,7 @@ describe('vendor-portal query functions', () => {
       expect(supabase.rpc).toHaveBeenCalledWith('reopen_production_order_rpc', {
         p_order_id: 'ord-1',
       });
-      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).not.toHaveBeenCalledWith('clients');
       expect(res).toEqual(mockReopened);
     });
   });
@@ -298,7 +298,7 @@ describe('vendor-portal query functions', () => {
       });
       expect(res).toEqual(mockRpcResponse);
       expect(invalidateCache).toHaveBeenCalledWith('batches');
-      expect(invalidateCache).toHaveBeenCalledWith('clients');
+      expect(invalidateCache).not.toHaveBeenCalledWith('clients');
       expect(invalidateCache).toHaveBeenCalledWith('item_stock_receipts');
       expect(invalidateCache).toHaveBeenCalledWith('location_stock');
     });
@@ -395,6 +395,25 @@ describe('vendor-portal query functions', () => {
       expect(allocChain.update).toHaveBeenCalledWith({ qty: 1200 });
       expect(allocChain.eq).toHaveBeenNthCalledWith(1, 'order_id', 'ord-1');
       expect(allocChain.eq).toHaveBeenNthCalledWith(2, 'status', 'pending');
+    });
+
+    it('validates partial updates where only due_date or order_date is provided', async () => {
+      const selectChain: any = {};
+      selectChain.select = vi.fn().mockReturnValue(selectChain);
+      selectChain.eq = vi.fn().mockReturnValue(selectChain);
+      selectChain.maybeSingle = vi.fn().mockResolvedValue({
+        data: { order_date: '2026-12-10', due_date: '2026-12-12' },
+        error: null,
+      });
+      (supabase.from as any).mockReturnValue(selectChain);
+
+      await expect(
+        vendorPortal.updateProductionOrder('ord-1', { due_date: '2026-12-09' })
+      ).rejects.toThrow('Target due date cannot be earlier than order date.');
+
+      await expect(
+        vendorPortal.updateProductionOrder('ord-1', { order_date: '2026-12-15' })
+      ).rejects.toThrow('Target due date cannot be earlier than order date.');
     });
   });
 

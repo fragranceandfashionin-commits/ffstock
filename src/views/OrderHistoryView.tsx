@@ -140,20 +140,28 @@ export function OrderHistoryView({
     loadData();
   }, [loadData]);
 
-  // Real-time synchronization
+  // Real-time synchronization (debounced)
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const debouncedReload = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void loadData(true);
+      }, 500);
+    };
+
     const channel = supabase
       .channel('order_history_realtime')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'production_orders' },
-        () => {
-          loadData(true);
-        }
+        debouncedReload
       )
       .subscribe();
 
     return () => {
+      if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
   }, [loadData]);
@@ -879,7 +887,7 @@ export function OrderHistoryView({
                                     #{idx + 1} {bd.fragrance_name}
                                   </span>
                                   <span className="font-mono font-bold text-indigo-700">
-                                    {bd.total_qty.toLocaleString()} units
+                                    {(bd.total_qty ?? 0).toLocaleString()} units
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-slate-600">
@@ -892,7 +900,7 @@ export function OrderHistoryView({
                                       className="inline-flex items-center gap-1 rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[11px] font-mono text-slate-700"
                                     >
                                       <span>{v.variant}:</span>
-                                      <strong className="text-slate-900">{v.qty.toLocaleString()}</strong>
+                                      <strong className="text-slate-900">{(v.qty ?? 0).toLocaleString()}</strong>
                                     </span>
                                   ))}
                                 </div>
@@ -1021,7 +1029,7 @@ export function OrderHistoryView({
               <p className="font-bold text-base text-slate-900">{printOrder.product_name}</p>
               <p className="text-xs font-semibold text-slate-800">
                 Units Produced:{' '}
-                <span className="font-mono">{printOrder.total_qty.toLocaleString()}</span>
+                <span className="font-mono">{(printOrder.total_qty ?? 0).toLocaleString()}</span>
               </p>
             </div>
           </div>
@@ -1052,7 +1060,7 @@ export function OrderHistoryView({
                     {alloc.source}
                   </td>
                   <td className="p-2 border-r border-slate-200 text-center font-mono">
-                    {(alloc.qty_received ?? alloc.qty ?? printOrder.total_qty).toLocaleString()}
+                    {(alloc.qty_received ?? alloc.qty ?? printOrder.total_qty ?? 0).toLocaleString()}
                   </td>
                   <td className="p-2 border-r border-slate-200">
                     {formatPrintingSummary(alloc.printing_details) ||
@@ -1096,11 +1104,11 @@ export function OrderHistoryView({
                       </td>
                       <td className="p-2 border-r border-slate-200 font-mono text-[11px]">
                         {(bd.variants ?? [])
-                          .map((v) => `${v.variant}: ${v.qty.toLocaleString()}`)
+                          .map((v) => `${v.variant}: ${(v.qty ?? 0).toLocaleString()}`)
                           .join(' | ')}
                       </td>
                       <td className="p-2 text-center font-mono font-bold">
-                        {bd.total_qty.toLocaleString()}
+                        {(bd.total_qty ?? 0).toLocaleString()}
                       </td>
                     </tr>
                   ))}

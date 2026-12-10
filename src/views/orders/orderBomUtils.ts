@@ -1,5 +1,6 @@
+import type { SearchSelectOption } from '@/components/ui';
 import { ITEM_CATEGORIES } from '@/lib/constants';
-import type { MaterialAllocation, PrintingBottleEntry, PrintingVariantEntry } from '@/lib/types/database';
+import type { Item, MaterialAllocation, PrintingBottleEntry, PrintingVariantEntry, Supplier } from '@/lib/types/database';
 import { isValidIsoDateString } from '@/lib/utils';
 
 export const PRESET_SIZES = ['30ml', '50ml', '100ml', '200ml'] as const;
@@ -181,6 +182,57 @@ export function groupItemsByCategory<T extends { category?: string | null }>(
     }
   }
   return { expectedCategory, suggested, others };
+}
+
+/**
+ * Builds memoizable CompactSearchSelect SKU options grouped by suggested category.
+ */
+export function buildSkuOptionsForComponent(
+  items: Item[],
+  componentOrCategory: string
+): SearchSelectOption[] {
+  const { expectedCategory, suggested, others } = groupItemsByCategory(items, componentOrCategory);
+  const formatSku = (i: Item, group?: string): SearchSelectOption => ({
+    value: i.id,
+    label: `${i.name}${i.color ? ` [${i.color}]` : ''}`,
+    sublabel: i.category || 'General',
+    group,
+    title: `${i.name}${i.color ? ` [${i.color}]` : ''} (${i.category || 'General'})`,
+  });
+  if (suggested.length === 0) {
+    return items.map((i) => formatSku(i));
+  }
+  return [
+    ...suggested.map((i) => formatSku(i, `Suggested (${expectedCategory})`)),
+    ...others.map((i) => formatSku(i, 'All Other SKUs')),
+  ];
+}
+
+/**
+ * Precomputes grouped SKU option lists for every known item category plus 'Other'.
+ */
+export function buildSkuOptionsByCategoryMap(items: Item[]): Map<string, SearchSelectOption[]> {
+  const map = new Map<string, SearchSelectOption[]>();
+  const categories = new Set<string>([...ITEM_CATEGORIES, 'Other']);
+  for (const cat of categories) {
+    const resolved = getCategoryForComponent(cat);
+    if (!map.has(resolved)) {
+      map.set(resolved, buildSkuOptionsForComponent(items, resolved));
+    }
+  }
+  return map;
+}
+
+/**
+ * Builds memoizable CompactSearchSelect supplier options.
+ */
+export function buildSupplierOptions(suppliers: Supplier[]): SearchSelectOption[] {
+  return suppliers.map((s) => ({
+    value: s.id,
+    label: s.name,
+    sublabel: s.contact || s.phone || undefined,
+    title: s.contact ? `${s.name} (${s.contact})` : s.name,
+  }));
 }
 
 /**

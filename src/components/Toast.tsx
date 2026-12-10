@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useMemo } from 'react';
 import { CheckCircle2, AlertTriangle, AlertCircle, Info, X } from 'lucide-react';
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
@@ -18,13 +18,21 @@ export type ToastMessage = {
 };
 
 type ToastContextValue = {
-  toasts: ToastMessage[];
   showToast: (message: string, type?: ToastType, title?: string, duration?: number, action?: ToastAction) => void;
   success: (message: string, titleOrAction?: string | { action?: ToastAction }, action?: ToastAction) => void;
   error: (message: string, title?: string) => void;
   info: (message: string, title?: string) => void;
   warning: (message: string, title?: string) => void;
   removeToast: (id: string) => void;
+};
+
+const NOOP_TOAST: ToastContextValue = {
+  showToast: () => {},
+  success: () => {},
+  error: () => {},
+  info: () => {},
+  warning: () => {},
+  removeToast: () => {},
 };
 
 const ToastContext = createContext<ToastContextValue | null>(null);
@@ -66,27 +74,23 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const info = useCallback((msg: string, title?: string) => showToast(msg, 'info', title), [showToast]);
   const warning = useCallback((msg: string, title?: string) => showToast(msg, 'warning', title, 7000), [showToast]);
 
+  const contextValue = useMemo<ToastContextValue>(
+    () => ({ showToast, success, error, info, warning, removeToast }),
+    [showToast, success, error, info, warning, removeToast]
+  );
+
   return (
-    <ToastContext.Provider value={{ toasts, showToast, success, error, info, warning, removeToast }}>
+    <ToastContext.Provider value={contextValue}>
       {children}
       <ToastContainer toasts={toasts} onRemove={removeToast} />
     </ToastContext.Provider>
   );
 }
 
-export function useToast() {
+export function useToast(): ToastContextValue {
   const ctx = useContext(ToastContext);
   if (!ctx) {
-    // Fallback safe no-op if used outside provider
-    return {
-      toasts: [],
-      showToast: () => {},
-      success: () => {},
-      error: () => {},
-      info: () => {},
-      warning: () => {},
-      removeToast: () => {},
-    };
+    return NOOP_TOAST;
   }
   return ctx;
 }

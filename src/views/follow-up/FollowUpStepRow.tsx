@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, XCircle, Clock, Save, Check } from 'lucide-react';
 import { classNames, formatDate } from '@/lib/utils';
 import type { FollowUpPartyType, FollowUpStatus, OrderFollowUpStep } from '@/lib/types/database';
 
 export type FollowUpStepRowProps = {
   step: OrderFollowUpStep;
+  orderId?: string;
   isReadOnly: boolean;
-  onStatusChange: (stepId: string, nextStatus: FollowUpStatus) => void;
-  onMessageSave: (stepId: string, nextMessage: string) => Promise<boolean>;
+  onStatusChange: (stepId: string, nextStatus: FollowUpStatus, orderId?: string) => void;
+  onMessageSave: (stepId: string, nextMessage: string, orderId?: string) => Promise<boolean>;
 };
 
 const PARTY_BADGES: Record<FollowUpPartyType, { label: string; cls: string }> = {
@@ -58,8 +59,9 @@ const STATUS_OPTIONS: Array<{
   },
 ];
 
-export function FollowUpStepRow({
+export const FollowUpStepRow = memo(function FollowUpStepRow({
   step,
+  orderId,
   isReadOnly,
   onStatusChange,
   onMessageSave,
@@ -70,12 +72,30 @@ export function FollowUpStepRow({
   const [savingMessage, setSavingMessage] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
 
+  const isMountedRef = useRef(true);
   const lastSyncedSavedRef = useRef(savedMessage);
   const skipNextBlurSaveRef = useRef(false);
   const savedBadgeTimerRef = useRef<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const isDirty = draftMessage !== lastSyncedSavedRef.current;
+
+  const latestDraftRef = useRef({
+    draftMessage,
+    savedMessage,
+    stepId: step.id,
+    orderId,
+    isReadOnly,
+    onMessageSave,
+  });
+  latestDraftRef.current = {
+    draftMessage,
+    savedMessage,
+    stepId: step.id,
+    orderId,
+    isReadOnly,
+    onMessageSave,
+  };
 
   useEffect(() => {
     if (!isFocused && !isDirty && savedMessage !== lastSyncedSavedRef.current) {
@@ -85,9 +105,22 @@ export function FollowUpStepRow({
   }, [savedMessage, isFocused, isDirty]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (savedBadgeTimerRef.current !== null) {
         window.clearTimeout(savedBadgeTimerRef.current);
+      }
+      const cur = latestDraftRef.current;
+      if (cur.isReadOnly) return;
+      const trimmed = cur.draftMessage.trim();
+      if (trimmed !== lastSyncedSavedRef.current && trimmed !== cur.savedMessage) {
+        lastSyncedSavedRef.current = trimmed;
+        if (cur.orderId !== undefined) {
+          void cur.onMessageSave(cur.stepId, trimmed, cur.orderId);
+        } else {
+          void cur.onMessageSave(cur.stepId, trimmed);
+        }
       }
     };
   }, []);
@@ -96,34 +129,44 @@ export function FollowUpStepRow({
     if (isReadOnly || savingMessage) return;
 
     const trimmed = draftMessage.trim();
-    if (trimmed === savedMessage) {
+    if (trimmed === lastSyncedSavedRef.current && trimmed === savedMessage) {
       if (draftMessage !== savedMessage) {
         setDraftMessage(savedMessage);
       }
-      lastSyncedSavedRef.current = savedMessage;
       return;
     }
 
+    const prevSynced = lastSyncedSavedRef.current;
+    lastSyncedSavedRef.current = trimmed;
+    setDraftMessage(trimmed);
     setSavingMessage(true);
-    const ok = await onMessageSave(step.id, trimmed);
+    const ok =
+      orderId !== undefined
+        ? await onMessageSave(step.id, trimmed, orderId)
+        : await onMessageSave(step.id, trimmed);
+    if (!isMountedRef.current) return;
     setSavingMessage(false);
 
     if (ok) {
-      lastSyncedSavedRef.current = trimmed;
-      setDraftMessage(trimmed);
       setJustSaved(true);
       if (savedBadgeTimerRef.current !== null) {
         window.clearTimeout(savedBadgeTimerRef.current);
       }
       savedBadgeTimerRef.current = window.setTimeout(() => {
-        setJustSaved(false);
+        if (isMountedRef.current) setJustSaved(false);
       }, 1800);
+    } else {
+      lastSyncedSavedRef.current = prevSynced;
     }
   };
 
   const handleStatusClick = (nextStatus: FollowUpStatus) => {
     if (isReadOnly || step.status === nextStatus) return;
-    onStatusChange(step.id, nextStatus);
+    if (orderId !== undefined) {
+      onStatusChange(step.id, nextStatus, orderId);
+    } else {
+      onStatusChange(step.id, nextStatus);
+    }
   };
 
   const partyBadge = PARTY_BADGES[step.party_type] ?? PARTY_BADGES.internal;
@@ -276,4 +319,4 @@ export function FollowUpStepRow({
       </div>
     </div>
   );
-}
+});

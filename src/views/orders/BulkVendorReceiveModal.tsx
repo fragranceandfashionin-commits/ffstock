@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Plus } from 'lucide-react';
 import { Button, CompactSearchSelect, Modal, type SearchSelectOption } from '@/components/ui';
 import { useToast } from '@/components/Toast';
@@ -39,9 +39,18 @@ export function BulkVendorReceiveModal({
   const [location, setLocation] = useState('Raw Stock Bay A');
   const [submitting, setSubmitting] = useState(false);
   const [skuCreateTarget, setSkuCreateTarget] = useState<MaterialAllocationWithVendorRelations | null>(null);
+  const lastTargetKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!target) return;
+    if (!target) {
+      lastTargetKeyRef.current = null;
+      return;
+    }
+    const targetKey = `${target.vendor.id}:${target.items.map((i) => i.id).join(',')}`;
+    if (lastTargetKeyRef.current === targetKey) {
+      return;
+    }
+    lastTargetKeyRef.current = targetKey;
     const initial: Record<string, string> = {};
     for (const item of target.items) {
       if (item.stock_item_id) {

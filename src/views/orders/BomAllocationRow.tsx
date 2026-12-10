@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -19,11 +19,12 @@ import type {
   UnifiedProductionOrder,
 } from '@/lib/types/database';
 import { classNames, getTodayDateString } from '@/lib/utils';
-import { PrintingDetailsEditor } from './PrintingDetailsEditor';
+import { PrintingDetailsEditor, type PrintingDraftReadResult } from './PrintingDetailsEditor';
 import {
+  buildSkuOptionsForComponent,
+  buildSupplierOptions,
   getCategoryForComponent,
   getSpecPlaceholderForComponent,
-  groupItemsByCategory,
   isAllocationDeletable,
   isPrintingComponent,
   isServiceComponent,
@@ -72,9 +73,12 @@ export type BomAllocationRowProps = {
     initialName: string;
   }) => void;
   onNavigateToBatch: (batchNo: string) => void;
+  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, { inFlight: string | null; failed: string | null }>>;
+  supplierOptionsOverride?: SearchSelectOption[];
+  skuOptionsOverride?: SearchSelectOption[];
 };
 
-export function BomAllocationRow({
+export const BomAllocationRow = memo(function BomAllocationRow({
   index,
   alloc,
   allAllocations,
@@ -98,6 +102,9 @@ export function BomAllocationRow({
   onRevertAllocation,
   onOpenNewSkuModal,
   onNavigateToBatch,
+  sharedPrintingTrackRef,
+  supplierOptionsOverride,
+  skuOptionsOverride,
 }: BomAllocationRowProps) {
   const isReceived = alloc.status === 'received';
   const isReadOnly = !canEditOrders || isArchived;
@@ -106,7 +113,7 @@ export function BomAllocationRow({
   const isPrintingRow = isPrintingComponent(alloc.component_name);
   const assignedItem = items.find((i) => i.id === alloc.stock_item_id);
   const effectiveToday = today ?? getTodayDateString();
-  const printingDraftGetterRef = useRef<(() => PrintingBottleEntry[] | undefined) | null>(null);
+  const printingDraftGetterRef = useRef<(() => PrintingDraftReadResult) | null>(null);
 
   // Draft-isolated state for qty, description, timeline, location
   const savedQtyStr = String(alloc.qty && alloc.qty > 0 ? alloc.qty : order.total_qty || 1);
@@ -262,8 +269,9 @@ export function BomAllocationRow({
     }
   }, [savedLocation, draftLocation]);
 
-  const getCurrentDrafts = (): AllocationDraftOverride => {
-    const printingDraft = isPrintingRow ? printingDraftGetterRef.current?.() : undefined;
+  const buildDraftsOverride = (
+    printingDraft: PrintingBottleEntry[] | undefined
+  ): AllocationDraftOverride => {
     const printingSum = printingDraft ? sumPrintingDetailsQty(printingDraft) : 0;
     const parsedQty = parseInt(draftQty, 10);
     return {
@@ -273,6 +281,31 @@ export function BomAllocationRow({
       timeline: draftTimeline || null,
       location: draftLocation.trim() || 'Raw Stock Bay A',
     };
+  };
+
+  const handleReceiveAction = (mode: 'initiate' | 'custom') => {
+    if (isReadOnly) {
+      if (mode === 'initiate') onInitiateReceive(alloc, order, undefined);
+      else onOpenCustomReceive(alloc, order, undefined);
+      return;
+    }
+
+    let printingDraft: PrintingBottleEntry[] | undefined;
+    if (isPrintingRow && printingDraftGetterRef.current) {
+      const draftRes = printingDraftGetterRef.current();
+      if (!draftRes.valid) {
+        flashError('Fix incomplete printing line');
+        return;
+      }
+      printingDraft = draftRes.entries;
+    }
+
+    const drafts = buildDraftsOverride(printingDraft);
+    if (mode === 'initiate') {
+      onInitiateReceive(alloc, order, drafts);
+    } else {
+      onOpenCustomReceive(alloc, order, drafts);
+    }
   };
 
   const commitField = async (
@@ -303,15 +336,15 @@ export function BomAllocationRow({
       lastSyncedRef.current.qty = savedQtyStr;
       return;
     }
-    if (val !== alloc.qty) {
+    const nextStr = String(val);
+    if (nextStr !== lastSyncedRef.current.qty || val !== alloc.qty) {
       const prevSynced = lastSyncedRef.current.qty;
+      lastSyncedRef.current.qty = nextStr;
+      setDraftQty(nextStr);
       const ok = await commitField('qty', val);
-      if (ok) {
-        lastSyncedRef.current.qty = String(val);
-        setDraftQty(String(val));
-      } else {
+      if (!ok) {
         lastSyncedRef.current.qty = prevSynced;
-        setDraftQty(savedQtyStr);
+        if (isMountedRef.current) setDraftQty(savedQtyStr);
       }
     }
   };
@@ -320,15 +353,14 @@ export function BomAllocationRow({
     focusedFieldRef.current = null;
     if (isReadOnly) return;
     const trimmed = draftDesc.trim();
-    if (trimmed !== (alloc.description ?? '')) {
+    if (trimmed !== lastSyncedRef.current.desc || trimmed !== (alloc.description ?? '')) {
       const prevSynced = lastSyncedRef.current.desc;
+      lastSyncedRef.current.desc = trimmed;
       setDraftDesc(trimmed);
       const ok = await commitField('description', trimmed || null);
-      if (ok) {
-        lastSyncedRef.current.desc = trimmed;
-      } else {
+      if (!ok) {
         lastSyncedRef.current.desc = prevSynced;
-        setDraftDesc(savedDesc);
+        if (isMountedRef.current) setDraftDesc(savedDesc);
       }
     }
   };
@@ -338,12 +370,11 @@ export function BomAllocationRow({
     if (val !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(val)) return;
     if (val !== lastSyncedRef.current.timeline || val !== (alloc.timeline ?? '')) {
       const prevSynced = lastSyncedRef.current.timeline;
+      lastSyncedRef.current.timeline = val;
       const ok = await commitField('timeline', val || null);
-      if (ok) {
-        lastSyncedRef.current.timeline = val;
-      } else {
+      if (!ok) {
         lastSyncedRef.current.timeline = prevSynced;
-        setDraftTimeline(savedTimeline);
+        if (isMountedRef.current) setDraftTimeline(savedTimeline);
       }
     }
   };
@@ -356,14 +387,13 @@ export function BomAllocationRow({
     if (normalizedUi !== draftLocation) {
       setDraftLocation(normalizedUi);
     }
-    if (trimmed !== (alloc.location ?? '')) {
+    if (normalizedUi !== lastSyncedRef.current.location || trimmed !== (alloc.location ?? '')) {
       const prevSynced = lastSyncedRef.current.location;
+      lastSyncedRef.current.location = normalizedUi;
       const ok = await commitField('location', trimmed || null);
-      if (ok) {
-        lastSyncedRef.current.location = normalizedUi;
-      } else {
+      if (!ok) {
         lastSyncedRef.current.location = prevSynced;
-        setDraftLocation(savedLocation);
+        if (isMountedRef.current) setDraftLocation(savedLocation);
       }
     }
   };
@@ -552,37 +582,20 @@ export function BomAllocationRow({
     />
   );
 
-  const { expectedCategory, suggested: suggestedSkus, others: otherSkus } = groupItemsByCategory(
-    items,
-    alloc.component_name
+  const skuOptions = useMemo<SearchSelectOption[]>(
+    () => skuOptionsOverride ?? buildSkuOptionsForComponent(items, alloc.component_name),
+    [skuOptionsOverride, items, alloc.component_name]
   );
 
-  const skuOptions = useMemo<SearchSelectOption[]>(() => {
-    const formatSku = (i: Item, group?: string): SearchSelectOption => ({
-      value: i.id,
-      label: `${i.name}${i.color ? ` [${i.color}]` : ''}`,
-      sublabel: i.category || 'General',
-      group,
-      title: `${i.name}${i.color ? ` [${i.color}]` : ''} (${i.category || 'General'})`,
-    });
-    if (suggestedSkus.length === 0) {
-      return items.map((i) => formatSku(i));
-    }
-    return [
-      ...suggestedSkus.map((i) => formatSku(i, `Suggested (${expectedCategory})`)),
-      ...otherSkus.map((i) => formatSku(i, 'All Other SKUs')),
-    ];
-  }, [items, suggestedSkus, otherSkus, expectedCategory]);
-
   const supplierOptions = useMemo<SearchSelectOption[]>(
-    () =>
-      suppliers.map((s) => ({
-        value: s.id,
-        label: s.name,
-        sublabel: s.contact || s.phone || undefined,
-        title: s.contact ? `${s.name} (${s.contact})` : s.name,
-      })),
-    [suppliers]
+    () => supplierOptionsOverride ?? buildSupplierOptions(suppliers),
+    [supplierOptionsOverride, suppliers]
+  );
+
+  const handleCommitPrintingDetails = useCallback(
+    (nextDetails: PrintingBottleEntry[]) =>
+      onFieldChange(alloc.id, 'printing_details', nextDetails),
+    [onFieldChange, alloc.id]
   );
 
   const skuControl = isService ? (
@@ -795,7 +808,7 @@ export function BomAllocationRow({
     <div className="inline-flex items-center gap-1">
       <button
         type="button"
-        onClick={() => onInitiateReceive(alloc, order, isReadOnly ? undefined : getCurrentDrafts())}
+        onClick={() => handleReceiveAction('initiate')}
         className={classNames(
           'inline-flex items-center gap-1 px-3 py-1.5 lg:px-2 lg:py-1 rounded-lg text-xs font-bold text-white shadow-2xs transition cursor-pointer whitespace-nowrap min-h-[40px] lg:min-h-0',
           isService
@@ -819,7 +832,7 @@ export function BomAllocationRow({
       </button>
       <button
         type="button"
-        onClick={() => onOpenCustomReceive(alloc, order, isReadOnly ? undefined : getCurrentDrafts())}
+        onClick={() => handleReceiveAction('custom')}
         className="min-w-[40px] min-h-[40px] lg:min-w-0 lg:min-h-0 p-1.5 lg:p-1 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer flex items-center justify-center"
         title={
           isService
@@ -889,9 +902,8 @@ export function BomAllocationRow({
               isReadOnly={isReadOnly}
               isReceived={isReceived}
               draftGetterRef={printingDraftGetterRef}
-              onCommitPrintingDetails={(nextDetails) =>
-                onFieldChange(alloc.id, 'printing_details', nextDetails)
-              }
+              sharedTrackRef={sharedPrintingTrackRef}
+              onCommitPrintingDetails={handleCommitPrintingDetails}
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
@@ -1006,9 +1018,8 @@ export function BomAllocationRow({
             isReadOnly={isReadOnly}
             isReceived={isReceived}
             draftGetterRef={printingDraftGetterRef}
-            onCommitPrintingDetails={(nextDetails) =>
-              onFieldChange(alloc.id, 'printing_details', nextDetails)
-            }
+            sharedTrackRef={sharedPrintingTrackRef}
+            onCommitPrintingDetails={handleCommitPrintingDetails}
           />
         </td>
       ) : (
@@ -1058,4 +1069,4 @@ export function BomAllocationRow({
       </td>
     </tr>
   );
-}
+});

@@ -224,44 +224,34 @@ export async function fetchUsedBatchIds(preloaded?: {
   movements?: Pick<StageMovement, 'batch_id'>[];
   dispatches?: Pick<Dispatch, 'batch_id'>[];
   allocations?: { source_batch_id?: string; destination_batch_id?: string }[];
-  orderAllocations?: { inward_batch_id?: string }[];
+  orderAllocations?: { inward_batch_id?: string | null }[];
 }): Promise<Set<string>> {
-  if (preloaded?.movements && preloaded?.dispatches) {
-    const used = new Set<string>();
-    for (const m of preloaded.movements) used.add(m.batch_id);
-    for (const d of preloaded.dispatches) used.add(d.batch_id);
-    if (preloaded.allocations) {
-      for (const a of preloaded.allocations) {
-        if (a.source_batch_id) used.add(a.source_batch_id);
-        if (a.destination_batch_id) used.add(a.destination_batch_id);
-      }
-    }
-    if (preloaded.orderAllocations) {
-      for (const oa of preloaded.orderAllocations) {
-        if (oa.inward_batch_id) used.add(oa.inward_batch_id);
-      }
-    }
-    return used;
-  }
-
   const [moves, disps, allocs, orderAllocs] = await Promise.all([
-    fetchPagedRows<Pick<StageMovement, 'batch_id'>>('stage_movements', {
-      select: 'batch_id',
-      order: { column: 'id', ascending: true },
-    }),
-    fetchPagedRows<Pick<Dispatch, 'batch_id'>>('dispatches', {
-      select: 'batch_id',
-      order: { column: 'id', ascending: true },
-    }),
-    fetchPagedRows<{ source_batch_id?: string; destination_batch_id?: string }>('batch_allocations', {
-      select: 'source_batch_id, destination_batch_id',
-      order: { column: 'id', ascending: true },
-    }).catch(() => [] as { source_batch_id?: string; destination_batch_id?: string }[]),
-    fetchPagedRows<{ inward_batch_id?: string }>('material_allocations', {
-      select: 'inward_batch_id',
-      notNull: 'inward_batch_id',
-      order: { column: 'id', ascending: true },
-    }).catch(() => [] as { inward_batch_id?: string }[]),
+    preloaded?.movements
+      ? Promise.resolve(preloaded.movements)
+      : fetchPagedRows<Pick<StageMovement, 'batch_id'>>('stage_movements', {
+          select: 'batch_id',
+          order: { column: 'id', ascending: true },
+        }),
+    preloaded?.dispatches
+      ? Promise.resolve(preloaded.dispatches)
+      : fetchPagedRows<Pick<Dispatch, 'batch_id'>>('dispatches', {
+          select: 'batch_id',
+          order: { column: 'id', ascending: true },
+        }),
+    preloaded?.allocations
+      ? Promise.resolve(preloaded.allocations)
+      : fetchPagedRows<{ source_batch_id?: string; destination_batch_id?: string }>('batch_allocations', {
+          select: 'source_batch_id, destination_batch_id',
+          order: { column: 'id', ascending: true },
+        }).catch(() => [] as { source_batch_id?: string; destination_batch_id?: string }[]),
+    preloaded?.orderAllocations
+      ? Promise.resolve(preloaded.orderAllocations)
+      : fetchPagedRows<{ inward_batch_id?: string | null }>('material_allocations', {
+          select: 'inward_batch_id',
+          notNull: 'inward_batch_id',
+          order: { column: 'id', ascending: true },
+        }).catch(() => [] as { inward_batch_id?: string | null }[]),
   ]);
 
   const used = new Set<string>();

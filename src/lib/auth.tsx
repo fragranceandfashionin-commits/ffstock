@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useMemo, useCallback } from 'react';
+import { createContext, useContext, useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { User, Session } from '@supabase/supabase-js';
 import {
@@ -33,6 +33,7 @@ export type AuthContextType = {
 const AuthContext = createContext<AuthContextType | null>(null);
 
 const DEV_MOCK_ROLE_KEY = 'ffstock_dev_mock_role';
+const PROFILE_TIMEOUT_MS = 10000;
 
 export function isOperatorTransitionAllowed(
   role: UserRole,
@@ -137,14 +138,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Load active session and fetch profile from user_profiles table with resilient fallbacks
+  const profileRef = useRef<UserProfile | null>(null);
+  const authEpochRef = useRef(0);
+  const inFlightProfileLoadsRef = useRef<Map<string, Promise<UserProfile | null>>>(new Map());
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
+  // Load active session and fetch profile from user_profiles table with resilient fallbacks & deduplication
   const loadProfile = useCallback(
     async (
       userId: string,
       email?: string,
       userMetadata?: Record<string, unknown>
     ): Promise<UserProfile | null> => {
-      try {
+      const existingInFlight = inFlightProfileLoadsRef.current.get(userId);
+      if (existingInFlight) {
+        return existingInFlight;
+      }
+
+      const fetchOnce = async (): Promise<{ data: UserProfile | null; error: { message?: string; code?: string } | null }> => {
         const queryPromise = supabase
           .from('user_profiles')
           .select('*')
@@ -154,173 +168,247 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const timeoutPromise = new Promise<{ data: null; error: { message: string; code: string } }>((resolve) =>
           setTimeout(
             () => resolve({ data: null, error: { message: 'Profile lookup timed out', code: 'PROFILE_TIMEOUT' } }),
-            5000
+            PROFILE_TIMEOUT_MS
           )
         );
 
-        const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
+        return (await Promise.race([queryPromise, timeoutPromise])) as {
+          data: UserProfile | null;
+          error: { message?: string; code?: string } | null;
+        };
+      };
 
-        if (error && error.code !== 'PGRST116') {
-          console.warn('Could not load user profile:', error);
-          // Fail closed to read-only viewer when database profile verification fails or times out
-          const fallbackName =
+      const task = (async (): Promise<UserProfile | null> => {
+        try {
+          let result = await fetchOnce();
+          if (result.error && result.error.code !== 'PGRST116') {
+            // Single transient retry before falling back
+            await new Promise((r) => setTimeout(r, 300));
+            result = await fetchOnce();
+          }
+
+          const { data, error } = result;
+
+          if (error && error.code !== 'PGRST116') {
+            console.warn('Could not load user profile:', error);
+            // Preserve already-verified profile/role for this user on transient refresh errors
+            if (profileRef.current && profileRef.current.id === userId) {
+              return profileRef.current;
+            }
+            // Fail closed to read-only viewer when initial database profile verification fails or times out
+            const fallbackName =
+              (typeof userMetadata?.display_name === 'string' ? userMetadata.display_name : null) ||
+              (email ? email.split('@')[0] : 'Factory Operator');
+            return {
+              id: userId,
+              email: email || null,
+              display_name: fallbackName,
+              role: 'viewer',
+              is_active: true,
+              created_at: new Date().toISOString(),
+            };
+          }
+
+          if (data && data.role) {
+            return resolveEffectiveUserProfile(data);
+          }
+
+          // Fail closed in production when user_profiles row is missing; only use email heuristics in DEV
+          let derivedRole: UserRole = 'viewer';
+          if (import.meta.env.DEV) {
+            if (typeof userMetadata?.role === 'string' && userMetadata.role in ROLE_DEFINITIONS) {
+              derivedRole = userMetadata.role as UserRole;
+            } else if (email?.toLowerCase().startsWith('admin@')) {
+              derivedRole = 'admin';
+            } else if (email) {
+              const matched = Object.keys(ROLE_DEFINITIONS).find(
+                (r) => r !== 'viewer' && email.toLowerCase().includes(r.replace('_', ''))
+              ) as UserRole | undefined;
+              if (matched) derivedRole = matched;
+            }
+          }
+
+          const derivedName =
             (typeof userMetadata?.display_name === 'string' ? userMetadata.display_name : null) ||
+            (derivedRole in ROLE_DEFINITIONS ? ROLE_DEFINITIONS[derivedRole].name : null) ||
             (email ? email.split('@')[0] : 'Factory Operator');
-          return {
+
+          const fallbackProfile: UserProfile = {
             id: userId,
             email: email || null,
-            display_name: fallbackName,
-            role: 'viewer',
+            display_name: derivedName,
+            role: derivedRole,
             is_active: true,
             created_at: new Date().toISOString(),
           };
-        }
 
-        if (data && data.role) {
-          return resolveEffectiveUserProfile(data as UserProfile);
-        }
-
-        // Fail closed in production when user_profiles row is missing; only use email heuristics in DEV
-        let derivedRole: UserRole = 'viewer';
-        if (import.meta.env.DEV) {
-          if (typeof userMetadata?.role === 'string' && userMetadata.role in ROLE_DEFINITIONS) {
-            derivedRole = userMetadata.role as UserRole;
-          } else if (email?.toLowerCase().startsWith('admin@')) {
-            derivedRole = 'admin';
-          } else if (email) {
-            const matched = Object.keys(ROLE_DEFINITIONS).find(
-              (r) => r !== 'viewer' && email.toLowerCase().includes(r.replace('_', ''))
-            ) as UserRole | undefined;
-            if (matched) derivedRole = matched;
-          }
-        }
-
-        const derivedName =
-          (typeof userMetadata?.display_name === 'string' ? userMetadata.display_name : null) ||
-          (derivedRole in ROLE_DEFINITIONS ? ROLE_DEFINITIONS[derivedRole].name : null) ||
-          (email ? email.split('@')[0] : 'Factory Operator');
-
-        const fallbackProfile: UserProfile = {
-          id: userId,
-          email: email || null,
-          display_name: derivedName,
-          role: derivedRole,
-          is_active: true,
-          created_at: new Date().toISOString(),
-        };
-
-        // Asynchronously upsert profile to repair missing database records in background
-        Promise.resolve(
-          supabase
-            .from('user_profiles')
-            .upsert({
-              id: userId,
-              email: email || null,
-              display_name: derivedName,
-              role: derivedRole,
-              is_active: true,
+          // Asynchronously upsert profile to repair missing database records in background
+          Promise.resolve(
+            supabase
+              .from('user_profiles')
+              .upsert({
+                id: userId,
+                email: email || null,
+                display_name: derivedName,
+                role: derivedRole,
+                is_active: true,
+              })
+          )
+            .then(({ error: upsertErr }) => {
+              if (upsertErr && String(upsertErr.code) !== '42501') {
+                console.warn('Auto-repair profile upsert notice:', upsertErr);
+              }
             })
-        )
-          .then(({ error: upsertErr }) => {
-            if (upsertErr && String(upsertErr.code) !== '42501') {
-              console.warn('Auto-repair profile upsert notice:', upsertErr);
-            }
-          })
-          .catch(() => {});
+            .catch(() => {});
 
-        return fallbackProfile;
-      } catch {
-        return null;
-      }
+          return fallbackProfile;
+        } catch {
+          if (profileRef.current && profileRef.current.id === userId) {
+            return profileRef.current;
+          }
+          return null;
+        } finally {
+          inFlightProfileLoadsRef.current.delete(userId);
+        }
+      })();
+
+      inFlightProfileLoadsRef.current.set(userId, task);
+      return task;
     },
     []
   );
 
   useEffect(() => {
     let isMounted = true;
+    let initHandledUserId: string | null = null;
+    const pendingTimers = new Set<number>();
 
     // Last-resort safety fallback: never deadlock the workstation if auth promises hang
-    const safetyTimer = setTimeout(() => {
+    const safetyTimer = window.setTimeout(() => {
       if (isMounted) {
         setLoading(false);
       }
-    }, 10500);
+    }, 12000);
+
+    const applyProfile = (prof: UserProfile | null, epoch: number) => {
+      if (!isMounted || epoch !== authEpochRef.current) return;
+      profileRef.current = prof;
+      setProfile(prof);
+      if (prof?.role) {
+        setRole(prof.role);
+      }
+    };
 
     async function initAuth() {
+      const epoch = authEpochRef.current;
       try {
         const sessionPromise = supabase.auth.getSession();
         const timeoutPromise = new Promise<{ data: { session: null } }>((resolve) =>
           setTimeout(() => resolve({ data: { session: null } }), 5000)
         );
         const { data: { session: currentSession } } = await Promise.race([sessionPromise, timeoutPromise]);
-        if (!isMounted) return;
+        if (!isMounted || epoch !== authEpochRef.current) return;
 
         setSession(currentSession);
         setUser(currentSession?.user ?? null);
 
         if (currentSession?.user) {
-          const prof = await loadProfile(currentSession.user.id, currentSession.user.email, currentSession.user.user_metadata);
-          if (isMounted) {
-            setProfile(prof);
-            if (prof?.role) {
-              setRole(prof.role);
-            }
-          }
+          initHandledUserId = currentSession.user.id;
+          const prof = await loadProfile(
+            currentSession.user.id,
+            currentSession.user.email,
+            currentSession.user.user_metadata
+          );
+          applyProfile(prof, epoch);
         } else if (import.meta.env.DEV) {
           const devSaved = localStorage.getItem(DEV_MOCK_ROLE_KEY);
           if (devSaved && devSaved in ROLE_DEFINITIONS) {
             const devRole = devSaved as UserRole;
-            setRole(devRole);
-            setProfile({
+            const devProf: UserProfile = {
               id: `dev-${devRole}`,
               email: `${devRole}@factory.local`,
               display_name: ROLE_DEFINITIONS[devRole].name,
               role: devRole,
               is_active: true,
               created_at: new Date().toISOString(),
-            });
+            };
+            setRole(devRole);
+            profileRef.current = devProf;
+            setProfile(devProf);
           }
         }
       } catch (err) {
         console.warn('Auth initialization error:', err);
       } finally {
-        clearTimeout(safetyTimer);
+        window.clearTimeout(safetyTimer);
         if (isMounted) setLoading(false);
       }
     }
 
     initAuth();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, newSession) => {
+    // IMPORTANT: Never await Supabase DB calls synchronously inside onAuthStateChange
+    // to prevent GoTrue internal lock deadlocks in @supabase/supabase-js v2.
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, newSession) => {
       if (!isMounted) return;
+      const epoch = authEpochRef.current;
+
       setSession(newSession);
       setUser(newSession?.user ?? null);
-      if (newSession?.user) {
-        const prof = await loadProfile(newSession.user.id, newSession.user.email, newSession.user.user_metadata);
-        if (isMounted) {
-          setProfile(prof);
-          if (prof?.role) {
-            setRole(prof.role);
-          }
-        }
-      } else {
+
+      const nextUser = newSession?.user ?? null;
+      if (!nextUser) {
         if (import.meta.env.DEV) {
           const devSaved = localStorage.getItem(DEV_MOCK_ROLE_KEY);
           if (devSaved && devSaved in ROLE_DEFINITIONS) {
-            // Keep dev mock profile in dev mode
             setLoading(false);
             return;
           }
         }
+        profileRef.current = null;
         setProfile(null);
         setRole('viewer');
+        setLoading(false);
+        return;
       }
-      if (isMounted) setLoading(false);
+
+      // Skip redundant DB query on TOKEN_REFRESHED when verified profile for same user is already loaded
+      if (
+        event === 'TOKEN_REFRESHED' &&
+        profileRef.current &&
+        profileRef.current.id === nextUser.id
+      ) {
+        setLoading(false);
+        return;
+      }
+
+      // Skip redundant INITIAL_SESSION query when initAuth already started/loaded this user
+      if (
+        event === 'INITIAL_SESSION' &&
+        (initHandledUserId === nextUser.id || profileRef.current?.id === nextUser.id)
+      ) {
+        setLoading(false);
+        return;
+      }
+
+      const timerId = window.setTimeout(() => {
+        pendingTimers.delete(timerId);
+        if (!isMounted || epoch !== authEpochRef.current) return;
+        void loadProfile(nextUser.id, nextUser.email, nextUser.user_metadata).then((prof) => {
+          applyProfile(prof, epoch);
+          if (isMounted) setLoading(false);
+        });
+      }, 0);
+      pendingTimers.add(timerId);
     });
 
     return () => {
       isMounted = false;
-      clearTimeout(safetyTimer);
+      window.clearTimeout(safetyTimer);
+      for (const id of pendingTimers) {
+        window.clearTimeout(id);
+      }
+      pendingTimers.clear();
       subscription.unsubscribe();
     };
   }, [loadProfile]);
@@ -368,6 +456,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUser(data.user);
           setSession(data.session);
           const prof = await loadProfile(data.user.id, data.user.email, data.user.user_metadata);
+          profileRef.current = prof;
           setProfile(prof);
           if (prof?.role) {
             setRole(prof.role);
@@ -402,6 +491,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadProfile, switchRole]);
 
   const signOut = useCallback(async () => {
+    authEpochRef.current += 1;
+    inFlightProfileLoadsRef.current.clear();
     try {
       await supabase.auth.signOut();
     } catch {
@@ -410,12 +501,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (import.meta.env.DEV) {
       localStorage.removeItem(DEV_MOCK_ROLE_KEY);
     }
+    profileRef.current = null;
     setUser(null);
     setSession(null);
     setProfile(null);
     setRole('viewer');
     setAuthError(null);
   }, []);
+
+  const canAccessViewCb = useCallback((view: View) => canAccessView(role, view), [role]);
+  const canTransitionStageCb = useCallback(
+    (fromSeq: number, toSeq: number) => isOperatorTransitionAllowed(role, fromSeq, toSeq),
+    [role]
+  );
+  const canPerformCb = useCallback((action: AuthAction) => canPerformAction(role, action), [role]);
 
   const isAuthenticated = useMemo(() => {
     if (user !== null) return true;
@@ -439,11 +538,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       signOut,
       switchRole,
-      canAccessView: (view: View) => canAccessView(role, view),
-      canTransitionStage: (fromSeq: number, toSeq: number) => isOperatorTransitionAllowed(role, fromSeq, toSeq),
-      canPerform: (action: AuthAction) => canPerformAction(role, action),
+      canAccessView: canAccessViewCb,
+      canTransitionStage: canTransitionStageCb,
+      canPerform: canPerformCb,
     };
-  }, [user, session, profile, role, loading, isAuthenticated, authError, signIn, signOut, switchRole]);
+  }, [
+    user,
+    session,
+    profile,
+    role,
+    loading,
+    isAuthenticated,
+    authError,
+    signIn,
+    signOut,
+    switchRole,
+    canAccessViewCb,
+    canTransitionStageCb,
+    canPerformCb,
+  ]);
 
   return <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>;
 }

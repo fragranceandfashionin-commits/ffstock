@@ -13,6 +13,9 @@ See [docs/09-deployment-and-release.md](docs/09-deployment-and-release.md) (arch
    - Ensure `20261118000000` through `20261208000000` are applied.
    - Apply `supabase/migrations/20261209000000_add_printing_details_to_allocations.sql` (adds structured `printing_details` JSONB + normalization/guard triggers + `repeat_production_order` cloning; also synced in `supabase/setup.sql`).
    - Apply `supabase/migrations/20261209120000_harden_batch_images_storage_rls.sql` (revokes anonymous `storage.objects` listing/upload/delete on `batch-images` and blocks `image/svg+xml`; also synced in `supabase/setup.sql` Part 34).
+   - Apply `supabase/migrations/20261210000000_add_order_date_and_mandatory_due_date.sql` (adds `order_date`, enforces mandatory `due_date` on create, updates `repeat_production_order`).
+   - Apply `supabase/migrations/20261210120000_fix_orders_printing_and_date_constraints.sql` (idempotent `order_date` + `printing_details` repair, `due_date >= order_date` table constraint, and canonical `repeat_production_order`).
+   - Apply `supabase/migrations/20261210140000_concurrency_performance_and_locking_hardening.sql` (adds `material_allocations.updated_at` optimistic concurrency, deadlocking/RBAC hardening for stage movement & dispatch RPCs, composite indexes, and InitPlan RLS optimizations).
    - Verify in Supabase SQL Editor:
      - `follow_up_stages` has exactly 9 active canonical steps (`1..9`), including `sticker_dimension_to_party` and `sticker_design_received`, and none of the 8 deprecated step keys.
      - Existing non-cancelled `production_orders` received backfilled `sticker_dimension_to_party` and `sticker_design_received` steps (`status = 'pending'`), and any non-empty `custom_message` from removed steps was preserved in `production_orders.notes`.

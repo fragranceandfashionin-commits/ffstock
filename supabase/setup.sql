@@ -1724,7 +1724,8 @@ CREATE TABLE IF NOT EXISTS production_orders (
   status text NOT NULL DEFAULT 'planning' CHECK (status IN ('planning', 'in_progress', 'completed', 'cancelled')),
   notes text,
   completed_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT production_orders_due_date_after_order_date_check CHECK (due_date IS NULL OR due_date >= order_date)
 );
 
 -- TABLE: bom_categories (10 standard factory BOM component categories)
@@ -1767,6 +1768,30 @@ UPDATE production_orders
 ALTER TABLE production_orders
   ALTER COLUMN order_date SET DEFAULT CURRENT_DATE,
   ALTER COLUMN order_date SET NOT NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'production_orders_due_date_after_order_date_check'
+  ) THEN
+    IF EXISTS (
+      SELECT 1
+      FROM public.production_orders
+      WHERE due_date IS NOT NULL
+        AND due_date < order_date
+    ) THEN
+      ALTER TABLE public.production_orders
+        ADD CONSTRAINT production_orders_due_date_after_order_date_check
+        CHECK (due_date IS NULL OR due_date >= order_date) NOT VALID;
+    ELSE
+      ALTER TABLE public.production_orders
+        ADD CONSTRAINT production_orders_due_date_after_order_date_check
+        CHECK (due_date IS NULL OR due_date >= order_date);
+    END IF;
+  END IF;
+END $$;
 
 -- EXTEND: suppliers table with vendor profile and catalog attributes
 ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS phone text;

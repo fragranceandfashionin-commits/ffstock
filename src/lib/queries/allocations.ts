@@ -1,6 +1,6 @@
 import { supabase } from '../supabase';
 import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
-import type { BatchAllocation, BatchAllocationWithRelations, Item } from '../types/database';
+import type { BatchAllocation, BatchAllocationWithRelations, BatchWithRelations, Item } from '../types/database';
 import { getTodayDateString } from '../utils';
 import { fetchPagedRows } from './core';
 import { fetchBatches } from './batches';
@@ -96,7 +96,10 @@ export async function allocateStockBetweenBatches(payload: {
 /**
  * Fetches all stock allocations, optionally filtered by a specific batch (source or destination).
  */
-export async function fetchBatchAllocations(batchId?: string): Promise<BatchAllocationWithRelations[]> {
+export async function fetchBatchAllocations(
+  batchId?: string,
+  preloadedBatches?: BatchWithRelations[]
+): Promise<BatchAllocationWithRelations[]> {
   const cacheKey = batchId ? `allocations_${batchId}` : 'allocations';
   return fetchWithCache(cacheKey, async () => {
     try {
@@ -132,7 +135,7 @@ export async function fetchBatchAllocations(batchId?: string): Promise<BatchAllo
 
       if (!data || data.length === 0) return [];
 
-      const batches = await fetchBatches().catch(() => []);
+      const batches = preloadedBatches ?? (await fetchBatches().catch(() => []));
       const batchMap = new Map(batches.map((b) => [b.id, b]));
 
       return data.map((alloc) => ({
@@ -142,6 +145,60 @@ export async function fetchBatchAllocations(batchId?: string): Promise<BatchAllo
       }));
     } catch (err) {
       console.warn('Failed to fetch batch allocations:', err);
+      return [];
+    }
+  }, CACHE_TTL.SHORT);
+}
+
+export async function fetchAllocationsForBatches(
+  batchIds: string[],
+  preloadedBatches?: BatchWithRelations[]
+): Promise<BatchAllocationWithRelations[]> {
+  if (!batchIds || batchIds.length === 0) return [];
+  const uniqueIds = Array.from(new Set(batchIds)).sort();
+  const cacheKey = `allocations_batches_${uniqueIds.join(',')}`;
+
+  return fetchWithCache(cacheKey, async () => {
+    try {
+      const CHUNK_SIZE = 50;
+      const chunks: string[][] = [];
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        chunks.push(uniqueIds.slice(i, i + CHUNK_SIZE));
+      }
+
+      const rawLists = await Promise.all(
+        chunks.map(async (chunk) => {
+          const idList = chunk.join(',');
+          const res = await supabase
+            .from('batch_allocations')
+            .select('*, item:items(*)')
+            .or(`source_batch_id.in.(${idList}),destination_batch_id.in.(${idList})`)
+            .order('allocated_on', { ascending: false })
+            .order('created_at', { ascending: false });
+          if (res.error) {
+            if (res.error.code === 'PGRST205' || res.error.code === '42P01') return [];
+            throw res.error;
+          }
+          return (res.data ?? []) as Array<BatchAllocation & { item: Item | null }>;
+        })
+      );
+
+      const deduped = new Map<string, BatchAllocation & { item: Item | null }>();
+      for (const row of rawLists.flat()) {
+        deduped.set(row.id, row);
+      }
+      if (deduped.size === 0) return [];
+
+      const batches = preloadedBatches ?? (await fetchBatches().catch(() => []));
+      const batchMap = new Map(batches.map((b) => [b.id, b]));
+
+      return Array.from(deduped.values()).map((alloc) => ({
+        ...alloc,
+        source_batch: batchMap.get(alloc.source_batch_id) || null,
+        destination_batch: batchMap.get(alloc.destination_batch_id) || null,
+      }));
+    } catch (err) {
+      console.warn('Failed to fetch batch allocations for batches:', err);
       return [];
     }
   }, CACHE_TTL.SHORT);

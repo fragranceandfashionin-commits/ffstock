@@ -1,8 +1,10 @@
+import { useEffect, useMemo, useState } from 'react';
 import { Truck, Printer } from 'lucide-react';
 import { Card, Badge, Button, ColorBadge, PrintingBadge } from '@/components/ui';
 import type { DashboardCalculations } from './dashboardCalculations';
 import type { BatchWithRelations, Dispatch } from '@/lib/supabase';
 import { formatNumber, formatDate } from '@/lib/utils';
+import { DashboardPaginationBar } from './DashboardPaginationBar';
 
 export type DispatchesTabProps = {
   filteredDispatches: DashboardCalculations['enrichedDispatches'];
@@ -17,6 +19,25 @@ export function DispatchesTab({
   totalDispatched,
   onOpenChallanModal,
 }: DispatchesTabProps) {
+  const [pageSize, setPageSize] = useState<number>(50);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
+  const effectiveSize = pageSize === -1 ? Math.max(1, filteredDispatches.length) : pageSize;
+  const totalPages = Math.max(1, Math.ceil(filteredDispatches.length / effectiveSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const paginatedDispatches = useMemo(() => {
+    if (pageSize === -1) return filteredDispatches;
+    const start = (safePage - 1) * pageSize;
+    return filteredDispatches.slice(start, start + pageSize);
+  }, [filteredDispatches, pageSize, safePage]);
+
   return (
     <Card className="p-0 overflow-hidden border-slate-200 shadow-2xs">
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 px-5 py-4 border-b border-slate-200">
@@ -46,9 +67,21 @@ export function DispatchesTab({
         </div>
       ) : (
         <div>
+          <DashboardPaginationBar
+            totalItems={filteredDispatches.length}
+            pageSize={pageSize}
+            currentPage={safePage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setCurrentPage(1);
+            }}
+            onPageChange={setCurrentPage}
+            isTop
+          />
+
           {/* Mobile View: Cards (< sm) */}
           <div className="p-3.5 space-y-3 sm:hidden">
-            {filteredDispatches.map((d) => (
+            {paginatedDispatches.map((d) => (
               <Card key={`mobile-dispatch-${d.id}`} className="p-4 border-slate-200 shadow-2xs space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -138,7 +171,7 @@ export function DispatchesTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium">
-                {filteredDispatches.map((d) => (
+                {paginatedDispatches.map((d) => (
                   <tr key={d.id} className="transition hover:bg-slate-50/90">
                     <td className="px-3.5 py-3.5 text-slate-500 font-semibold">{formatDate(d.dispatched_on)}</td>
                     <td className="px-3.5 py-3.5">
@@ -212,6 +245,17 @@ export function DispatchesTab({
               </tbody>
             </table>
           </div>
+
+          <DashboardPaginationBar
+            totalItems={filteredDispatches.length}
+            pageSize={pageSize}
+            currentPage={safePage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setCurrentPage(1);
+            }}
+            onPageChange={setCurrentPage}
+          />
         </div>
       )}
     </Card>

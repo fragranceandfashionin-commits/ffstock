@@ -3,11 +3,13 @@ import { useToast } from '@/components/Toast';
 import { useAuth } from '@/lib/auth';
 import { invalidateCache } from '@/lib/cache';
 import {
+  OptimisticConcurrencyError,
   addAllocationRow,
   addOrderBatchDetail,
   batchMarkAllocationsReceived,
   batchRevertAllocationsToPending,
   cancelProductionOrder,
+  checkOrdersSchemaReadiness,
   completeProductionOrder,
   createClient,
   createMultipleProductionOrders,
@@ -16,7 +18,10 @@ import {
   deleteProductionOrder,
   fetchClients,
   fetchFollowUpStages,
+  fetchFollowUpStepById,
   fetchItems,
+  fetchMaterialAllocationById,
+  fetchOrderBatchDetailById,
   fetchRecentlyReceivedAllocations,
   fetchSuppliers,
   fetchUnifiedOrders,
@@ -29,6 +34,7 @@ import {
   updateMaterialAllocation,
   updateOrderBatchDetail,
   updateProductionOrder,
+  type OrdersSchemaReadiness,
 } from '@/lib/queries';
 import { supabase } from '@/lib/supabase';
 import type {
@@ -55,6 +61,14 @@ import {
   sumPrintingDetailsQty,
 } from './orderBomUtils';
 import { sortBatchDetails } from './orderContextualSections';
+import {
+  applyRealtimeAllocationEvent,
+  applyRealtimeBatchDetailEvent,
+  applyRealtimeFollowUpStepEvent,
+  applyRealtimeOrderEvent,
+  shouldHydrateAllocation,
+  type RealtimeEventType,
+} from './ordersRealtimePatch';
 
 export type AllocationDraftOverride = {
   qty?: number;
@@ -89,6 +103,11 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [items, setItems] = useState<Item[]>([]);
   const [stages, setStages] = useState<FollowUpStage[]>([]);
+  const [schemaReadiness, setSchemaReadiness] = useState<OrdersSchemaReadiness>({
+    missingPrintingDetails: false,
+    missingOrderDate: false,
+    missingBatchDetails: false,
+  });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,11 +141,90 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   const inflightBaselineRef = useRef<Map<string, unknown>>(new Map());
   const inFlightFieldTargetRef = useRef<Map<string, unknown>>(new Map());
   const inFlightFieldPromiseRef = useRef<Map<string, Promise<boolean>>>(new Map());
+  const ordersRef = useRef<UnifiedProductionOrder[]>(orders);
+  const clientsRef = useRef<Client[]>(clients);
   const itemsRef = useRef<Item[]>(items);
   const suppliersRef = useRef<Supplier[]>(suppliers);
   const stagesRef = useRef<FollowUpStage[]>(stages);
+  const canEditFollowUpsRef = useRef(canEditFollowUps);
+  const canEditOrdersRef = useRef(canEditOrders);
+  canEditOrdersRef.current = canEditOrders;
+  const includeCompletedRef = useRef(includeCompleted);
+  const includeCancelledRef = useRef(includeCancelled);
+  const pinnedOrderIdRef = useRef(pinnedOrderId);
+  const duplicatingAllocIdRef = useRef<string | null>(duplicatingAllocId);
+  const schemaReadinessCheckedRef = useRef(false);
+  const recentLocalMutationIdsRef = useRef<Map<string, number>>(new Map());
+  const printingTrackByAllocRef = useRef<Map<string, { inFlight: string | null; failed: string | null }>>(
+    new Map()
+  );
   const realtimeTimerRef = useRef<number | null>(null);
   const loadDataRef = useRef<(isSilent?: boolean) => Promise<void>>(async () => {});
+
+  const setOrdersAndRef = useCallback(
+    (
+      updater:
+        | UnifiedProductionOrder[]
+        | ((prev: UnifiedProductionOrder[]) => UnifiedProductionOrder[])
+    ) => {
+      setOrders((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        ordersRef.current = next;
+        return next;
+      });
+    },
+    []
+  );
+
+  const markLocalMutation = useCallback((id: string | null | undefined) => {
+    if (!id) return;
+    const now = Date.now();
+    recentLocalMutationIdsRef.current.set(id, now + 2000);
+    if (recentLocalMutationIdsRef.current.size > 200) {
+      for (const [k, exp] of recentLocalMutationIdsRef.current.entries()) {
+        if (exp <= now) recentLocalMutationIdsRef.current.delete(k);
+      }
+    }
+  }, []);
+
+  const isRecentLocalEcho = useCallback((id: string | null | undefined): boolean => {
+    if (!id) return false;
+    const exp = recentLocalMutationIdsRef.current.get(id);
+    if (!exp) return false;
+    if (exp <= Date.now()) {
+      recentLocalMutationIdsRef.current.delete(id);
+      return false;
+    }
+    return inFlightMutationsRef.current > 0;
+  }, []);
+
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
+
+  useEffect(() => {
+    clientsRef.current = clients;
+  }, [clients]);
+
+  useEffect(() => {
+    canEditFollowUpsRef.current = canEditFollowUps;
+  }, [canEditFollowUps]);
+
+  useEffect(() => {
+    includeCompletedRef.current = includeCompleted;
+  }, [includeCompleted]);
+
+  useEffect(() => {
+    includeCancelledRef.current = includeCancelled;
+  }, [includeCancelled]);
+
+  useEffect(() => {
+    pinnedOrderIdRef.current = pinnedOrderId;
+  }, [pinnedOrderId]);
+
+  useEffect(() => {
+    duplicatingAllocIdRef.current = duplicatingAllocId;
+  }, [duplicatingAllocId]);
 
   useEffect(() => {
     setPinnedOrderId(initialOrderId);
@@ -162,6 +260,53 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     };
   }, []);
 
+  const seedMissingFollowUpSteps = useCallback(
+    async (
+      sourceOrders: UnifiedProductionOrder[],
+      stagesList: FollowUpStage[]
+    ): Promise<UnifiedProductionOrder[]> => {
+      if (!canEditFollowUpsRef.current) return sourceOrders;
+
+      const activeStageKeys = stagesList.filter((s) => s.is_active).map((s) => s.step_key);
+      const missingActive = sourceOrders.filter((o) => {
+        if (o.status !== 'planning' && o.status !== 'in_progress') return false;
+        if (attemptedInitOrderIdsRef.current.has(o.id)) return false;
+        const existingSteps = o.follow_up_steps ?? [];
+        if (existingSteps.length === 0) return true;
+        if (activeStageKeys.length === 0) return false;
+        const existingKeys = new Set(existingSteps.map((st) => st.step_key));
+        return activeStageKeys.some((key) => !existingKeys.has(key));
+      });
+
+      if (missingActive.length === 0) return sourceOrders;
+
+      missingActive.forEach((o) => {
+        attemptedInitOrderIdsRef.current.add(o.id);
+        markLocalMutation(o.id);
+      });
+
+      const seededResults = await Promise.allSettled(
+        missingActive.map((o) => initOrderFollowUp(o.id))
+      );
+      if (!isMountedRef.current) return sourceOrders;
+
+      const seededMap = new Map<string, OrderFollowUpStep[]>();
+      missingActive.forEach((o, idx) => {
+        const res = seededResults[idx];
+        if (res.status === 'fulfilled') {
+          seededMap.set(o.id, res.value);
+        }
+      });
+
+      if (seededMap.size === 0) return sourceOrders;
+
+      return sourceOrders.map((o) =>
+        seededMap.has(o.id) ? { ...o, follow_up_steps: seededMap.get(o.id)! } : o
+      );
+    },
+    [markLocalMutation]
+  );
+
   const loadData = useCallback(
     async (isSilent = false) => {
       if (isSilent && inFlightMutationsRef.current > 0) {
@@ -189,21 +334,38 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           invalidateCache('clients');
         }
 
-        const [ordersData, recentData, clientsData, suppliersData, itemsData, stagesData] =
-          await Promise.all([
-            fetchUnifiedOrders({
-              includeCompleted,
-              includeCancelled,
-              pinnedOrderId,
-            }),
-            fetchRecentlyReceivedAllocations(recentSourceFilterRef.current, recentLimitRef.current),
-            fetchClients(),
-            fetchSuppliers(),
-            fetchItems(),
-            isSilent && stagesRef.current.length > 0
-              ? Promise.resolve(stagesRef.current)
-              : fetchFollowUpStages(),
-          ]);
+        const shouldCheckReadiness = !isSilent && !schemaReadinessCheckedRef.current;
+        const reuseReferenceData = isSilent && hasLoadedOnceRef.current;
+
+        const [
+          ordersData,
+          recentData,
+          clientsData,
+          suppliersData,
+          itemsData,
+          stagesData,
+          readinessData,
+        ] = await Promise.all([
+          fetchUnifiedOrders({
+            includeCompleted,
+            includeCancelled,
+            pinnedOrderId,
+          }),
+          fetchRecentlyReceivedAllocations(recentSourceFilterRef.current, recentLimitRef.current),
+          reuseReferenceData && clientsRef.current.length > 0
+            ? Promise.resolve(clientsRef.current)
+            : fetchClients(),
+          reuseReferenceData && suppliersRef.current.length > 0
+            ? Promise.resolve(suppliersRef.current)
+            : fetchSuppliers(),
+          reuseReferenceData && itemsRef.current.length > 0
+            ? Promise.resolve(itemsRef.current)
+            : fetchItems(),
+          (isSilent || reuseReferenceData) && stagesRef.current.length > 0
+            ? Promise.resolve(stagesRef.current)
+            : fetchFollowUpStages(),
+          shouldCheckReadiness ? checkOrdersSchemaReadiness() : Promise.resolve(null),
+        ]);
 
         if (!isMountedRef.current) return;
 
@@ -214,59 +376,37 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           return;
         }
 
-        // Gated fallback provisioning for unseeded or partially-seeded active orders on non-silent loads
         let finalOrders = ordersData;
-        if (!isSilent && canEditFollowUps) {
-          const activeStageKeys = stagesData
-            .filter((s) => s.is_active)
-            .map((s) => s.step_key);
-
-          const missingActive = ordersData.filter((o) => {
-            if (o.status !== 'planning' && o.status !== 'in_progress') return false;
-            if (attemptedInitOrderIdsRef.current.has(o.id)) return false;
-            const existingSteps = o.follow_up_steps ?? [];
-            if (existingSteps.length === 0) return true;
-            if (activeStageKeys.length === 0) return false;
-            const existingKeys = new Set(existingSteps.map((st) => st.step_key));
-            return activeStageKeys.some((key) => !existingKeys.has(key));
-          });
-
-          if (missingActive.length > 0) {
-            missingActive.forEach((o) => attemptedInitOrderIdsRef.current.add(o.id));
-            const seededResults = await Promise.allSettled(
-              missingActive.map((o) => initOrderFollowUp(o.id))
-            );
-            if (!isMountedRef.current) return;
-            if (seq !== loadSeqRef.current || inFlightMutationsRef.current > 0) {
-              pendingSilentReloadRef.current = true;
-              return;
-            }
-            const seededMap = new Map<string, OrderFollowUpStep[]>();
-            missingActive.forEach((o, idx) => {
-              const res = seededResults[idx];
-              if (res.status === 'fulfilled') {
-                seededMap.set(o.id, res.value);
-              }
-            });
-            if (seededMap.size > 0) {
-              finalOrders = ordersData.map((o) =>
-                seededMap.has(o.id)
-                  ? { ...o, follow_up_steps: seededMap.get(o.id)! }
-                  : o
-              );
-            }
+        if (!isSilent && canEditFollowUpsRef.current) {
+          finalOrders = await seedMissingFollowUpSteps(ordersData, stagesData);
+          if (!isMountedRef.current) return;
+          if (seq !== loadSeqRef.current || inFlightMutationsRef.current > 0) {
+            pendingSilentReloadRef.current = true;
+            return;
           }
         }
 
-        setOrders(finalOrders);
+        setOrdersAndRef(finalOrders);
         setRecentlyReceived(recentData);
+        clientsRef.current = clientsData;
         setClients(clientsData);
         suppliersRef.current = suppliersData;
         setSuppliers(suppliersData);
         itemsRef.current = itemsData;
         setItems(itemsData);
+        stagesRef.current = stagesData;
         setStages(stagesData);
-        inflightBaselineRef.current.clear();
+        if (readinessData) {
+          schemaReadinessCheckedRef.current = true;
+          setSchemaReadiness(readinessData);
+        }
+
+        // Preserve baselines for fields still actively in-flight
+        for (const key of Array.from(inflightBaselineRef.current.keys())) {
+          if (!inFlightFieldPromiseRef.current.has(key)) {
+            inflightBaselineRef.current.delete(key);
+          }
+        }
         hasLoadedOnceRef.current = true;
 
         if (!isSilent && !hasInitializedExpansionRef.current && finalOrders.length > 0) {
@@ -293,7 +433,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         }
       }
     },
-    [includeCompleted, includeCancelled, pinnedOrderId, canEditFollowUps]
+    [includeCompleted, includeCancelled, pinnedOrderId, seedMissingFollowUpSteps, setOrdersAndRef]
   );
 
   useEffect(() => {
@@ -303,6 +443,17 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   useEffect(() => {
     void loadData(false);
   }, [loadData]);
+
+  // If AuthProvider finishes resolving canEditFollowUps after initial load, seed any missing steps without a full reload
+  useEffect(() => {
+    if (!canEditFollowUps || !hasLoadedOnceRef.current || ordersRef.current.length === 0) return;
+    void (async () => {
+      const seeded = await seedMissingFollowUpSteps(ordersRef.current, stagesRef.current);
+      if (isMountedRef.current && seeded !== ordersRef.current) {
+        setOrdersAndRef(seeded);
+      }
+    })();
+  }, [canEditFollowUps, seedMissingFollowUpSteps, setOrdersAndRef]);
 
   // Refresh only recentlyReceived when switching Recent Inward source filter or limit
   useEffect(() => {
@@ -327,9 +478,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     setRecentLimit((prev) => prev + 50);
   }, []);
 
-  // Debounced 3-table Realtime synchronization
+  // Surgical row-level 4-table Realtime synchronization (fallback to 800ms partial refresh only on new order or channel errors)
   useEffect(() => {
-    const scheduleSilentReload = () => {
+    const scheduleSilentReload = (delayMs = 800) => {
       if (realtimeTimerRef.current !== null) {
         window.clearTimeout(realtimeTimerRef.current);
       }
@@ -338,7 +489,51 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         if (isMountedRef.current) {
           void loadDataRef.current(true);
         }
-      }, 250);
+      }, delayMs);
+    };
+
+    const refreshRecentlyReceivedSilent = () => {
+      const seq = ++recentLoadSeqRef.current;
+      void fetchRecentlyReceivedAllocations(recentSourceFilterRef.current, recentLimitRef.current)
+        .then((recentData) => {
+          if (!isMountedRef.current || seq !== recentLoadSeqRef.current) return;
+          setRecentlyReceived(recentData);
+        })
+        .catch(() => {});
+    };
+
+    const hydrateAllocationRow = (allocationId: string, refreshRecent: boolean) => {
+      void fetchMaterialAllocationById(allocationId)
+        .then((hydrated) => {
+          if (!isMountedRef.current || !hydrated) return;
+          if (hydrated.stock_item && !itemsRef.current.some((i) => i.id === hydrated.stock_item!.id)) {
+            setItems((prev) => {
+              const next = prev.some((i) => i.id === hydrated.stock_item!.id)
+                ? prev
+                : [hydrated.stock_item!, ...prev];
+              itemsRef.current = next;
+              return next;
+            });
+          }
+          if (hydrated.vendor && !suppliersRef.current.some((s) => s.id === hydrated.vendor!.id)) {
+            setSuppliers((prev) => {
+              const next = prev.some((s) => s.id === hydrated.vendor!.id)
+                ? prev
+                : [...prev, hydrated.vendor!].sort((a, b) => a.name.localeCompare(b.name));
+              suppliersRef.current = next;
+              return next;
+            });
+          }
+          setOrdersAndRef((prev) =>
+            applyRealtimeAllocationEvent(prev, 'UPDATE', hydrated, null)
+          );
+          if (refreshRecent) {
+            refreshRecentlyReceivedSilent();
+          }
+        })
+        .catch(() => {
+          scheduleSilentReload(800);
+        });
     };
 
     const channel = supabase
@@ -346,24 +541,130 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'production_orders' },
-        scheduleSilentReload
+        (payload) => {
+          if (payload.errors?.length) {
+            scheduleSilentReload(800);
+            return;
+          }
+          const newRow = (payload.new || null) as Partial<ProductionOrder> | null;
+          const oldRow = (payload.old || null) as Partial<ProductionOrder> | null;
+          const id = newRow?.id ?? oldRow?.id;
+          if (isRecentLocalEcho(id)) return;
+
+          const eventType = payload.eventType as RealtimeEventType;
+          let needsFullSync = false;
+          setOrdersAndRef((prev) => {
+            const res = applyRealtimeOrderEvent(prev, eventType, newRow, oldRow, {
+              includeCompleted: includeCompletedRef.current,
+              includeCancelled: includeCancelledRef.current,
+              pinnedOrderId: pinnedOrderIdRef.current,
+            });
+            needsFullSync = res.needsFullSync;
+            return res.orders;
+          });
+          if (eventType === 'DELETE' && oldRow?.id) {
+            setRecentlyReceived((prev) => prev.filter((r) => r.order_id !== oldRow.id));
+          }
+          if (needsFullSync) {
+            scheduleSilentReload(800);
+          }
+        }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'material_allocations' },
-        scheduleSilentReload
+        (payload) => {
+          if (payload.errors?.length) {
+            scheduleSilentReload(800);
+            return;
+          }
+          const newRow = (payload.new || null) as Partial<MaterialAllocation> | null;
+          const oldRow = (payload.old || null) as Partial<MaterialAllocation> | null;
+          const id = newRow?.id ?? oldRow?.id;
+          if (isRecentLocalEcho(id)) return;
+
+          const eventType = payload.eventType as RealtimeEventType;
+          const existingAlloc = id
+            ? ordersRef.current
+                .flatMap((o) => o.material_allocations)
+                .find((a) => a.id === id)
+            : undefined;
+
+          // Avoid overwriting an allocation field currently being saved by this client
+          const hasInFlightField = id
+            ? Array.from(inFlightFieldPromiseRef.current.keys()).some((k) => k.startsWith(`${id}:`))
+            : false;
+          if (hasInFlightField && eventType === 'UPDATE') return;
+
+          const knownItemIds = new Set(itemsRef.current.map((i) => i.id));
+          const knownSupplierIds = new Set(suppliersRef.current.map((s) => s.id));
+          const { hydrateRow, refreshRecentlyReceived } = shouldHydrateAllocation(
+            existingAlloc,
+            eventType,
+            newRow,
+            knownItemIds,
+            knownSupplierIds
+          );
+
+          setOrdersAndRef((prev) =>
+            applyRealtimeAllocationEvent(prev, eventType, newRow, oldRow)
+          );
+
+          if (eventType === 'DELETE' && oldRow?.id) {
+            setRecentlyReceived((prev) => prev.filter((r) => r.id !== oldRow.id));
+            return;
+          }
+
+          if (hydrateRow && newRow?.id) {
+            hydrateAllocationRow(newRow.id, refreshRecentlyReceived);
+          } else if (refreshRecentlyReceived) {
+            refreshRecentlyReceivedSilent();
+          }
+        }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'order_follow_up_steps' },
-        scheduleSilentReload
+        (payload) => {
+          if (payload.errors?.length) {
+            scheduleSilentReload(800);
+            return;
+          }
+          const newRow = (payload.new || null) as Partial<OrderFollowUpStep> | null;
+          const oldRow = (payload.old || null) as Partial<OrderFollowUpStep> | null;
+          const id = newRow?.id ?? oldRow?.id;
+          if (isRecentLocalEcho(id)) return;
+
+          const eventType = payload.eventType as RealtimeEventType;
+          setOrdersAndRef((prev) =>
+            applyRealtimeFollowUpStepEvent(prev, eventType, newRow, oldRow)
+          );
+        }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'order_batch_details' },
-        scheduleSilentReload
+        (payload) => {
+          if (payload.errors?.length) {
+            scheduleSilentReload(800);
+            return;
+          }
+          const newRow = (payload.new || null) as Partial<OrderBatchDetail> | null;
+          const oldRow = (payload.old || null) as Partial<OrderBatchDetail> | null;
+          const id = newRow?.id ?? oldRow?.id;
+          if (isRecentLocalEcho(id)) return;
+
+          const eventType = payload.eventType as RealtimeEventType;
+          setOrdersAndRef((prev) =>
+            applyRealtimeBatchDetailEvent(prev, eventType, newRow, oldRow)
+          );
+        }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR') {
+          scheduleSilentReload(800);
+        }
+      });
 
     return () => {
       if (realtimeTimerRef.current !== null) {
@@ -372,12 +673,19 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       }
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [isRecentLocalEcho, setOrdersAndRef]);
 
   const drainPendingSilentReload = useCallback(() => {
     if (inFlightMutationsRef.current === 0 && pendingSilentReloadRef.current) {
       pendingSilentReloadRef.current = false;
       void loadDataRef.current(true);
+    }
+  }, []);
+
+  const flushPendingFieldSaves = useCallback(async () => {
+    const pending = Array.from(inFlightFieldPromiseRef.current.values());
+    if (pending.length > 0) {
+      await Promise.allSettled(pending);
     }
   }, []);
 
@@ -438,7 +746,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
   const patchOrderStepField = useCallback(
     (orderId: string, stepId: string, patch: Partial<OrderFollowUpStep>) => {
-      setOrders((prev) =>
+      setOrdersAndRef((prev) =>
         prev.map((order) => {
           if (order.id !== orderId) return order;
           return {
@@ -450,12 +758,12 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         })
       );
     },
-    []
+    [setOrdersAndRef]
   );
 
   const patchAllocationField = useCallback(
     (allocationId: string, patch: Partial<MaterialAllocation>, nextOrderStatus?: UnifiedProductionOrder['status']) => {
-      setOrders((prev) =>
+      setOrdersAndRef((prev) =>
         prev.map((order) => {
           const hasAlloc = order.material_allocations.some((a) => a.id === allocationId);
           if (!hasAlloc) return order;
@@ -469,17 +777,17 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         })
       );
     },
-    []
+    [setOrdersAndRef]
   );
 
   // Follow-Up Step Status Change
   const handleStepStatusChange = useCallback(
     async (orderId: string, stepId: string, nextStatus: FollowUpStatus) => {
-      if (!canEditFollowUps) {
+      if (!canEditFollowUpsRef.current) {
         toast.error('Permission denied: Only Admin and Procurement Officer can update follow-up steps.');
         return;
       }
-      const targetOrder = orders.find((o) => o.id === orderId);
+      const targetOrder = ordersRef.current.find((o) => o.id === orderId);
       const targetStep = targetOrder?.follow_up_steps.find((s) => s.id === stepId);
       if (!targetStep || targetStep.status === nextStatus) return;
 
@@ -493,6 +801,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(stepId);
       patchOrderStepField(orderId, stepId, { status: nextStatus });
 
       try {
@@ -502,6 +811,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
         const saved = await updateFollowUpStep(stepId, { status: nextStatus });
         if (!isMountedRef.current) return;
+        markLocalMutation(stepId);
         if (stepFieldSeqRef.current.get(fieldKey) === seq) {
           inflightBaselineRef.current.delete(fieldKey);
           patchOrderStepField(orderId, stepId, {
@@ -525,21 +835,22 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditFollowUps, orders, patchOrderStepField, toast, drainPendingSilentReload]
+    [patchOrderStepField, toast, drainPendingSilentReload, markLocalMutation]
   );
 
   // Follow-Up Step Message Save
   const handleStepMessageSave = useCallback(
     async (orderId: string, stepId: string, nextMessage: string): Promise<boolean> => {
-      if (!canEditFollowUps) {
+      if (!canEditFollowUpsRef.current) {
         toast.error('Permission denied: Only Admin and Procurement Officer can update follow-up notes.');
         return false;
       }
-      const targetOrder = orders.find((o) => o.id === orderId);
+      const targetOrder = ordersRef.current.find((o) => o.id === orderId);
       const targetStep = targetOrder?.follow_up_steps.find((s) => s.id === stepId);
       if (!targetStep) return false;
 
       const prevMessage = targetStep.custom_message;
+      const expectedUpdatedAt = targetStep.updated_at;
       const normalized = nextMessage.trim() || null;
 
       const fieldKey = `${stepId}:custom_message`;
@@ -551,6 +862,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(stepId);
       patchOrderStepField(orderId, stepId, { custom_message: normalized });
 
       try {
@@ -558,8 +870,13 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           throw new Error('Workstation is offline. Your unsaved draft is preserved locally.');
         }
 
-        const saved = await updateFollowUpStep(stepId, { custom_message: normalized });
+        const saved = await updateFollowUpStep(
+          stepId,
+          { custom_message: normalized },
+          { expectedUpdatedAt }
+        );
         if (!isMountedRef.current) return false;
+        markLocalMutation(stepId);
         if (stepFieldSeqRef.current.get(fieldKey) === seq) {
           inflightBaselineRef.current.delete(fieldKey);
           patchOrderStepField(orderId, stepId, {
@@ -572,6 +889,15 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         return true;
       } catch (err) {
         if (!isMountedRef.current) return false;
+        if (err instanceof OptimisticConcurrencyError) {
+          inflightBaselineRef.current.delete(fieldKey);
+          const latest = await fetchFollowUpStepById(stepId).catch(() => null);
+          if (latest && isMountedRef.current) {
+            patchOrderStepField(orderId, stepId, latest);
+          }
+          toast.warning(err.message);
+          return false;
+        }
         if (stepFieldSeqRef.current.get(fieldKey) === seq) {
           const rollbackMessage = inflightBaselineRef.current.has(fieldKey)
             ? (inflightBaselineRef.current.get(fieldKey) as string | null)
@@ -586,22 +912,22 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditFollowUps, orders, patchOrderStepField, toast, drainPendingSilentReload]
+    [patchOrderStepField, toast, drainPendingSilentReload, markLocalMutation]
   );
 
-  // BOM Field Update (with field-scoped sequence & rollback)
+  // BOM Field Update (with field-scoped sequence, optimistic concurrency for printing_details, & rollback)
   const handleAllocationFieldChange = useCallback(
     async (
       allocationId: string,
       field: keyof MaterialAllocation,
       value: string | number | PrintingBottleEntry[] | null
     ): Promise<boolean> => {
-      if (!canEditOrders) {
+      if (!canEditOrdersRef.current) {
         toast.error('Permission denied: You do not have permission to modify order allocations.');
         return false;
       }
 
-      const targetOrder = orders.find((o) =>
+      const targetOrder = ordersRef.current.find((o) =>
         o.material_allocations.some((a) => a.id === allocationId)
       );
       if (targetOrder && (targetOrder.status === 'completed' || targetOrder.status === 'cancelled')) {
@@ -610,6 +936,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       }
 
       const targetAlloc = targetOrder?.material_allocations.find((a) => a.id === allocationId);
+      const expectedUpdatedAt =
+        field === 'printing_details' ? (targetAlloc?.updated_at ?? null) : null;
       const fieldKey = `${allocationId}:${String(field)}`;
 
       let updatePayload: Partial<MaterialAllocation>;
@@ -621,9 +949,13 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           Array.isArray(value) ? (value as PrintingBottleEntry[]) : []
         );
         const derivedQty = sumPrintingDetailsQty(normalizedDetails);
+        const fallbackOrderQty =
+          targetOrder && targetOrder.total_qty > 0 ? targetOrder.total_qty : undefined;
         updatePayload =
           derivedQty > 0
             ? { printing_details: normalizedDetails, qty: derivedQty }
+            : fallbackOrderQty !== undefined
+            ? { printing_details: normalizedDetails, qty: fallbackOrderQty }
             : { printing_details: normalizedDetails };
         rollbackPatch = {
           printing_details: targetAlloc?.printing_details ?? [],
@@ -645,6 +977,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(allocationId);
       inFlightFieldTargetRef.current.set(fieldKey, trackedTarget);
       patchAllocationField(allocationId, updatePayload);
 
@@ -653,14 +986,34 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           if (typeof navigator !== 'undefined' && navigator.onLine === false) {
             throw new Error('Workstation is offline. Reconnect before modifying material details.');
           }
-          await updateMaterialAllocation(allocationId, updatePayload);
+          const saved = await updateMaterialAllocation(
+            allocationId,
+            updatePayload,
+            expectedUpdatedAt ? { expectedUpdatedAt } : undefined
+          );
           if (!isMountedRef.current) return false;
+          markLocalMutation(allocationId);
           if (allocFieldSeqRef.current.get(fieldKey) === seq) {
             inflightBaselineRef.current.delete(fieldKey);
+            patchAllocationField(allocationId, {
+              ...(saved.updated_at !== undefined ? { updated_at: saved.updated_at } : {}),
+              ...(field === 'printing_details'
+                ? { printing_details: saved.printing_details, qty: saved.qty }
+                : {}),
+            });
           }
           return true;
         } catch (err) {
           if (!isMountedRef.current) return false;
+          if (err instanceof OptimisticConcurrencyError) {
+            inflightBaselineRef.current.delete(fieldKey);
+            const latest = await fetchMaterialAllocationById(allocationId).catch(() => null);
+            if (latest && isMountedRef.current) {
+              patchAllocationField(allocationId, latest);
+            }
+            toast.warning(err.message);
+            return false;
+          }
           if (allocFieldSeqRef.current.get(fieldKey) === seq) {
             const baselinePatch = inflightBaselineRef.current.has(fieldKey)
               ? (inflightBaselineRef.current.get(fieldKey) as Partial<MaterialAllocation>)
@@ -683,7 +1036,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       inFlightFieldPromiseRef.current.set(fieldKey, promise);
       return promise;
     },
-    [canEditOrders, orders, patchAllocationField, toast, drainPendingSilentReload]
+    [patchAllocationField, toast, drainPendingSilentReload, markLocalMutation]
   );
 
   // Execute Direct Inventory Inwarding for a single allocation
@@ -712,6 +1065,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(alloc.id);
+      if (order?.id) markLocalMutation(order.id);
 
       const isService = isServiceComponent(alloc.component_name);
       const effectiveLocation = options?.location?.trim() || alloc.location || 'Raw Stock Bay A';
@@ -734,6 +1089,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         });
 
         if (!isMountedRef.current) return false;
+        markLocalMutation(alloc.id);
+        if (order?.id) markLocalMutation(order.id);
 
         const actualReceivedQty = res.qty_received ?? effectiveQty;
         const preservedPlannedQty = alloc.qty && alloc.qty > 0 ? alloc.qty : actualReceivedQty;
@@ -760,6 +1117,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
             inward_batch_id: isService ? null : res.inward_batch_id || null,
             receipt_id: isService ? null : res.receipt_id || null,
             inward_batch: batchSummary,
+            ...(res.updated_at !== undefined ? { updated_at: res.updated_at } : {}),
           },
           nextStatus
         );
@@ -797,9 +1155,13 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
                   void (async () => {
                     loadSeqRef.current += 1;
                     inFlightMutationsRef.current += 1;
+                    markLocalMutation(alloc.id);
+                    if (order?.id) markLocalMutation(order.id);
                     try {
                       const revRes = await revertAllocationToPending(alloc.id);
                       if (!isMountedRef.current) return;
+                      markLocalMutation(alloc.id);
+                      if (order?.id) markLocalMutation(order.id);
                       toast.success(`Reverted ${alloc.component_name} back to pending`);
                       patchAllocationField(
                         alloc.id,
@@ -810,11 +1172,11 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
                           inward_batch_id: null,
                           receipt_id: null,
                           inward_batch: null,
+                          ...(revRes.updated_at !== undefined ? { updated_at: revRes.updated_at } : {}),
                         },
                         (revRes.order_status as UnifiedProductionOrder['status']) || undefined
                       );
                       setRecentlyReceived((prev) => prev.filter((p) => p.id !== alloc.id));
-                      pendingSilentReloadRef.current = true;
                     } catch (revErr) {
                       if (!isMountedRef.current) return;
                       toast.error(getErrorMessage(revErr, 'Failed to revert component'));
@@ -843,11 +1205,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           toast.warning(res.stock_warning);
         }
 
-        pendingSilentReloadRef.current = true;
         return true;
       } catch (err) {
         toast.error(getErrorMessage(err, 'Failed to receive and inward component'));
-        pendingSilentReloadRef.current = true;
         return false;
       } finally {
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
@@ -861,6 +1221,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       patchAllocationField,
       toast,
       drainPendingSilentReload,
+      markLocalMutation,
     ]
   );
 
@@ -881,6 +1242,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(alloc.id);
+      markLocalMutation(alloc.order_id);
 
       try {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -889,6 +1252,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
         const res = await revertAllocationToPending(alloc.id);
         if (!isMountedRef.current) return false;
+        markLocalMutation(alloc.id);
+        markLocalMutation(alloc.order_id);
 
         patchAllocationField(
           alloc.id,
@@ -899,12 +1264,12 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
             inward_batch_id: null,
             receipt_id: null,
             inward_batch: null,
+            ...(res.updated_at !== undefined ? { updated_at: res.updated_at } : {}),
           },
           (res.order_status as UnifiedProductionOrder['status']) || undefined
         );
         setRecentlyReceived((prev) => prev.filter((p) => p.id !== alloc.id));
         toast.info(`Reverted ${alloc.component_name} back to pending`);
-        pendingSilentReloadRef.current = true;
         return true;
       } catch (err) {
         toast.error(getErrorMessage(err, 'Failed to revert component'));
@@ -914,7 +1279,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canReverseAllocation, patchAllocationField, toast, drainPendingSilentReload]
+    [canReverseAllocation, patchAllocationField, toast, drainPendingSilentReload, markLocalMutation]
   );
 
   // Flush dirty drafts on an allocation before receiving or opening modal
@@ -962,12 +1327,19 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         );
         if (!ok) return { ok: false, alloc: nextAlloc };
         const derivedQty = sumPrintingDetailsQty(normalizedDetails);
+        const parentOrderQty = ordersRef.current.find((o) => o.id === alloc.order_id)?.total_qty;
+        const nextQty =
+          derivedQty > 0
+            ? derivedQty
+            : parentOrderQty && parentOrderQty > 0
+            ? parentOrderQty
+            : nextAlloc.qty;
         nextAlloc = {
           ...nextAlloc,
           printing_details: normalizedDetails,
-          ...(derivedQty > 0 ? { qty: derivedQty } : {}),
+          qty: nextQty,
         };
-        flushedPrinting = derivedQty > 0;
+        flushedPrinting = derivedQty > 0 || (alloc.printing_details?.length ?? 0) > 0;
       }
 
       if (drafts.description !== undefined) {
@@ -1134,6 +1506,10 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      targetItems.forEach((ti) => {
+        markLocalMutation(ti.id);
+        markLocalMutation(ti.order_id);
+      });
 
       try {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1153,6 +1529,10 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         const result = await batchMarkAllocationsReceived(ids, location, sanitizedMappings);
 
         if (!isMountedRef.current) return false;
+        targetItems.forEach((ti) => {
+          markLocalMutation(ti.id);
+          markLocalMutation(ti.order_id);
+        });
 
         const allocResultMap = new Map(
           (result.allocations || []).map((a) => [a.allocation_id, a])
@@ -1190,6 +1570,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
               inward_batch_id: isService ? null : resItem?.inward_batch_id || ti.inward_batch_id || null,
               receipt_id: isService ? null : resItem?.receipt_id || ti.receipt_id || null,
               inward_batch: batchSummary,
+              ...(resItem?.updated_at !== undefined ? { updated_at: resItem.updated_at } : {}),
             },
             (resItem?.order_status as UnifiedProductionOrder['status']) || undefined
           );
@@ -1239,22 +1620,40 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
                   void (async () => {
                     loadSeqRef.current += 1;
                     inFlightMutationsRef.current += 1;
+                    targetItems.forEach((ti) => {
+                      markLocalMutation(ti.id);
+                      markLocalMutation(ti.order_id);
+                    });
                     try {
-                      await batchRevertAllocationsToPending(ids);
+                      const revertRes = await batchRevertAllocationsToPending(ids);
                       if (!isMountedRef.current) return;
+                      targetItems.forEach((ti) => {
+                        markLocalMutation(ti.id);
+                        markLocalMutation(ti.order_id);
+                      });
+                      const revMap = new Map(
+                        (revertRes.allocations || []).map((a) => [a.allocation_id, a])
+                      );
                       for (const ti of targetItems) {
-                        patchAllocationField(ti.id, {
-                          status: 'pending',
-                          received_at: null,
-                          qty_received: null,
-                          inward_batch_id: null,
-                          receipt_id: null,
-                          inward_batch: null,
-                        });
+                        const revItem = revMap.get(ti.id);
+                        patchAllocationField(
+                          ti.id,
+                          {
+                            status: 'pending',
+                            received_at: null,
+                            qty_received: null,
+                            inward_batch_id: null,
+                            receipt_id: null,
+                            inward_batch: null,
+                            ...(revItem?.updated_at !== undefined
+                              ? { updated_at: revItem.updated_at }
+                              : {}),
+                          },
+                          (revItem?.order_status as UnifiedProductionOrder['status']) || undefined
+                        );
                       }
                       setRecentlyReceived((prev) => prev.filter((p) => !targetIdSet.has(p.id)));
                       toast.info(`Reverted ${targetItems.length} components back to pending`);
-                      pendingSilentReloadRef.current = true;
                     } catch (revErr) {
                       if (!isMountedRef.current) return;
                       toast.error(getErrorMessage(revErr, 'Failed to undo bulk receiving'));
@@ -1275,7 +1674,6 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
             : `Inwarded ${result.received_count} components from ${vendor.name}!`,
           undoAction
         );
-        pendingSilentReloadRef.current = true;
         return true;
       } catch (err) {
         toast.error(getErrorMessage(err, 'Failed to bulk receive components'));
@@ -1285,26 +1683,28 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditOrders, canReverseAllocation, patchAllocationField, toast, drainPendingSilentReload]
+    [canEditOrders, canReverseAllocation, patchAllocationField, toast, drainPendingSilentReload, markLocalMutation]
   );
 
   // Duplicate a BOM component row
   const handleDuplicateAllocationRow = useCallback(
     async (orderId: string, sourceAlloc: MaterialAllocation) => {
-      if (duplicatingAllocId) return;
+      if (duplicatingAllocIdRef.current) return;
       if (!canEditOrders) {
         toast.error('Permission denied: You do not have permission to add component rows.');
         return;
       }
-      const order = orders.find((o) => o.id === orderId);
+      const order = ordersRef.current.find((o) => o.id === orderId);
       if (order && (order.status === 'completed' || order.status === 'cancelled')) {
         toast.error(`Cannot modify archived order ${order.order_no}.`);
         return;
       }
 
+      duplicatingAllocIdRef.current = sourceAlloc.id;
       setDuplicatingAllocId(sourceAlloc.id);
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(orderId);
 
       try {
         const created = await addAllocationRow({
@@ -1318,9 +1718,10 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           location: sourceAlloc.location || 'Raw Stock Bay A',
         });
         if (!isMountedRef.current) return;
+        markLocalMutation(created.id);
 
         toast.success(`Added another line for "${sourceAlloc.component_name}"`);
-        setOrders((prev) =>
+        setOrdersAndRef((prev) =>
           prev.map((ord) =>
             ord.id === orderId
               ? {
@@ -1333,16 +1734,16 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
               : ord
           )
         );
-        pendingSilentReloadRef.current = true;
       } catch (err) {
         toast.error(getErrorMessage(err, 'Failed to add component line'));
       } finally {
+        duplicatingAllocIdRef.current = null;
         setDuplicatingAllocId(null);
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
         drainPendingSilentReload();
       }
     },
-    [canEditOrders, duplicatingAllocId, orders, toast, drainPendingSilentReload]
+    [canEditOrders, toast, drainPendingSilentReload, markLocalMutation, setOrdersAndRef]
   );
 
   // Add Custom Component Row
@@ -1355,7 +1756,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       const trimmed = componentName.trim();
       if (!trimmed) return false;
 
-      const order = orders.find((o) => o.id === orderId);
+      const order = ordersRef.current.find((o) => o.id === orderId);
       if (order && (order.status === 'completed' || order.status === 'cancelled')) {
         toast.error(`Cannot modify archived order ${order.order_no}.`);
         return false;
@@ -1363,6 +1764,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(orderId);
 
       try {
         const created = await addAllocationRow({
@@ -1371,9 +1773,10 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           qty: order?.total_qty || 0,
         });
         if (!isMountedRef.current) return false;
+        markLocalMutation(created.id);
 
         toast.success(`Added component "${trimmed}"`);
-        setOrders((prev) =>
+        setOrdersAndRef((prev) =>
           prev.map((ord) =>
             ord.id === orderId
               ? {
@@ -1386,7 +1789,6 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
               : ord
           )
         );
-        pendingSilentReloadRef.current = true;
         return true;
       } catch (err) {
         toast.error(getErrorMessage(err, 'Failed to add component'));
@@ -1396,7 +1798,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditOrders, orders, toast, drainPendingSilentReload]
+    [canEditOrders, toast, drainPendingSilentReload, markLocalMutation, setOrdersAndRef]
   );
 
   // Delete Pending Allocation Row
@@ -1406,7 +1808,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         toast.error('Permission denied: You do not have permission to delete component rows.');
         return;
       }
-      const order = orders.find((o) => o.material_allocations.some((a) => a.id === allocationId));
+      const order = ordersRef.current.find((o) =>
+        o.material_allocations.some((a) => a.id === allocationId)
+      );
       if (order && (order.status === 'completed' || order.status === 'cancelled')) {
         toast.error(`Cannot modify archived order ${order.order_no}.`);
         return;
@@ -1414,12 +1818,14 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(allocationId);
 
       try {
         await deleteAllocation(allocationId);
         if (!isMountedRef.current) return;
+        markLocalMutation(allocationId);
         toast.info(`Removed component "${componentName}"`);
-        setOrders((prev) =>
+        setOrdersAndRef((prev) =>
           prev.map((ord) => ({
             ...ord,
             material_allocations: ord.material_allocations.filter((a) => a.id !== allocationId),
@@ -1432,7 +1838,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditOrders, orders, toast, drainPendingSilentReload]
+    [canEditOrders, toast, drainPendingSilentReload, markLocalMutation, setOrdersAndRef]
   );
 
   // Section 6 Batch Details CRUD
@@ -1449,7 +1855,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         toast.error('Permission denied: Only Admin and Procurement Officer can add batch details.');
         return false;
       }
-      const targetOrder = orders.find((o) => o.id === orderId);
+      const targetOrder = ordersRef.current.find((o) => o.id === orderId);
       if (targetOrder && (targetOrder.status === 'completed' || targetOrder.status === 'cancelled')) {
         toast.error(`Cannot modify archived order ${targetOrder.order_no}.`);
         return false;
@@ -1461,6 +1867,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(orderId);
 
       try {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1474,8 +1881,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           sort_order: nextSortOrder,
         });
         if (!isMountedRef.current) return false;
+        markLocalMutation(created.id);
 
-        setOrders((prev) =>
+        setOrdersAndRef((prev) =>
           prev.map((ord) =>
             ord.id === orderId
               ? {
@@ -1486,7 +1894,6 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           )
         );
         toast.success(`Added fragrance "${created.fragrance_name}" to Batch Details`);
-        pendingSilentReloadRef.current = true;
         return true;
       } catch (err) {
         toast.error(getErrorMessage(err, 'Failed to add fragrance batch detail'));
@@ -1496,7 +1903,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditOrders, orders, toast, drainPendingSilentReload]
+    [canEditOrders, toast, drainPendingSilentReload, markLocalMutation, setOrdersAndRef]
   );
 
   const handleUpdateBatchDetail = useCallback(
@@ -1509,7 +1916,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         toast.error('Permission denied: Only Admin and Procurement Officer can update batch details.');
         return false;
       }
-      const targetOrder = orders.find((o) => o.id === orderId);
+      const targetOrder = ordersRef.current.find((o) => o.id === orderId);
       if (targetOrder && (targetOrder.status === 'completed' || targetOrder.status === 'cancelled')) {
         toast.error(`Order ${targetOrder.order_no} is ${targetOrder.status} and locked.`);
         return false;
@@ -1517,6 +1924,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       const existingRow = targetOrder?.batch_details?.find((b) => b.id === batchDetailId);
       if (!existingRow) return false;
 
+      const expectedUpdatedAt =
+        patch.variants !== undefined ? existingRow.updated_at : null;
       const patchKeys = Object.keys(patch).sort().join(',');
       const seqKey = `${batchDetailId}:${patchKeys}`;
       if (!inflightBaselineRef.current.has(seqKey)) {
@@ -1543,7 +1952,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
-      setOrders((prev) =>
+      markLocalMutation(batchDetailId);
+      setOrdersAndRef((prev) =>
         prev.map((ord) =>
           ord.id === orderId
             ? {
@@ -1560,11 +1970,16 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           throw new Error('Workstation is offline. Reconnect before updating batch details.');
         }
-        const saved = await updateOrderBatchDetail(batchDetailId, patch);
+        const saved = await updateOrderBatchDetail(
+          batchDetailId,
+          patch,
+          expectedUpdatedAt ? { expectedUpdatedAt } : undefined
+        );
         if (!isMountedRef.current) return false;
+        markLocalMutation(batchDetailId);
         if (batchFieldSeqRef.current.get(seqKey) === seq) {
           inflightBaselineRef.current.delete(seqKey);
-          setOrders((prev) =>
+          setOrdersAndRef((prev) =>
             prev.map((ord) =>
               ord.id === orderId
                 ? {
@@ -1580,11 +1995,31 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         return true;
       } catch (err) {
         if (!isMountedRef.current) return false;
+        if (err instanceof OptimisticConcurrencyError) {
+          inflightBaselineRef.current.delete(seqKey);
+          const latest = await fetchOrderBatchDetailById(batchDetailId).catch(() => null);
+          if (latest && isMountedRef.current) {
+            setOrdersAndRef((prev) =>
+              prev.map((ord) =>
+                ord.id === orderId
+                  ? {
+                      ...ord,
+                      batch_details: (ord.batch_details ?? []).map((b) =>
+                        b.id === batchDetailId ? latest : b
+                      ),
+                    }
+                  : ord
+              )
+            );
+          }
+          toast.warning(err.message);
+          return false;
+        }
         if (batchFieldSeqRef.current.get(seqKey) === seq) {
           const baseline = inflightBaselineRef.current.get(seqKey) as Partial<OrderBatchDetail> | undefined;
           inflightBaselineRef.current.delete(seqKey);
           if (baseline) {
-            setOrders((prev) =>
+            setOrdersAndRef((prev) =>
               prev.map((ord) =>
                 ord.id === orderId
                   ? {
@@ -1605,7 +2040,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditOrders, orders, toast, drainPendingSilentReload]
+    [canEditOrders, toast, drainPendingSilentReload, markLocalMutation, setOrdersAndRef]
   );
 
   const handleDeleteBatchDetail = useCallback(
@@ -1614,7 +2049,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         toast.error('Permission denied: Only Admin and Procurement Officer can remove batch details.');
         return false;
       }
-      const targetOrder = orders.find((o) => o.id === orderId);
+      const targetOrder = ordersRef.current.find((o) => o.id === orderId);
       if (targetOrder && (targetOrder.status === 'completed' || targetOrder.status === 'cancelled')) {
         toast.error(`Cannot modify archived order ${targetOrder.order_no}.`);
         return false;
@@ -1625,7 +2060,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
-      setOrders((prev) =>
+      markLocalMutation(batchDetailId);
+      setOrdersAndRef((prev) =>
         prev.map((ord) =>
           ord.id === orderId
             ? {
@@ -1642,12 +2078,12 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         }
         await deleteOrderBatchDetail(batchDetailId);
         if (!isMountedRef.current) return false;
+        markLocalMutation(batchDetailId);
         toast.info(`Removed fragrance "${removed.fragrance_name}"`);
-        pendingSilentReloadRef.current = true;
         return true;
       } catch (err) {
         if (!isMountedRef.current) return false;
-        setOrders((prev) =>
+        setOrdersAndRef((prev) =>
           prev.map((ord) =>
             ord.id === orderId
               ? {
@@ -1664,7 +2100,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditOrders, orders, toast, drainPendingSilentReload]
+    [canEditOrders, toast, drainPendingSilentReload, markLocalMutation, setOrdersAndRef]
   );
 
   // Complete Order
@@ -1724,6 +2160,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       }
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(orderId);
       try {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           throw new Error('Workstation is offline. Reconnect before saving order changes.');
@@ -1741,7 +2178,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           { syncPendingBomQty: payload.syncPendingBomQty }
         );
         if (!isMountedRef.current) return false;
-        setOrders((prev) =>
+        markLocalMutation(orderId);
+        setOrdersAndRef((prev) =>
           prev.map((o) =>
             o.id === orderId
               ? {
@@ -1768,7 +2206,6 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
             ? `Updated order ${updated.order_no} & synced pending material quantities`
             : `Updated order ${updated.order_no}`
         );
-        pendingSilentReloadRef.current = true;
         return true;
       } catch (err) {
         toast.error(getErrorMessage(err, 'Failed to update order'));
@@ -1778,7 +2215,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditOrders, toast, drainPendingSilentReload]
+    [canEditOrders, toast, drainPendingSilentReload, markLocalMutation, setOrdersAndRef]
   );
 
   // Cancel Order
@@ -1913,7 +2350,8 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         }
         const seeded = await initOrderFollowUp(orderId);
         if (!isMountedRef.current) return false;
-        setOrders((prev) =>
+        markLocalMutation(orderId);
+        setOrdersAndRef((prev) =>
           prev.map((o) => (o.id === orderId ? { ...o, follow_up_steps: seeded } : o))
         );
         toast.success('Initialized follow-up checkpoints.');
@@ -1926,7 +2364,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditFollowUps, toast, drainPendingSilentReload]
+    [canEditFollowUps, toast, drainPendingSilentReload, markLocalMutation, setOrdersAndRef]
   );
 
   // Delete Order
@@ -1938,11 +2376,13 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       }
       loadSeqRef.current += 1;
       inFlightMutationsRef.current += 1;
+      markLocalMutation(order.id);
       try {
         await deleteProductionOrder(order.id);
         if (!isMountedRef.current) return false;
+        markLocalMutation(order.id);
         toast.success(`Order ${order.order_no} deleted`);
-        setOrders((prev) => prev.filter((o) => o.id !== order.id));
+        setOrdersAndRef((prev) => prev.filter((o) => o.id !== order.id));
         setRecentlyReceived((prev) => prev.filter((r) => r.order_id !== order.id));
         return true;
       } catch (err) {
@@ -1953,7 +2393,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         drainPendingSilentReload();
       }
     },
-    [canEditOrders, toast, drainPendingSilentReload]
+    [canEditOrders, toast, drainPendingSilentReload, markLocalMutation, setOrdersAndRef]
   );
 
   // Batch Create Production Orders
@@ -2074,6 +2514,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
 
   return {
     orders,
+    ordersRef,
+    inFlightFieldTargetRef,
+    printingTrackByAllocRef,
     recentlyReceived,
     recentSourceFilter,
     setRecentSourceFilter,
@@ -2085,6 +2528,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     suppliers,
     items,
     stages,
+    schemaReadiness,
     loading,
     refreshing,
     error,
@@ -2100,6 +2544,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     receiveModalTarget,
     setReceiveModalTarget,
     loadData,
+    flushPendingFieldSaves,
     registerCreatedItems,
     handleStepStatusChange,
     handleStepMessageSave,
