@@ -4,6 +4,28 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { BatchDetailsPanel } from '../BatchDetailsPanel';
 import type { Item, OrderBatchDetail, UnifiedProductionOrder } from '@/lib/types/database';
 
+const { toastMock, downloadBatchDetailsExcelMock } = vi.hoisted(() => ({
+  toastMock: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  },
+  downloadBatchDetailsExcelMock: vi.fn().mockResolvedValue('PO-2026-001_Batch_Details.xlsx'),
+}));
+
+vi.mock('@/components/Toast', () => ({
+  useToast: () => toastMock,
+}));
+
+vi.mock('../orderExcelExports', async () => {
+  const actual = await vi.importActual<typeof import('../orderExcelExports')>('../orderExcelExports');
+  return {
+    ...actual,
+    downloadBatchDetailsExcel: downloadBatchDetailsExcelMock,
+  };
+});
+
 const ITEMS: Item[] = [
   {
     id: 'frag-1',
@@ -353,5 +375,100 @@ describe('BatchDetailsPanel', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Fragrance name #1')).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Enter fragrance name/i)).toBeInTheDocument();
+  });
+
+  it('renders Download Excel in read-only mode, disables when empty, and warns on unsaved or focused edits without mutating', async () => {
+    const onAdd = vi.fn().mockResolvedValue(true);
+    const onUpdate = vi.fn(() => new Promise<boolean>(() => {})); // keeps saving in-flight
+    const onDelete = vi.fn().mockResolvedValue(true);
+
+    const { rerender } = render(
+      <BatchDetailsPanel
+        order={makeOrder([])}
+        items={ITEMS}
+        isReadOnly={true}
+        isDesktopLayout={true}
+        onAddBatchDetail={onAdd}
+        onUpdateBatchDetail={onUpdate}
+        onDeleteBatchDetail={onDelete}
+      />
+    );
+
+    const emptyDownloadBtn = screen.getByRole('button', {
+      name: /Download Batch Details Excel for PO-2026-001/i,
+    });
+    expect(emptyDownloadBtn).toBeDisabled();
+
+    // Untouched legacy row with variants: [] must NOT false-trigger unsaved warning
+    const legacyRow: OrderBatchDetail = {
+      id: 'bd-legacy',
+      order_id: 'ord-1',
+      sort_order: 1,
+      fragrance_name: 'Legacy Rose',
+      party_name: 'Aurora Perfumes',
+      variants: [],
+      total_qty: 400,
+      updated_by: null,
+      updated_by_user_id: null,
+      updated_at: '2026-12-01T12:00:00Z',
+      created_at: '2026-12-01T10:00:00Z',
+    };
+
+    rerender(
+      <BatchDetailsPanel
+        order={makeOrder([legacyRow])}
+        items={ITEMS}
+        isReadOnly={true}
+        isDesktopLayout={true}
+        onAddBatchDetail={onAdd}
+        onUpdateBatchDetail={onUpdate}
+        onDeleteBatchDetail={onDelete}
+      />
+    );
+
+    const readOnlyDownloadBtn = screen.getByRole('button', {
+      name: /Download Batch Details Excel for PO-2026-001/i,
+    });
+    expect(readOnlyDownloadBtn).toBeEnabled();
+    fireEvent.click(readOnlyDownloadBtn);
+    await waitFor(() => {
+      expect(downloadBatchDetailsExcelMock).toHaveBeenCalledTimes(1);
+    });
+    expect(toastMock.warning).not.toHaveBeenCalled();
+
+    // Switch to editable with persisted row + focused inline edit that blurs right before click
+    const persisted: OrderBatchDetail = {
+      ...legacyRow,
+      id: 'bd-1',
+      variants: [{ variant: '50ml', qty: 500 }],
+      total_qty: 500,
+    };
+    rerender(
+      <BatchDetailsPanel
+        order={makeOrder([persisted])}
+        items={ITEMS}
+        isReadOnly={false}
+        isDesktopLayout={true}
+        onAddBatchDetail={onAdd}
+        onUpdateBatchDetail={onUpdate}
+        onDeleteBatchDetail={onDelete}
+      />
+    );
+
+    const fragInput = screen.getByLabelText('Fragrance name #1');
+    fireEvent.focus(fragInput);
+    fireEvent.change(fragInput, { target: { value: 'Edited Oud' } });
+    fireEvent.blur(fragInput);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Download Batch Details Excel for PO-2026-001/i })
+    );
+
+    await waitFor(() => {
+      expect(toastMock.warning).toHaveBeenCalledTimes(1);
+      expect(downloadBatchDetailsExcelMock).toHaveBeenCalledTimes(2);
+    });
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(onDelete).not.toHaveBeenCalled();
   });
 });

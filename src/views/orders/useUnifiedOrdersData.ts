@@ -59,6 +59,7 @@ import {
   serializePrintingDetails,
   sortAllocations,
   sumPrintingDetailsQty,
+  type PrintingTrackEntry,
 } from './orderBomUtils';
 import { sortBatchDetails } from './orderContextualSections';
 import {
@@ -155,7 +156,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   const duplicatingAllocIdRef = useRef<string | null>(duplicatingAllocId);
   const schemaReadinessCheckedRef = useRef(false);
   const recentLocalMutationIdsRef = useRef<Map<string, number>>(new Map());
-  const printingTrackByAllocRef = useRef<Map<string, { inFlight: string | null; failed: string | null }>>(
+  const printingTrackByAllocRef = useRef<Map<string, PrintingTrackEntry>>(
     new Map()
   );
   const realtimeTimerRef = useRef<number | null>(null);

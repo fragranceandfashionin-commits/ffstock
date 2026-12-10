@@ -36,7 +36,7 @@ import type {
 } from '@/lib/types/database';
 import { classNames, formatDate, getTodayDateString } from '@/lib/utils';
 import { useMediaQuery } from '@/lib/useMediaQuery';
-import { formatPrintingSummary, isServiceComponent } from './orderBomUtils';
+import { formatPrintingSummary, isServiceComponent, type PrintingTrackEntry } from './orderBomUtils';
 import { SectionSlotsBody } from './SectionSlotsBody';
 import {
   CONTEXTUAL_SECTIONS,
@@ -117,6 +117,7 @@ export type ComponentTrackerPanelProps = {
     initialName: string;
   }) => void;
   onInitFollowUpSteps: (orderId: string) => Promise<boolean>;
+  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, PrintingTrackEntry>>;
 };
 
 const CATEGORY_ICONS: Record<ContextualSectionId, typeof Package> = {
@@ -178,6 +179,7 @@ export function ComponentTrackerPanel({
   onRevertAllocation,
   onOpenNewSkuModal,
   onInitFollowUpSteps,
+  sharedPrintingTrackRef,
 }: ComponentTrackerPanelProps) {
   const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
   const today = getTodayDateString();
@@ -1104,6 +1106,7 @@ export function ComponentTrackerPanel({
                     onOpenNewSkuModal={onOpenNewSkuModal}
                     onInitFollowUpSteps={onInitFollowUpSteps}
                     onViewChange={onViewChange}
+                    sharedPrintingTrackRef={sharedPrintingTrackRef}
                   />
                 </div>
                 )}

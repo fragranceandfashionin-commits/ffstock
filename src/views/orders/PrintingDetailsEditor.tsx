@@ -15,6 +15,7 @@ import {
   normalizePrintingDetails,
   serializePrintingDetails,
   sumPrintingDetailsQty,
+  type PrintingTrackEntry,
 } from './orderBomUtils';
 
 type DraftVariantRow = {
@@ -133,7 +134,7 @@ export type PrintingDetailsEditorProps = {
   isReadOnly: boolean;
   isReceived: boolean;
   draftGetterRef?: React.MutableRefObject<(() => PrintingDraftReadResult) | null>;
-  sharedTrackRef?: React.MutableRefObject<Map<string, { inFlight: string | null; failed: string | null }>>;
+  sharedTrackRef?: React.MutableRefObject<Map<string, PrintingTrackEntry>>;
   onCommitPrintingDetails: (nextDetails: PrintingBottleEntry[]) => Promise<boolean> | void;
 };
 
@@ -176,7 +177,7 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
     if (!sharedTrackRef) return null;
     let entry = sharedTrackRef.current.get(alloc.id);
     if (!entry) {
-      entry = { inFlight: null, failed: null };
+      entry = { inFlight: null, failed: null, dirty: false };
       sharedTrackRef.current.set(alloc.id, entry);
     }
     return entry;
@@ -205,6 +206,32 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
     },
     [getTrack]
   );
+
+  const draftExtracted = useMemo(() => extractValidPrintingEntries(groups), [groups]);
+  const isDirtyDraft = useMemo(() => {
+    if (isLocked) return false;
+    if (draftExtracted.hasAnyText) {
+      return (
+        draftExtracted.hasIncompleteWithText ||
+        serializePrintingDetails(draftExtracted.entries) !== savedSerialized
+      );
+    }
+    return savedSerialized !== '[]';
+  }, [isLocked, draftExtracted, savedSerialized]);
+
+  // Keep shared dirty flag updated synchronously during render and StrictMode-safe via effect
+  const currentTrackEntry = getTrack();
+  if (currentTrackEntry) {
+    currentTrackEntry.dirty = isDirtyDraft;
+  }
+
+  useEffect(() => {
+    const track = getTrack();
+    if (track) track.dirty = isDirtyDraft;
+    return () => {
+      if (track) track.dirty = false;
+    };
+  }, [getTrack, isDirtyDraft]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -551,7 +578,6 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
     void commitDrafts(next, { showIncompleteError: true });
   };
 
-  const draftExtracted = extractValidPrintingEntries(groups);
   const totalPrintingQty = sumPrintingDetailsQty(draftExtracted.entries);
   const showTotalFooter =
     draftExtracted.entries.length > 0 &&

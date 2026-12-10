@@ -1,5 +1,6 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, Droplets, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Check, Download, Droplets, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
+import { useToast } from '@/components/Toast';
 import { Button } from '@/components/ui';
 import type {
   Item,
@@ -8,9 +9,10 @@ import type {
   UnifiedProductionOrder,
 } from '@/lib/types/database';
 import { useMediaQuery } from '@/lib/useMediaQuery';
-import { classNames, formatDate } from '@/lib/utils';
+import { classNames, formatDate, getErrorMessage } from '@/lib/utils';
 import { PRESET_SIZES } from './orderBomUtils';
 import { sortBatchDetails } from './orderContextualSections';
+import { downloadBatchDetailsExcel } from './orderExcelExports';
 
 export type BatchDetailsPanelProps = {
   order: UnifiedProductionOrder;
@@ -263,6 +265,7 @@ type PersistedBatchRowProps = {
   isReadOnly: boolean;
   onUpdateBatchDetail: BatchDetailsPanelProps['onUpdateBatchDetail'];
   onDeleteBatchDetail: BatchDetailsPanelProps['onDeleteBatchDetail'];
+  onDirtyChange?: (rowId: string, isDirty: boolean) => void;
 };
 
 const PersistedBatchRow = memo(function PersistedBatchRow({
@@ -275,6 +278,7 @@ const PersistedBatchRow = memo(function PersistedBatchRow({
   isReadOnly,
   onUpdateBatchDetail,
   onDeleteBatchDetail,
+  onDirtyChange,
 }: PersistedBatchRowProps) {
   const savedFragrance = row.fragrance_name ?? '';
   const savedParty = row.party_name ?? '';
@@ -502,6 +506,39 @@ const PersistedBatchRow = memo(function PersistedBatchRow({
   })();
 
   const liveTotal = sumDraftVariantQty(draftVariants);
+
+  const isRowDirty = useMemo(() => {
+    if (isReadOnly) return false;
+    if (saving) return true;
+    if (draftFragrance.trim() !== savedFragrance.trim()) return true;
+    if (draftParty.trim() !== savedParty.trim()) return true;
+    if (
+      savedVariants.length === 0 &&
+      draftVariants.every((v) => !v.variant.trim() && !v.qty.trim())
+    ) {
+      return false;
+    }
+    const check = validateVariantsList(draftVariants);
+    if (!check.ok) return true;
+    return serializeVariants(check.variants) !== savedVariantsKey;
+  }, [
+    isReadOnly,
+    saving,
+    draftFragrance,
+    savedFragrance,
+    draftParty,
+    savedParty,
+    savedVariants.length,
+    savedVariantsKey,
+    draftVariants,
+  ]);
+
+  useEffect(() => {
+    onDirtyChange?.(row.id, isRowDirty);
+    return () => {
+      onDirtyChange?.(row.id, false);
+    };
+  }, [onDirtyChange, row.id, isRowDirty]);
 
   const auditTitle = row.updated_by
     ? `Updated by ${row.updated_by} • ${formatDate(row.updated_at)}`
@@ -835,9 +872,20 @@ export function BatchDetailsPanel({
   onDeleteBatchDetail,
 }: BatchDetailsPanelProps) {
   const datalistId = useId();
+  const toast = useToast();
   const matchesDesktop = useMediaQuery('(min-width: 1024px)');
   const effectiveDesktopLayout = isDesktopLayout ?? matchesDesktop;
   const [drafts, setDrafts] = useState<NewFragranceDraft[]>([]);
+  const [downloading, setDownloading] = useState(false);
+  const dirtyRowIdsRef = useRef<Set<string>>(new Set());
+
+  const handleRowDirtyChange = useCallback((rowId: string, isDirty: boolean) => {
+    if (isDirty) {
+      dirtyRowIdsRef.current.add(rowId);
+    } else {
+      dirtyRowIdsRef.current.delete(rowId);
+    }
+  }, []);
 
   const persistedRows = useMemo(
     () => sortBatchDetails(order.batch_details),
@@ -1014,6 +1062,24 @@ export function BatchDetailsPanel({
 
   const hasEntries = persistedRows.length > 0 || drafts.length > 0;
 
+  const handleDownloadExcel = async () => {
+    if (downloading || persistedRows.length === 0) return;
+    if (drafts.length > 0 || dirtyRowIdsRef.current.size > 0) {
+      toast.warning(
+        'Unsaved fragrance draft or inline edits were not included — downloaded last saved batch details.'
+      );
+    }
+    setDownloading(true);
+    try {
+      await downloadBatchDetailsExcel(order);
+      toast.success(`Downloaded Batch Details Excel for ${order.order_no}`);
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Failed to export Batch Details Excel'));
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   return (
     <div className="rounded-xl border border-indigo-200/70 bg-indigo-50/25 p-2.5 space-y-2">
       <datalist id={datalistId}>
@@ -1056,18 +1122,38 @@ export function BatchDetailsPanel({
           )}
         </div>
 
-        {!isReadOnly && (
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             type="button"
             variant="secondary"
             size="sm"
-            onClick={handleOpenNewDraft}
+            loading={downloading}
+            disabled={persistedRows.length === 0 || downloading}
+            onClick={() => void handleDownloadExcel()}
+            aria-label={`Download Batch Details Excel for ${order.order_no}`}
+            title={
+              persistedRows.length === 0
+                ? 'Save at least one fragrance entry before downloading Excel'
+                : 'Download Batch Details Excel (.xlsx)'
+            }
             className="min-h-[40px] lg:min-h-0"
           >
-            <Plus className="h-3.5 w-3.5" />
-            Add Fragrance
+            <Download className="h-3.5 w-3.5" />
+            Download Excel
           </Button>
-        )}
+          {!isReadOnly && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleOpenNewDraft}
+              className="min-h-[40px] lg:min-h-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Fragrance
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Empty State */}
@@ -1107,6 +1193,7 @@ export function BatchDetailsPanel({
                   isReadOnly={isReadOnly}
                   onUpdateBatchDetail={onUpdateBatchDetail}
                   onDeleteBatchDetail={onDeleteBatchDetail}
+                  onDirtyChange={handleRowDirtyChange}
                 />
               ))}
 
@@ -1237,6 +1324,7 @@ export function BatchDetailsPanel({
               isReadOnly={isReadOnly}
               onUpdateBatchDetail={onUpdateBatchDetail}
               onDeleteBatchDetail={onDeleteBatchDetail}
+              onDirtyChange={handleRowDirtyChange}
             />
           ))}
 

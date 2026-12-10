@@ -39,6 +39,7 @@ import { classNames, formatDate, getTodayDateString, normalizePhoneForWhatsApp }
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { FollowUpStepRow } from '../follow-up/FollowUpStepRow';
 import { buildWhatsAppFollowUpMessage, computeOrderFollowUpStats, sortFollowUpSteps } from '../follow-up/followUpUtils';
+import type { PrintingTrackEntry } from './orderBomUtils';
 import { SectionSlotsBody } from './SectionSlotsBody';
 import {
   groupOrderIntoContextualSections,
@@ -66,7 +67,7 @@ export type UnifiedOrderCardProps = {
   canAccessItems?: boolean;
   canAccessView?: (view: View) => boolean;
   today?: string;
-  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, { inFlight: string | null; failed: string | null }>>;
+  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, PrintingTrackEntry>>;
   precomputedSupplierOptions?: SearchSelectOption[];
   precomputedSkuOptionsByCategory?: Map<string, SearchSelectOption[]>;
   duplicatingAllocId: string | null;

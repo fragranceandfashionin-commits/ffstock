@@ -29,6 +29,7 @@ import {
   isPrintingComponent,
   isServiceComponent,
   sumPrintingDetailsQty,
+  type PrintingTrackEntry,
 } from './orderBomUtils';
 import type { AllocationDraftOverride } from './useUnifiedOrdersData';
 
@@ -73,7 +74,7 @@ export type BomAllocationRowProps = {
     initialName: string;
   }) => void;
   onNavigateToBatch: (batchNo: string) => void;
-  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, { inFlight: string | null; failed: string | null }>>;
+  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, PrintingTrackEntry>>;
   supplierOptionsOverride?: SearchSelectOption[];
   skuOptionsOverride?: SearchSelectOption[];
 };

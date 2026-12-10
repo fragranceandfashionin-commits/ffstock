@@ -16,6 +16,20 @@ import type {
   UnifiedProductionOrder,
 } from '@/lib/types/database';
 
+const { downloadBatchExcelMock, downloadPrintingExcelMock } = vi.hoisted(() => ({
+  downloadBatchExcelMock: vi.fn().mockResolvedValue('ORD-101_Batch_Details.xlsx'),
+  downloadPrintingExcelMock: vi.fn().mockResolvedValue('ORD-101_Printing_Details.xlsx'),
+}));
+
+vi.mock('../orderExcelExports', async () => {
+  const actual = await vi.importActual<typeof import('../orderExcelExports')>('../orderExcelExports');
+  return {
+    ...actual,
+    downloadBatchDetailsExcel: downloadBatchExcelMock,
+    downloadPrintingDetailsExcel: downloadPrintingExcelMock,
+  };
+});
+
 const toastMock = {
   success: vi.fn(),
   error: vi.fn(),
@@ -1365,5 +1379,108 @@ describe('OrdersView', () => {
     expect(
       screen.getByText('20261210000000_add_order_date_and_mandatory_due_date.sql')
     ).toBeInTheDocument();
+  });
+
+  it('shows Batch Details and Printing Excel buttons on archived orders and warns on incomplete Printing edits in By Component mode', async () => {
+    const archivedOrder = makeOrder({
+      id: 'ord-arch',
+      order_no: 'ORD-ARCH-1',
+      status: 'completed',
+      material_allocations: [
+        makeAlloc({
+          id: 'arch-print',
+          component_name: 'Printing',
+          sort_order: 8,
+          status: 'received',
+          printing_details: [
+            {
+              bottle_name: '100ml Clear Glass',
+              variants: [{ variant_name: '100ml', process: 'Gold Foil', qty: 1000 }],
+            },
+          ],
+        }),
+      ],
+      batch_details: [
+        {
+          id: 'arch-bd',
+          order_id: 'ord-arch',
+          sort_order: 1,
+          fragrance_name: 'Royal Oud',
+          party_name: 'Aurora Perfumes',
+          variants: [{ variant: '100ml', qty: 1000 }],
+          total_qty: 1000,
+          updated_by: 'Admin',
+          updated_by_user_id: null,
+          updated_at: '2026-12-01T12:00:00Z',
+          created_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+    });
+
+    const activePrintingOrder = makeOrder({
+      id: 'ord-act',
+      order_no: 'ORD-ACT-2',
+      status: 'in_progress',
+      material_allocations: [
+        makeAlloc({
+          id: 'act-print',
+          order_id: 'ord-act',
+          component_name: 'Printing',
+          sort_order: 8,
+          status: 'pending',
+          printing_details: [
+            {
+              bottle_name: '50ml Amber Glass',
+              variants: [{ variant_name: '50ml', process: 'Silk Screen', qty: 500 }],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const hookVal = {
+      ...buildHookValue([archivedOrder, activePrintingOrder]),
+      expandedOrderIds: new Set(['ord-arch']),
+      includeCompleted: true,
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    const archPrintBtn = await screen.findByRole('button', {
+      name: /Download Printing Details Excel for ORD-ARCH-1/i,
+    });
+    const archBatchBtn = screen.getByRole('button', {
+      name: /Download Batch Details Excel for ORD-ARCH-1/i,
+    });
+    expect(archPrintBtn).toBeEnabled();
+    expect(archBatchBtn).toBeEnabled();
+
+    fireEvent.click(archPrintBtn);
+    await waitFor(() => {
+      expect(downloadPrintingExcelMock).toHaveBeenCalledWith(archivedOrder, SUPPLIERS, {
+        sectionId: 'bottles_finish',
+      });
+    });
+
+    // Switch to By Component -> Bottles & Finish (Inline Edit) and edit Printing without qty
+    fireEvent.click(screen.getByRole('button', { name: /By Component/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Bottles & Finish/i }));
+
+    fireEvent.click(await screen.findByLabelText('Add bottle'));
+    const bottle2 = screen.getByLabelText('Printing bottle name 2');
+    fireEvent.focus(bottle2);
+    fireEvent.change(bottle2, { target: { value: 'Unsaved Bottle Line' } });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Download Printing Details Excel for ORD-ACT-2/i })
+    );
+
+    await waitFor(() => {
+      expect(toastMock.warning).toHaveBeenCalled();
+      expect(downloadPrintingExcelMock).toHaveBeenCalledWith(activePrintingOrder, SUPPLIERS, {
+        sectionId: 'bottles_finish',
+      });
+    });
   });
 });

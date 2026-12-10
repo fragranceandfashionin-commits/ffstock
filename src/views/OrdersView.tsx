@@ -43,6 +43,7 @@ import {
   commitVariantTokens,
   hasPendingBottles,
   isServiceComponent,
+  type PrintingTrackEntry,
   mapFailedBatchOrderLines,
   validateAndBuildBatchOrderPayloads,
   type BatchOrderLineDraft,
@@ -171,7 +172,7 @@ export function OrdersView({
   const resolvedOrdersRef = hookOrdersRef ?? fallbackOrdersRef;
 
   const fallbackPrintingTrackRef = useRef(
-    new Map<string, { inFlight: string | null; failed: string | null }>()
+    new Map<string, PrintingTrackEntry>()
   );
   const resolvedPrintingTrackRef = hookPrintingTrackRef ?? fallbackPrintingTrackRef;
 
@@ -1345,6 +1346,7 @@ export function OrdersView({
             }
             onOpenNewSkuModal={setSkuTargetAllocation}
             onInitFollowUpSteps={handleInitFollowUpSteps}
+            sharedPrintingTrackRef={resolvedPrintingTrackRef}
           />
         ) : activeMode === 'supplier-pending' ? (
           <PendingBySupplierPanel

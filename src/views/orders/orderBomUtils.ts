@@ -5,6 +5,12 @@ import { isValidIsoDateString } from '@/lib/utils';
 
 export const PRESET_SIZES = ['30ml', '50ml', '100ml', '200ml'] as const;
 
+export type PrintingTrackEntry = {
+  inFlight: string | null;
+  failed: string | null;
+  dirty?: boolean;
+};
+
 export function isServiceComponent(componentName: string): boolean {
   return /(printing|coating|stamping|metalliz|emboss|coloring|frosting|lacquer|etching)/i.test(
     componentName || ''

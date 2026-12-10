@@ -16,6 +16,7 @@ import type {
 import { FollowUpStepRow } from '../follow-up/FollowUpStepRow';
 import { BatchDetailsPanel } from './BatchDetailsPanel';
 import { BomAllocationList } from './BomAllocationList';
+import type { PrintingTrackEntry } from './orderBomUtils';
 import type { ContextualSectionGroup } from './orderContextualSections';
 import type { AllocationDraftOverride } from './useUnifiedOrdersData';
 
@@ -83,7 +84,7 @@ export type SectionSlotsBodyProps = {
   }) => void;
   onInitFollowUpSteps: (orderId: string) => Promise<boolean>;
   onViewChange?: (view: View, context?: NavigationContext) => void;
-  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, { inFlight: string | null; failed: string | null }>>;
+  sharedPrintingTrackRef?: React.MutableRefObject<Map<string, PrintingTrackEntry>>;
   precomputedSupplierOptions?: SearchSelectOption[];
   precomputedSkuOptionsByCategory?: Map<string, SearchSelectOption[]>;
 };
@@ -220,6 +221,7 @@ export const SectionSlotsBody = memo(function SectionSlotsBody({
               today={today}
               isDesktopLayout={isDesktopLayout}
               displayIndexStart={slot.displayIndexStart}
+              sectionId={section.id}
               canEditOrders={canEditOrders}
               canAllocateStockBom={canAllocateStockBom}
               canReverseAllocation={canReverseAllocation}

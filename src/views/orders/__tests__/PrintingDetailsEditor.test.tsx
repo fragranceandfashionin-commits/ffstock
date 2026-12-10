@@ -1,13 +1,36 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { BomAllocationList } from '../BomAllocationList';
+import type { PrintingTrackEntry } from '../orderBomUtils';
 import type {
   Item,
   MaterialAllocation,
   Supplier,
   UnifiedProductionOrder,
 } from '@/lib/types/database';
+
+const { toastMock, downloadPrintingDetailsExcelMock } = vi.hoisted(() => ({
+  toastMock: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  },
+  downloadPrintingDetailsExcelMock: vi.fn().mockResolvedValue('PO-2026-200_Printing_Details.xlsx'),
+}));
+
+vi.mock('@/components/Toast', () => ({
+  useToast: () => toastMock,
+}));
+
+vi.mock('../orderExcelExports', async () => {
+  const actual = await vi.importActual<typeof import('../orderExcelExports')>('../orderExcelExports');
+  return {
+    ...actual,
+    downloadPrintingDetailsExcel: downloadPrintingDetailsExcelMock,
+  };
+});
 
 const SUPPLIERS: Supplier[] = [
   { id: 'sup-1', name: 'Shree Print Works', contact: '9999999999', created_at: '2026-12-01T00:00:00Z' },
@@ -75,6 +98,10 @@ function makeOrder(overrides: Partial<UnifiedProductionOrder> = {}): UnifiedProd
 }
 
 describe('Printing single-row UI & PrintingDetailsEditor', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
   it('renders dedicated desktop Printing table headers in exact sequential order', () => {
     const alloc = makePrintingAlloc();
     render(
@@ -456,5 +483,128 @@ describe('Printing single-row UI & PrintingDetailsEditor', () => {
     expect(onInitiateReceive).not.toHaveBeenCalled();
     expect(screen.getByText(/Enter a valid whole number quantity/i)).toBeInTheDocument();
     expect(screen.getByText('Fix incomplete printing line')).toBeInTheDocument();
+  });
+
+  it('renders Printing Download Excel button (desktop & mobile), scopes by section, ignores untouched placeholders, and warns on dirty/pending drafts', async () => {
+    const sharedTrackRef = {
+      current: new Map<string, PrintingTrackEntry>(),
+    };
+
+    const untouchedAlloc = makePrintingAlloc({ id: 'p-untouched', vendor_id: null });
+    const configuredAlloc = makePrintingAlloc({
+      id: 'p-1',
+      status: 'pending',
+      printing_details: [
+        {
+          bottle_name: '100ml Clear Glass',
+          variants: [{ variant_name: '100ml', process: 'Gold Foil', qty: 600 }],
+        },
+      ],
+    });
+    const receivedAlloc = makePrintingAlloc({
+      id: 'p-2',
+      status: 'received',
+      printing_details: [
+        {
+          bottle_name: '50ml Amber Glass',
+          variants: [{ variant_name: '50ml', process: 'Black Ink', qty: 400 }],
+        },
+      ],
+    });
+    const customSection6Alloc = makePrintingAlloc({
+      id: 'p-custom',
+      component_name: 'Custom Foil Printing',
+      sort_order: 11,
+      printing_details: [
+        {
+          bottle_name: 'Box Sleeve',
+          variants: [{ variant_name: 'Std', process: 'UV', qty: 250 }],
+        },
+      ],
+    });
+
+    // 1. Untouched row disables button and does NOT mark dirty = true
+    const { rerender } = render(
+      <BomAllocationList
+        allocations={[untouchedAlloc]}
+        allAllocations={[untouchedAlloc]}
+        order={makeOrder({ material_allocations: [untouchedAlloc] })}
+        items={ITEMS}
+        suppliers={SUPPLIERS}
+        today="2026-12-08"
+        isDesktopLayout={true}
+        canEditOrders={true}
+        canAllocateStockBom={true}
+        canReverseAllocation={true}
+        canAccessItems={true}
+        isArchived={false}
+        duplicatingAllocId={null}
+        sharedPrintingTrackRef={sharedTrackRef}
+        onFieldChange={vi.fn().mockResolvedValue(true)}
+        onDuplicateRow={vi.fn()}
+        onDeleteRow={vi.fn()}
+        onInitiateReceive={vi.fn()}
+        onOpenCustomReceive={vi.fn()}
+        onRevertAllocation={vi.fn()}
+        onOpenNewSkuModal={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.getByRole('button', { name: /Download Printing Details Excel for PO-2026-200/i })
+    ).toBeDisabled();
+    expect(sharedTrackRef.current.get('p-untouched')?.dirty).toBeFalsy();
+
+    // 2. Action Needed Only (only pending p-1 passed in allocations, while p-2 is received and p-custom is Section 6)
+    const fullOrder = makeOrder({
+      material_allocations: [configuredAlloc, receivedAlloc, customSection6Alloc],
+    });
+    rerender(
+      <BomAllocationList
+        allocations={[configuredAlloc]}
+        allAllocations={fullOrder.material_allocations}
+        order={fullOrder}
+        sectionId="bottles_finish"
+        items={ITEMS}
+        suppliers={SUPPLIERS}
+        today="2026-12-08"
+        isDesktopLayout={false}
+        canEditOrders={true}
+        canAllocateStockBom={true}
+        canReverseAllocation={true}
+        canAccessItems={true}
+        isArchived={false}
+        duplicatingAllocId={null}
+        sharedPrintingTrackRef={sharedTrackRef}
+        onFieldChange={vi.fn().mockResolvedValue(true)}
+        onDuplicateRow={vi.fn()}
+        onDeleteRow={vi.fn()}
+        onInitiateReceive={vi.fn()}
+        onOpenCustomReceive={vi.fn()}
+        onRevertAllocation={vi.fn()}
+        onOpenNewSkuModal={vi.fn()}
+      />
+    );
+
+    // Header badge reflects full Section 1 Printing total (600 + 400 = 1,000), excluding Section 6 (250)
+    expect(screen.getByText('1,000 units')).toBeInTheDocument();
+
+    // Incomplete unsaved edit sets dirty = true -> triggers warning toast on export
+    fireEvent.click(screen.getByLabelText('Add bottle'));
+    const bottle2 = screen.getByLabelText('Printing bottle name 2');
+    fireEvent.focus(bottle2);
+    fireEvent.change(bottle2, { target: { value: 'Draft Bottle' } });
+    expect(sharedTrackRef.current.get('p-1')?.dirty).toBe(true);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Download Printing Details Excel for PO-2026-200/i })
+    );
+
+    await waitFor(() => {
+      expect(toastMock.warning).toHaveBeenCalledTimes(1);
+      expect(downloadPrintingDetailsExcelMock).toHaveBeenCalledWith(fullOrder, SUPPLIERS, {
+        sectionId: 'bottles_finish',
+      });
+    });
   });
 });
