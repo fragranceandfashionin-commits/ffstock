@@ -7,7 +7,6 @@ import {
   Lock,
   Plus,
   RefreshCw,
-  X,
 } from 'lucide-react';
 import {
   Button,
@@ -31,8 +30,9 @@ import { PendingBySupplierPanel } from './orders/PendingBySupplierPanel';
 import { ReceiveAllocationModal } from './orders/ReceiveAllocationModal';
 import { RecentlyInwardedPanel } from './orders/RecentlyInwardedPanel';
 import { UnifiedOrderCard, type OrderCardUiState } from './orders/UnifiedOrderCard';
+import { OrdersChecklistView } from './orders/OrdersChecklistView';
 import { OrdersKpiStrip } from './orders/OrdersKpiStrip';
-import { OrdersFilterToolbar } from './orders/OrdersFilterToolbar';
+import { OrdersFilterToolbar, type OrderViewLayout } from './orders/OrdersFilterToolbar';
 import { CreateOrderBatchModal } from './orders/CreateOrderBatchModal';
 import { EditOrderModal } from './orders/EditOrderModal';
 import { QuickClientModal } from './orders/QuickClientModal';
@@ -49,11 +49,18 @@ import {
   type BatchOrderLineDraft,
 } from './orders/orderBomUtils';
 import {
+  CONTEXTUAL_SECTIONS,
   buildUnifiedOrdersCsvRows,
+  computeClientOrderCounts,
+  computePendingBomOrderCount,
+  computeReadinessQuickCounts,
+  computeStepBottleneckCounts,
   computeUnifiedOrderKpis,
+  extractMatchedOrderContext,
   filterUnifiedOrders,
   type ComponentCategoryStatusFilter,
   type ContextualSectionId,
+  type MatchedOrderContext,
   type UnifiedOrderBomFilter,
   type UnifiedOrderStatusFilter,
 } from './orders/orderContextualSections';
@@ -216,6 +223,7 @@ export function OrdersView({
   );
 
   // Unified Order Filters & Focus Breadcrumb
+  const [orderViewLayout, setOrderViewLayout] = useState<OrderViewLayout>('cards');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<UnifiedOrderStatusFilter>('all');
   const [activeOnly, setActiveOnly] = useState(false);
@@ -226,7 +234,12 @@ export function OrdersView({
   const [showMobileSecondaryFilters, setShowMobileSecondaryFilters] = useState(false);
   const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
   const [returnMode, setReturnMode] = useState<OrdersWorkspaceMode>('orders');
+  const [recentlyResolvedTargets, setRecentlyResolvedTargets] = useState<
+    Map<string, { stepIds: Set<string>; allocIds: Set<string> }>
+  >(() => new Map());
+  const pendingReceiveTargetRef = useRef<{ orderId: string; allocId: string } | null>(null);
   const savedOrderFiltersRef = useRef<{
+    orderViewLayout: OrderViewLayout;
     searchQuery: string;
     statusFilter: UnifiedOrderStatusFilter;
     activeOnly: boolean;
@@ -366,6 +379,7 @@ export function OrdersView({
 
     if (initialOrderId) {
       hasInitializedExpansionRef.current = true;
+      setOrderViewLayout('cards');
       setSearchQuery('');
       setStatusFilter('all');
       setActiveOnly(false);
@@ -448,6 +462,7 @@ export function OrdersView({
   const restoreSavedOrderFilters = useCallback(() => {
     const snap = savedOrderFiltersRef.current;
     if (snap) {
+      setOrderViewLayout(snap.orderViewLayout);
       setSearchQuery(snap.searchQuery);
       setStatusFilter(snap.statusFilter);
       setActiveOnly(snap.activeOnly);
@@ -473,6 +488,7 @@ export function OrdersView({
     (orderId: string) => {
       if (focusedOrderId === null) {
         savedOrderFiltersRef.current = {
+          orderViewLayout,
           searchQuery,
           statusFilter,
           activeOnly,
@@ -485,6 +501,7 @@ export function OrdersView({
       setReturnMode(activeMode);
       setFocusedOrderId(orderId);
       setActiveMode('orders');
+      setOrderViewLayout('cards');
       setSearchQuery('');
       setStatusFilter('all');
       setActiveOnly(false);
@@ -502,6 +519,7 @@ export function OrdersView({
       bomFilter,
       focusedOrderId,
       hasInitializedExpansionRef,
+      orderViewLayout,
       readinessFilter,
       searchQuery,
       selectedClientId,
@@ -518,6 +536,59 @@ export function OrdersView({
     setActiveMode('by-component');
   }, []);
 
+  const clearRecentlyResolved = useCallback(() => {
+    pendingReceiveTargetRef.current = null;
+    setRecentlyResolvedTargets((prev) => (prev.size > 0 ? new Map() : prev));
+  }, []);
+
+  const recordResolvedStep = useCallback((orderId: string, stepId: string) => {
+    setRecentlyResolvedTargets((prev) => {
+      const next = new Map(prev);
+      const existing = next.get(orderId);
+      const stepIds = new Set(existing?.stepIds ?? []);
+      stepIds.add(stepId);
+      next.set(orderId, { stepIds, allocIds: new Set(existing?.allocIds ?? []) });
+      return next;
+    });
+  }, []);
+
+  const recordResolvedAlloc = useCallback((orderId: string, allocId: string) => {
+    setRecentlyResolvedTargets((prev) => {
+      const next = new Map(prev);
+      const existing = next.get(orderId);
+      const allocIds = new Set(existing?.allocIds ?? []);
+      allocIds.add(allocId);
+      next.set(orderId, { stepIds: new Set(existing?.stepIds ?? []), allocIds });
+      return next;
+    });
+  }, []);
+
+  const handleOrderStepStatusChange = useCallback(
+    (orderId: string, stepId: string, nextStatus: 'yes' | 'no' | 'pending') => {
+      if (
+        activeMode === 'orders' &&
+        (stepFilter !== 'all' || readinessFilter !== 'all') &&
+        canEditFollowUps
+      ) {
+        const order = resolvedOrdersRef.current.find((o) => o.id === orderId);
+        const targetStep = order?.follow_up_steps.find((s) => s.id === stepId);
+        if (targetStep && targetStep.status !== nextStatus) {
+          recordResolvedStep(orderId, stepId);
+        }
+      }
+      handleStepStatusChange(orderId, stepId, nextStatus);
+    },
+    [
+      activeMode,
+      canEditFollowUps,
+      handleStepStatusChange,
+      readinessFilter,
+      recordResolvedStep,
+      resolvedOrdersRef,
+      stepFilter,
+    ]
+  );
+
   const handleRequestReceive = useCallback(
     (
       alloc: MaterialAllocation,
@@ -525,6 +596,14 @@ export function OrdersView({
       drafts: AllocationDraftOverride | undefined,
       mode: 'initiate' | 'custom'
     ) => {
+      if (
+        activeMode === 'orders' &&
+        bomFilter === 'pending_bom' &&
+        order &&
+        (canEditOrders || (alloc.source === 'stock' && canAllocateStockBom))
+      ) {
+        pendingReceiveTargetRef.current = { orderId: order.id, allocId: alloc.id };
+      }
       if (
         isServiceComponent(alloc.component_name) &&
         order &&
@@ -539,7 +618,14 @@ export function OrdersView({
         void handleOpenCustomReceive(alloc, order, drafts);
       }
     },
-    [handleInitiateReceive, handleOpenCustomReceive]
+    [
+      activeMode,
+      bomFilter,
+      canAllocateStockBom,
+      canEditOrders,
+      handleInitiateReceive,
+      handleOpenCustomReceive,
+    ]
   );
 
   const requestDeleteAllocationRow = useCallback(
@@ -657,6 +743,60 @@ export function OrdersView({
     [orders]
   );
 
+  // Clear transient retention when filters change
+  useEffect(() => {
+    clearRecentlyResolved();
+  }, [
+    searchQuery,
+    statusFilter,
+    activeOnly,
+    selectedClientId,
+    readinessFilter,
+    stepFilter,
+    bomFilter,
+    includeCompleted,
+    includeCancelled,
+    clearRecentlyResolved,
+  ]);
+
+  // Clear only filter-seeded section focus/collapse when focused filters change (preserving manual isolation and focused-order section jumps)
+  useEffect(() => {
+    if (focusedOrderId !== null) return;
+    setOrderCardUiMap((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const [id, state] of prev.entries()) {
+        if (state.isFilterSeededFocus || state.isFilterSeededCollapse) {
+          changed = true;
+          next.set(id, {
+            ...state,
+            focusedSectionId: state.isFilterSeededFocus ? null : state.focusedSectionId,
+            collapsedSections: state.isFilterSeededCollapse ? new Set() : state.collapsedSections,
+            isFilterSeededFocus: false,
+            isFilterSeededCollapse: false,
+          });
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [stepFilter, readinessFilter, bomFilter, searchQuery, focusedOrderId]);
+
+  // Detect 1-click BOM receive completion (or test state updates) for vanishing-row retention
+  useEffect(() => {
+    const pending = pendingReceiveTargetRef.current;
+    if (!pending) return;
+    if (activeMode !== 'orders' || bomFilter !== 'pending_bom') {
+      pendingReceiveTargetRef.current = null;
+      return;
+    }
+    const order = orders.find((o) => o.id === pending.orderId);
+    const alloc = order?.material_allocations.find((a) => a.id === pending.allocId);
+    if (alloc && alloc.status === 'received') {
+      recordResolvedAlloc(pending.orderId, pending.allocId);
+      pendingReceiveTargetRef.current = null;
+    }
+  }, [orders, activeMode, bomFilter, recordResolvedAlloc]);
+
   const filteredOrders = useMemo(
     () =>
       filterUnifiedOrders(orders, {
@@ -671,14 +811,201 @@ export function OrdersView({
     [orders, searchQuery, statusFilter, activeOnly, selectedClientId, readinessFilter, stepFilter, bomFilter]
   );
 
+  const rawFilteredIds = useMemo(
+    () => new Set(filteredOrders.map((o) => o.id)),
+    [filteredOrders]
+  );
+
   const focusedTargetOrder = useMemo(
     () => (focusedOrderId ? orders.find((o) => o.id === focusedOrderId) ?? null : null),
     [focusedOrderId, orders]
   );
 
-  const displayedOrders = useMemo(
-    () => (focusedTargetOrder ? [focusedTargetOrder] : filteredOrders),
-    [focusedTargetOrder, filteredOrders]
+  const displayedOrders = useMemo(() => {
+    if (focusedTargetOrder) return [focusedTargetOrder];
+    if (recentlyResolvedTargets.size === 0) return filteredOrders;
+    const baseClientId = selectedClientId && selectedClientId !== 'all' ? selectedClientId : '';
+    return orders.filter((order) => {
+      if (rawFilteredIds.has(order.id)) return true;
+      if (!recentlyResolvedTargets.has(order.id)) return false;
+      if (activeOnly && order.status !== 'planning' && order.status !== 'in_progress') {
+        return false;
+      }
+      if (statusFilter !== 'all' && order.status !== statusFilter) return false;
+      if (baseClientId && order.client_id !== baseClientId) return false;
+      return true;
+    });
+  }, [
+    focusedTargetOrder,
+    recentlyResolvedTargets,
+    filteredOrders,
+    selectedClientId,
+    orders,
+    rawFilteredIds,
+    activeOnly,
+    statusFilter,
+  ]);
+
+  const stepBottleneckCounts = useMemo(
+    () =>
+      computeStepBottleneckCounts(orders, normalizedStages, {
+        searchQuery,
+        statusFilter,
+        activeOnly,
+        clientId: selectedClientId,
+        readiness: readinessFilter,
+        bomFilter,
+      }),
+    [
+      orders,
+      normalizedStages,
+      searchQuery,
+      statusFilter,
+      activeOnly,
+      selectedClientId,
+      readinessFilter,
+      bomFilter,
+    ]
+  );
+
+  const readinessQuickCounts = useMemo(
+    () =>
+      computeReadinessQuickCounts(orders, {
+        searchQuery,
+        statusFilter,
+        activeOnly,
+        clientId: selectedClientId,
+        stepKey: stepFilter,
+        bomFilter,
+      }),
+    [orders, searchQuery, statusFilter, activeOnly, selectedClientId, stepFilter, bomFilter]
+  );
+
+  const pendingBomOrderCount = useMemo(
+    () =>
+      computePendingBomOrderCount(orders, {
+        searchQuery,
+        statusFilter,
+        activeOnly,
+        clientId: selectedClientId,
+        readiness: readinessFilter,
+        stepKey: stepFilter,
+      }),
+    [orders, searchQuery, statusFilter, activeOnly, selectedClientId, readinessFilter, stepFilter]
+  );
+
+  const clientOrderCounts = useMemo(
+    () =>
+      computeClientOrderCounts(orders, {
+        searchQuery,
+        statusFilter,
+        activeOnly,
+        readiness: readinessFilter,
+        stepKey: stepFilter,
+        bomFilter,
+      }),
+    [orders, searchQuery, statusFilter, activeOnly, readinessFilter, stepFilter, bomFilter]
+  );
+
+  const matchedContextByOrderId = useMemo(() => {
+    const map = new Map<string, MatchedOrderContext>();
+    for (const order of displayedOrders) {
+      map.set(
+        order.id,
+        extractMatchedOrderContext(
+          order,
+          {
+            searchQuery,
+            readiness: readinessFilter,
+            stepKey: stepFilter,
+            bomFilter,
+          },
+          recentlyResolvedTargets.get(order.id)
+        )
+      );
+    }
+    return map;
+  }, [
+    displayedOrders,
+    searchQuery,
+    readinessFilter,
+    stepFilter,
+    bomFilter,
+    recentlyResolvedTargets,
+  ]);
+
+  const seedOrderCardUiForExpand = useCallback(
+    (orderId: string, explicitSectionId?: ContextualSectionId) => {
+      const ctx = matchedContextByOrderId.get(orderId);
+      handleOrderCardUiChange(orderId, (prev) => {
+        if (explicitSectionId) {
+          const nextCollapsed = new Set(prev.collapsedSections);
+          nextCollapsed.delete(explicitSectionId);
+          return {
+            ...prev,
+            focusedSectionId: explicitSectionId,
+            collapsedSections: nextCollapsed,
+            isFilterSeededFocus: true,
+          };
+        }
+        if (ctx?.suggestedSectionId && (!prev.focusedSectionId || prev.isFilterSeededFocus)) {
+          const nextCollapsed = new Set(prev.collapsedSections);
+          nextCollapsed.delete(ctx.suggestedSectionId);
+          return {
+            ...prev,
+            focusedSectionId: ctx.suggestedSectionId,
+            collapsedSections: nextCollapsed,
+            isFilterSeededFocus: true,
+          };
+        }
+        if (ctx && ctx.matchedSectionIds.length > 1 && prev.collapsedSections.size === 0) {
+          const matchedSet = new Set(ctx.matchedSectionIds);
+          const nonMatching = CONTEXTUAL_SECTIONS.map((s) => s.id).filter(
+            (id) => !matchedSet.has(id)
+          );
+          if (nonMatching.length > 0) {
+            return {
+              ...prev,
+              collapsedSections: new Set(nonMatching),
+              isFilterSeededCollapse: true,
+            };
+          }
+        }
+        return prev;
+      });
+    },
+    [handleOrderCardUiChange, matchedContextByOrderId]
+  );
+
+  const handleToggleOrderExpand = useCallback(
+    (orderId: string) => {
+      if (!expandedOrderIds.has(orderId)) {
+        seedOrderCardUiForExpand(orderId);
+      }
+      toggleOrderExpand(orderId);
+    },
+    [expandedOrderIds, seedOrderCardUiForExpand, toggleOrderExpand]
+  );
+
+  const handleExpandAllOrders = useCallback(() => {
+    for (const o of displayedOrders) {
+      if (!expandedOrderIds.has(o.id)) {
+        seedOrderCardUiForExpand(o.id);
+      }
+    }
+    expandOrders(displayedOrders.map((o) => o.id));
+  }, [displayedOrders, expandOrders, expandedOrderIds, seedOrderCardUiForExpand]);
+
+  const handleOpenOrderCardFromChecklist = useCallback(
+    (orderId: string, sectionId?: ContextualSectionId) => {
+      if (sectionId) {
+        seedOrderCardUiForExpand(orderId, sectionId);
+      } else {
+        seedOrderCardUiForExpand(orderId);
+      }
+      handleFocusOrder(orderId);
+    },
+    [handleFocusOrder, seedOrderCardUiForExpand]
   );
 
   const hasActiveFilters = Boolean(
@@ -702,6 +1029,7 @@ export function OrdersView({
     (includeCancelled ? 1 : 0);
 
   const clearAllFilters = () => {
+    clearRecentlyResolved();
     clearFocusIsolation();
     setSearchQuery('');
     setStatusFilter('all');
@@ -1045,7 +1373,10 @@ export function OrdersView({
                 variant="secondary"
                 size="sm"
                 disabled={refreshing}
-                onClick={() => void loadData(false)}
+                onClick={() => {
+                  clearRecentlyResolved();
+                  void loadData(false);
+                }}
                 title="Refresh all order & inventory sync records"
               >
                 <RefreshCw className={classNames('h-4 w-4', refreshing && 'animate-spin')} />
@@ -1161,6 +1492,8 @@ export function OrdersView({
             <OrdersFilterToolbar
               activeMode={activeMode}
               onModeSwitch={handleModeSwitch}
+              orderViewLayout={orderViewLayout}
+              onOrderViewLayoutChange={setOrderViewLayout}
               loading={loading}
               orders={orders}
               displayedOrdersCount={displayedOrders.length}
@@ -1168,16 +1501,21 @@ export function OrdersView({
               overdueVendorItems={kpis.overdueVendorItems}
               recentlyReceivedCount={recentlyReceived.length}
               clients={sortedClients}
-              normalizedStages={normalizedStages}
+              clientOrderCounts={clientOrderCounts}
+              readinessQuickCounts={readinessQuickCounts}
+              pendingBomOrderCount={pendingBomOrderCount}
+              stepBottleneckCounts={stepBottleneckCounts}
               searchQuery={searchQuery}
               onSearchQueryChange={setSearchQuery}
               statusFilter={statusFilter}
               onStatusFilterChange={(next) => {
                 setStatusFilter(next);
-                if (next === 'completed' || next === 'cancelled') {
+                if (next === 'all' || next === 'completed' || next === 'cancelled') {
                   setActiveOnly(false);
                 }
               }}
+              activeOnly={activeOnly}
+              onClearActiveOnly={() => setActiveOnly(false)}
               selectedClientId={selectedClientId}
               onSelectedClientIdChange={setSelectedClientId}
               readinessFilter={readinessFilter}
@@ -1201,7 +1539,7 @@ export function OrdersView({
               showMobileSecondaryFilters={showMobileSecondaryFilters}
               onToggleMobileSecondaryFilters={() => setShowMobileSecondaryFilters((v) => !v)}
               onClearAllFilters={clearAllFilters}
-              onExpandAll={() => expandOrders(displayedOrders.map((o) => o.id))}
+              onExpandAll={handleExpandAllOrders}
               onCollapseAll={collapseAllOrders}
               onClearFocusIsolation={clearFocusIsolation}
             />
@@ -1410,117 +1748,6 @@ export function OrdersView({
         ) : (
           /* Mode 1: Orders & Contextual Follow-Ups */
           <div className="space-y-3">
-            {/* Active Filter Chips */}
-            {hasActiveFilters && (
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                {searchQuery.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="inline-flex items-center gap-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 px-2.5 py-0.5 font-bold hover:bg-indigo-100 transition cursor-pointer"
-                  >
-                    <span>Search: &ldquo;{searchQuery.trim()}&rdquo;</span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                {statusFilter !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setStatusFilter('all')}
-                    className="inline-flex items-center gap-1 rounded-full bg-slate-200 text-slate-800 border border-slate-300 px-2.5 py-0.5 font-bold hover:bg-slate-300 transition cursor-pointer"
-                  >
-                    <span>Status: {statusFilter.replace('_', ' ')}</span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                {activeOnly && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveOnly(false)}
-                    className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 font-bold hover:bg-emerald-100 transition cursor-pointer"
-                  >
-                    <span>Active Orders Only</span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                {selectedClientId !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedClientId('all')}
-                    className="inline-flex items-center gap-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 px-2.5 py-0.5 font-bold hover:bg-indigo-100 transition cursor-pointer"
-                  >
-                    <span>
-                      Client: {clients.find((c) => c.id === selectedClientId)?.name || 'Selected'}
-                    </span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                {readinessFilter !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReadinessFilter('all');
-                      setActiveOnly(false);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-full bg-rose-50 text-rose-800 border border-rose-200 px-2.5 py-0.5 font-bold hover:bg-rose-100 transition cursor-pointer"
-                  >
-                    <span>Readiness: {readinessFilter}</span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                {stepFilter !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setStepFilter('all')}
-                    className="inline-flex items-center gap-1 rounded-full bg-slate-100 text-slate-800 border border-slate-300 px-2.5 py-0.5 font-bold hover:bg-slate-200 transition cursor-pointer"
-                  >
-                    <span>
-                      Stalled: {normalizedStages.find((s) => s.step_key === stepFilter)?.label || stepFilter}
-                    </span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                {bomFilter === 'pending_bom' && (
-                  <button
-                    type="button"
-                    onClick={() => setBomFilter('all')}
-                    className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-0.5 font-bold hover:bg-amber-200 transition cursor-pointer"
-                    title="Clear Pending Materials filter"
-                  >
-                    <span>Pending Materials Only</span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                {includeCompleted && (
-                  <button
-                    type="button"
-                    onClick={() => setIncludeCompleted(false)}
-                    className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 font-bold hover:bg-emerald-100 transition cursor-pointer"
-                  >
-                    <span>Including Completed</span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                {includeCancelled && (
-                  <button
-                    type="button"
-                    onClick={() => setIncludeCancelled(false)}
-                    className="inline-flex items-center gap-1 rounded-full bg-slate-100 text-slate-700 border border-slate-300 px-2.5 py-0.5 font-bold hover:bg-slate-200 transition cursor-pointer"
-                  >
-                    <span>Including Cancelled</span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={clearAllFilters}
-                  className="lg:hidden ml-auto font-semibold text-indigo-600 hover:underline cursor-pointer"
-                >
-                  Clear All
-                </button>
-              </div>
-            )}
-
             {/* Focused Order Breadcrumb */}
             {focusedTargetOrder && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3 py-2 text-xs text-indigo-950">
@@ -1581,6 +1808,30 @@ export function OrdersView({
                   ) : undefined
                 }
               />
+            ) : orderViewLayout === 'checklist' && !focusedTargetOrder ? (
+              <OrdersChecklistView
+                orders={displayedOrders}
+                allOrdersForColumns={orders}
+                normalizedStages={normalizedStages}
+                suppliers={suppliers}
+                today={today}
+                searchQuery={searchQuery}
+                readinessFilter={readinessFilter}
+                stepFilter={stepFilter}
+                bomFilter={bomFilter}
+                canEditOrders={canEditOrders}
+                canEditFollowUps={canEditFollowUps}
+                canAllocateStockBom={canAllocateStockBom}
+                missingStickerStagesInDb={missingStickerStagesInDb}
+                matchedContextByOrderId={matchedContextByOrderId}
+                recentlyResolvedTargets={recentlyResolvedTargets}
+                rawFilteredIds={rawFilteredIds}
+                onStepStatusChange={handleOrderStepStatusChange}
+                onStepMessageSave={handleStepMessageSave}
+                onInitFollowUpSteps={handleInitFollowUpSteps}
+                onInitiateReceive={(alloc, ord) => handleRequestReceive(alloc, ord, undefined, 'initiate')}
+                onOpenOrderCard={handleOpenOrderCardFromChecklist}
+              />
             ) : (
               <div className="space-y-3">
                 {displayedOrders.map((order) => (
@@ -1590,6 +1841,12 @@ export function OrdersView({
                     isExpanded={expandedOrderIds.has(order.id)}
                     uiState={orderCardUiMap.get(order.id)}
                     onUiStateChange={handleOrderCardUiChange}
+                    matchedContext={matchedContextByOrderId.get(order.id)}
+                    retainedTargets={recentlyResolvedTargets.get(order.id)}
+                    readinessFilter={readinessFilter}
+                    isRecentlyResolved={
+                      recentlyResolvedTargets.has(order.id) && !rawFilteredIds.has(order.id)
+                    }
                     items={items}
                     suppliers={suppliers}
                     canEditOrders={canEditOrders}
@@ -1603,9 +1860,9 @@ export function OrdersView({
                     precomputedSupplierOptions={precomputedSupplierOptions}
                     precomputedSkuOptionsByCategory={precomputedSkuOptionsByCategory}
                     duplicatingAllocId={duplicatingAllocId}
-                    onToggleExpand={toggleOrderExpand}
+                    onToggleExpand={handleToggleOrderExpand}
                     onViewChange={onViewChange}
-                    onStepStatusChange={handleStepStatusChange}
+                    onStepStatusChange={handleOrderStepStatusChange}
                     onStepMessageSave={handleStepMessageSave}
                     onAllocationFieldChange={handleAllocationFieldChange}
                     onDuplicateAllocationRow={handleDuplicateAllocationRow}
@@ -1707,15 +1964,25 @@ export function OrdersView({
           itemsCatalog={items}
           suppliers={suppliers}
           orderReservedByItem={orderReservedByItem}
-          onClose={() => setReceiveModalTarget(null)}
+          onClose={() => {
+            pendingReceiveTargetRef.current = null;
+            setReceiveModalTarget(null);
+          }}
           onItemsCreated={registerCreatedItems}
           onConfirm={async (opts) => {
             if (!receiveModalTarget) return false;
-            return executeReceiveAllocation(
+            const targetOrderId = receiveModalTarget.alloc.order_id;
+            const targetAllocId = receiveModalTarget.alloc.id;
+            const ok = await executeReceiveAllocation(
               receiveModalTarget.alloc,
               receiveModalTarget.order,
               opts
             );
+            if (ok && activeMode === 'orders' && bomFilter === 'pending_bom') {
+              recordResolvedAlloc(targetOrderId, targetAllocId);
+              pendingReceiveTargetRef.current = null;
+            }
+            return ok;
           }}
         />
 
@@ -1754,10 +2021,23 @@ export function OrdersView({
 
         <OrderLifecycleModals
           finishingConfirmTarget={finishingConfirmTarget}
-          onCloseFinishing={() => setFinishingConfirmTarget(null)}
+          onCloseFinishing={() => {
+            pendingReceiveTargetRef.current = null;
+            setFinishingConfirmTarget(null);
+          }}
           onConfirmFinishing={() => {
             if (!finishingConfirmTarget) return;
             const target = finishingConfirmTarget;
+            if (
+              activeMode === 'orders' &&
+              bomFilter === 'pending_bom' &&
+              target.order
+            ) {
+              pendingReceiveTargetRef.current = {
+                orderId: target.order.id,
+                allocId: target.alloc.id,
+              };
+            }
             setFinishingConfirmTarget(null);
             if (target.mode === 'initiate') {
               void handleInitiateReceive(target.alloc, target.order, target.drafts);

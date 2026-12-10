@@ -3,12 +3,18 @@ import {
   CONTEXTUAL_SECTIONS,
   buildOrderComponentSlices,
   buildUnifiedOrdersCsvRows,
+  computeClientOrderCounts,
   computeComponentCategorySummaries,
+  computePendingBomOrderCount,
+  computeReadinessQuickCounts,
+  computeStepBottleneckCounts,
   computeUnifiedOrderKpis,
+  extractMatchedOrderContext,
   filterUnifiedOrders,
   groupOrderIntoContextualSections,
 } from '../orderContextualSections';
 import type {
+  FollowUpStage,
   MaterialAllocation,
   OrderBatchDetail,
   OrderFollowUpStep,
@@ -634,6 +640,185 @@ describe('orderContextualSections', () => {
       const printingRow = rows.find((r) => r[11] === 'Printing');
       expect(printingRow?.[16]).toContain('100ml Fluted Clear');
       expect(printingRow?.[16]).toContain('Gold Foil Stamping: 400');
+    });
+  });
+
+  describe('faceted counts & extractMatchedOrderContext', () => {
+    it('computes single-axis faceted step, readiness, pending-BOM, and client counts', () => {
+      const stages: FollowUpStage[] = make9CanonicalSteps().map((s) => ({
+        id: `st-${s.sort_order}`,
+        step_key: s.step_key,
+        label: s.label,
+        group_name: s.group_name,
+        sort_order: s.sort_order,
+        party_type: s.party_type,
+        is_active: true,
+        created_at: '2026-12-01T00:00:00Z',
+      }));
+
+      const ord1 = makeUnifiedOrder('1', {
+        order_no: 'ORD-1',
+        client_id: 'cli-1',
+        status: 'in_progress',
+        material_allocations: [makeAlloc('a1', 'Box', 4, { status: 'pending' })],
+        follow_up_steps: make9CanonicalSteps({
+          order_confirmed: 'yes',
+          box_keyline_received: 'no',
+          box_keyline_sent_to_party: 'pending',
+        }),
+      });
+
+      // Duplicate box_keyline_received row (first is 'no', second is 'yes') must not double-count
+      const ord1WithDup = {
+        ...ord1,
+        follow_up_steps: [
+          ...ord1.follow_up_steps,
+          {
+            ...ord1.follow_up_steps[1],
+            id: 'dup-step-2',
+            status: 'yes' as const,
+          },
+        ],
+      };
+
+      const ord2 = makeUnifiedOrder('2', {
+        order_no: 'ORD-2',
+        client_id: 'cli-2',
+        status: 'planning',
+        material_allocations: [makeAlloc('a2', 'Box', 4, { status: 'received' })],
+        follow_up_steps: make9CanonicalSteps({
+          order_confirmed: 'yes',
+          box_keyline_received: 'yes',
+          box_keyline_sent_to_party: 'yes',
+          box_design_received: 'yes',
+          bottle_colour_approval: 'yes',
+          bottle_design_status: 'yes',
+          bottle_printing_positive: 'yes',
+          sticker_dimension_to_party: 'yes',
+          sticker_design_received: 'yes',
+        }),
+      });
+
+      const ordArchived = makeUnifiedOrder('3', {
+        order_no: 'ORD-3',
+        client_id: 'cli-1',
+        status: 'completed',
+        material_allocations: [makeAlloc('a3', 'Box', 4, { status: 'pending' })],
+        follow_up_steps: make9CanonicalSteps({
+          order_confirmed: 'pending',
+          box_keyline_received: 'pending',
+        }),
+      });
+
+      const allOrders = [ord1WithDup, ord2, ordArchived];
+
+      // Step bottleneck counts exclude stepKey so selecting box_keyline_received still shows other steps
+      const stepCounts = computeStepBottleneckCounts(allOrders, stages, {
+        statusFilter: 'all',
+        activeOnly: false,
+        clientId: 'all',
+        readiness: 'all',
+        bomFilter: 'pending_bom',
+        searchQuery: '',
+      });
+      const boxKl = stepCounts.find((s) => s.stepKey === 'box_keyline_received');
+      const boxSent = stepCounts.find((s) => s.stepKey === 'box_keyline_sent_to_party');
+      expect(boxKl?.blockedCount).toBe(1);
+      expect(boxKl?.pendingOrBlockedCount).toBe(1);
+      expect(boxKl?.doneCount).toBe(0);
+      expect(boxSent?.pendingOrBlockedCount).toBe(1);
+
+      // Empty stages fallback derives metadata from orders cleanly
+      const fallbackStepCounts = computeStepBottleneckCounts(allOrders, [], {
+        statusFilter: 'all',
+      });
+      expect(fallbackStepCounts).toHaveLength(9);
+      expect(computeStepBottleneckCounts([makeUnifiedOrder('empty', { follow_up_steps: [] })], [], {})).toEqual([]);
+
+      // Readiness counts exclude readiness while honoring bomFilter
+      const readinessWithBom = computeReadinessQuickCounts(allOrders, {
+        bomFilter: 'pending_bom',
+      });
+      expect(readinessWithBom).toEqual({
+        all: 1,
+        confirmed: 1,
+        unconfirmed: 0,
+        blocked: 1,
+        pending: 1,
+        ready: 0,
+      });
+
+      // Pending BOM count excludes bomFilter and scopes strictly to active orders
+      expect(computePendingBomOrderCount(allOrders, { readiness: 'all' })).toBe(1);
+      expect(computePendingBomOrderCount(allOrders, { readiness: 'ready' })).toBe(0);
+
+      // Client counts exclude clientId so selecting cli-1 still shows cli-2's count
+      const clientCounts = computeClientOrderCounts(allOrders, {
+        readiness: 'all',
+        bomFilter: 'all',
+      });
+      expect(clientCounts.totalCount).toBe(3);
+      expect(clientCounts.countsByClientId.get('cli-1')).toBe(2);
+      expect(clientCounts.countsByClientId.get('cli-2')).toBe(1);
+    });
+
+    it('extracts deduplicated matched context, retained targets, and suggestedSectionId accurately', () => {
+      const steps = make9CanonicalSteps(
+        {
+          order_confirmed: 'pending',
+          box_keyline_received: 'yes',
+          sticker_design_received: 'no',
+        },
+        {
+          box_keyline_received: 'Approved gold keyline',
+        }
+      );
+      const order = makeUnifiedOrder('ord-ctx', {
+        status: 'in_progress',
+        notes: 'Deliver before Friday rush',
+        material_allocations: [
+          makeAlloc('a-box', 'Box', 4, { status: 'received', description: 'Gold foil carton' }),
+          makeAlloc('a-stk', 'Sticker', 3, { status: 'pending', description: 'Matte label' }),
+        ],
+        follow_up_steps: steps,
+        batch_details: [makeBatchDetail({ fragrance_name: 'Amber Oud' })],
+      });
+
+      // 1. Order confirmation gate step -> suggestedSectionId must be null
+      const gateMatch = extractMatchedOrderContext(order, { readiness: 'unconfirmed' });
+      expect(gateMatch.matchedSteps.map((s) => s.step_key)).toEqual(['order_confirmed']);
+      expect(gateMatch.hasOrderGateMatch).toBe(true);
+      expect(gateMatch.suggestedSectionId).toBeNull();
+
+      // 2. Single-section step match -> suggestedSectionId resolves to exact ContextualSectionId
+      const stickerMatch = extractMatchedOrderContext(order, { readiness: 'blocked' });
+      expect(stickerMatch.matchedSteps.map((s) => s.step_key)).toEqual(['sticker_design_received']);
+      expect(stickerMatch.suggestedSectionId).toBe('sticker_labels');
+
+      // 3. Retained target keeps resolved step & received allocation visible even when filter no longer matches
+      const retainedMatch = extractMatchedOrderContext(
+        order,
+        { stepKey: 'box_keyline_received', bomFilter: 'pending_bom' },
+        { stepIds: new Set(['step-2']), allocIds: new Set(['a-box']) }
+      );
+      expect(retainedMatch.matchedSteps.map((s) => s.id)).toEqual(['step-2']);
+      expect(retainedMatch.matchedAllocations.map((a) => a.id)).toEqual(['a-stk', 'a-box']);
+      expect(retainedMatch.matchedSectionIds).toEqual(['box_keyline', 'sticker_labels']);
+      expect(retainedMatch.suggestedSectionId).toBeNull();
+
+      // 4. Received BOM search + order notes match -> note snippet extracted and suggestedSectionId null
+      const noteMatch = extractMatchedOrderContext(order, { searchQuery: 'Friday' });
+      expect(noteMatch.matchedNoteSnippet).toContain('Friday');
+      expect(noteMatch.suggestedSectionId).toBeNull();
+
+      const receivedBomSearch = extractMatchedOrderContext(order, { searchQuery: 'Gold foil carton' });
+      expect(receivedBomSearch.matchedAllocations.map((a) => a.id)).toEqual(['a-box']);
+      expect(receivedBomSearch.suggestedSectionId).toBe('box_keyline');
+
+      // 5. Batch detail search maps to raw_material_custom
+      const batchMatch = extractMatchedOrderContext(order, { searchQuery: 'Amber Oud' });
+      expect(batchMatch.matchedBatchDetails).toHaveLength(1);
+      expect(batchMatch.suggestedSectionId).toBe('raw_material_custom');
     });
   });
 });

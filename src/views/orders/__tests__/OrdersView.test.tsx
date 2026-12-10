@@ -5,6 +5,7 @@ import { Card } from '@/components/ui';
 import { getTodayDateString } from '@/lib/utils';
 import { OrdersView } from '../../OrdersView';
 import { BomAllocationRow } from '../BomAllocationRow';
+import type { ReceiveModalTarget } from '../useUnifiedOrdersData';
 import type {
   Client,
   FollowUpStage,
@@ -20,6 +21,8 @@ const { downloadBatchExcelMock, downloadPrintingExcelMock } = vi.hoisted(() => (
   downloadBatchExcelMock: vi.fn().mockResolvedValue('ORD-101_Batch_Details.xlsx'),
   downloadPrintingExcelMock: vi.fn().mockResolvedValue('ORD-101_Printing_Details.xlsx'),
 }));
+
+const canPerformMock = vi.fn<(perm?: string) => boolean>(() => true);
 
 vi.mock('../orderExcelExports', async () => {
   const actual = await vi.importActual<typeof import('../orderExcelExports')>('../orderExcelExports');
@@ -45,7 +48,7 @@ vi.mock('@/components/Toast', () => ({
 
 vi.mock('@/lib/auth', () => ({
   useAuth: () => ({
-    canPerform: () => true,
+    canPerform: (perm?: string) => canPerformMock(perm),
     canAccessView: () => true,
     role: 'admin',
     user: { id: 'u-1', name: 'Admin', role: 'admin', is_active: true, email: 'admin@ffstock.internal' },
@@ -239,6 +242,7 @@ function buildHookValue(orders: UnifiedProductionOrder[]) {
 describe('OrdersView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    canPerformMock.mockImplementation(() => true);
   });
 
   it('routes Overdue Vendor KPI directly to Pending by Supplier with overdue filter', async () => {
@@ -844,18 +848,24 @@ describe('OrdersView', () => {
 
     render(<OrdersView />);
 
-    const clientSelect = await screen.findByLabelText('Filter by Client');
-    fireEvent.change(clientSelect, { target: { value: 'cli-1' } });
+    const clientPicker = await screen.findByRole('button', { name: 'Filter by Client' });
+    fireEvent.click(clientPicker);
+    const clientListbox = await screen.findByRole('listbox', { name: 'Filter by Client' });
+    fireEvent.click(within(clientListbox).getByRole('option', { name: /Aurora Perfumes/i }));
 
-    const confirmedCard = screen.getByRole('button', { name: /Confirmed/i });
+    const confirmedCard = screen.getByRole('button', { name: /Confirmed.*Party approved/i });
     fireEvent.click(confirmedCard);
-    expect((screen.getByLabelText('Filter by Client') as HTMLSelectElement).value).toBe('cli-1');
+    expect(screen.getByRole('button', { name: 'Filter by Client' })).toHaveTextContent('Aurora Perfumes');
     expect(screen.getByText('ORD-101')).toBeInTheDocument();
     expect(screen.queryByText('ORD-102')).not.toBeInTheDocument();
 
     // Clicking active KPI card again toggles it back off
     fireEvent.click(confirmedCard);
-    expect((screen.getByLabelText('Filter by Follow-Up Readiness') as HTMLSelectElement).value).toBe('all');
+    const readinessGroup = screen.getByRole('group', { name: 'Follow-up readiness filters' });
+    expect(within(readinessGroup).getByRole('button', { name: /^All/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
 
     // Stale supplier search in By Supplier is cleared when clicking Overdue Vendor KPI
     fireEvent.click(screen.getByRole('button', { name: /By Supplier/i }));
@@ -1037,7 +1047,7 @@ describe('OrdersView', () => {
     expect(onFieldChange).toHaveBeenCalledWith('alloc-flush', 'timeline', '2026-12-20');
   });
 
-  it('shows a dismissible active search chip when searching orders', async () => {
+  it('allows clearing active search via SearchInput clear button and Clear All Filters', async () => {
     const hookVal = buildHookValue([makeOrder()]);
     useUnifiedOrdersDataMock.mockReturnValue(hookVal);
 
@@ -1045,13 +1055,17 @@ describe('OrdersView', () => {
 
     const searchInput = await screen.findByPlaceholderText(
       /Search Order #, product, client, material, or step note/i
-    );
+    ) as HTMLInputElement;
     fireEvent.change(searchInput, { target: { value: 'ORD-101' } });
 
-    const searchChip = await screen.findByRole('button', { name: /Search: “ORD-101”/i });
-    fireEvent.click(searchChip);
+    const clearSearchBtn = await screen.findByRole('button', { name: 'Clear search' });
+    expect(await screen.findByRole('button', { name: 'Clear All Filters' })).toBeInTheDocument();
+    fireEvent.click(clearSearchBtn);
 
-    expect(screen.queryByRole('button', { name: /Search: “ORD-101”/i })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(searchInput.value).toBe('');
+      expect(screen.queryByRole('button', { name: 'Clear All Filters' })).not.toBeInTheDocument();
+    });
   });
 
   it('hides zeroed-out KPI strip when initial load fails with an error and zero orders', async () => {
@@ -1091,7 +1105,7 @@ describe('OrdersView', () => {
     render(<OrdersView />);
 
     expect(await screen.findByText('ORD-200')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Confirmed/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirmed.*Party approved/i }));
 
     expect(screen.getByText('ORD-201')).toBeInTheDocument();
     expect(screen.queryByText('ORD-200')).not.toBeInTheDocument();
@@ -1482,5 +1496,498 @@ describe('OrdersView', () => {
         sectionId: 'bottles_finish',
       });
     });
+  });
+
+  it('supports CompactSearchSelect client company search, composable triage pills, and step bottleneck chips with Hide 0', async () => {
+    const cli1 = { ...CLIENTS[0], id: 'cli-1', name: 'Aurora Perfumes', company_name: 'Aurora Luxe Pvt' };
+    const cli2 = { ...CLIENTS[0], id: 'cli-2', name: 'Maison Noir', company_name: 'Noir Fragrances' };
+    const ord1 = makeOrder({
+      id: 'ord-1',
+      order_no: 'ORD-101',
+      client_id: 'cli-1',
+      client: cli1,
+      material_allocations: [makeAlloc({ id: 'a1', order_id: 'ord-1', status: 'pending' })],
+      follow_up_steps: [
+        makeStep('yes'),
+        {
+          ...makeStep('no'),
+          id: 's1-kl',
+          order_id: 'ord-1',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor',
+        },
+      ],
+    });
+    const ord2 = makeOrder({
+      id: 'ord-2',
+      order_no: 'ORD-102',
+      client_id: 'cli-2',
+      client: cli2,
+      material_allocations: [makeAlloc({ id: 'a2', order_id: 'ord-2', status: 'received' })],
+      follow_up_steps: [
+        makeStep('yes'),
+        {
+          ...makeStep('yes'),
+          id: 's2-kl',
+          order_id: 'ord-2',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor',
+        },
+      ],
+    });
+
+    const hookVal = {
+      ...buildHookValue([ord1, ord2]),
+      clients: [cli1, cli2],
+      expandedOrderIds: new Set<string>(),
+    };
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    // Search client by company_name and reset back to All Clients cleanly
+    fireEvent.click(await screen.findByRole('button', { name: 'Filter by Client' }));
+    const clientSearch = await screen.findByPlaceholderText('Search client or company...');
+    fireEvent.change(clientSearch, { target: { value: 'Noir Fragrances' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Maison Noir/i }));
+    expect(screen.getByText('ORD-102')).toBeInTheDocument();
+    expect(screen.queryByText('ORD-101')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter by Client' }));
+    const resetSearch = await screen.findByPlaceholderText('Search client or company...');
+    fireEvent.change(resetSearch, { target: { value: '' } });
+    fireEvent.click(await screen.findByRole('option', { name: /All Clients \(2\)/i }));
+    expect(screen.getByText('ORD-101')).toBeInTheDocument();
+    expect(screen.getByText('ORD-102')).toBeInTheDocument();
+
+    // Composable Blocked + Pending Materials pills
+    const readinessGroup = screen.getByRole('group', { name: 'Follow-up readiness filters' });
+    fireEvent.click(within(readinessGroup).getByRole('button', { name: /Blocked \(1\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Pending Materials \(1\)/i }));
+    expect(screen.getByText('ORD-101')).toBeInTheDocument();
+    expect(screen.queryByText('ORD-102')).not.toBeInTheDocument();
+
+    // Clear and test Step Bottleneck chip + Hide 0 keeping selected 0-count chip visible
+    fireEvent.click(screen.getByRole('button', { name: 'Clear All Filters' }));
+    const stepGroup = screen.getByRole('group', { name: 'Step bottleneck filters' });
+    const confirmChip = within(stepGroup).getByRole('button', { name: /#1 Order Confirmed/i });
+    fireEvent.click(confirmChip);
+    expect(confirmChip).toHaveAttribute('aria-pressed', 'true');
+    // Both orders have order_confirmed === 'yes', so 0 matching orders, yet Hide 0 keeps active chip visible
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 0' }));
+    expect(within(stepGroup).getByRole('button', { name: /#1 Order Confirmed/i })).toBeInTheDocument();
+  });
+
+  it('renders inline step controls on collapsed cards, retains resolved rows until filter change, and supports +N more & Initialize Steps', async () => {
+    const fourSteps: OrderFollowUpStep[] = [
+      makeStep('pending'),
+      {
+        ...makeStep('pending'),
+        id: 's-2',
+        step_key: 'box_keyline_received',
+        label: 'Box Keyline Received',
+        group_name: 'Box & Keyline',
+        sort_order: 2,
+        party_type: 'vendor',
+      },
+      {
+        ...makeStep('pending'),
+        id: 's-3',
+        step_key: 'box_keyline_sent_to_party',
+        label: 'Send Box Keyline to Party',
+        group_name: 'Box & Keyline',
+        sort_order: 3,
+      },
+      {
+        ...makeStep('pending'),
+        id: 's-4',
+        step_key: 'box_design_received',
+        label: 'Box Design Received',
+        group_name: 'Box & Keyline',
+        sort_order: 4,
+      },
+    ];
+
+    let currentOrders: UnifiedProductionOrder[] = [
+      makeOrder({
+        id: 'ord-1',
+        order_no: 'ORD-101',
+        follow_up_steps: fourSteps,
+      }),
+      makeOrder({
+        id: 'ord-uninit',
+        order_no: 'ORD-102',
+        follow_up_steps: [],
+      }),
+    ];
+
+    const hookVal = {
+      ...buildHookValue(currentOrders),
+      expandedOrderIds: new Set<string>(),
+      handleStepStatusChange: vi.fn((orderId: string, stepId: string, nextStatus: 'yes' | 'no' | 'pending') => {
+        currentOrders = currentOrders.map((o) =>
+          o.id !== orderId
+            ? o
+            : {
+                ...o,
+                follow_up_steps: o.follow_up_steps.map((s) =>
+                  s.id === stepId ? { ...s, status: nextStatus } : s
+                ),
+              }
+        );
+        hookVal.orders = currentOrders;
+      }),
+    };
+    useUnifiedOrdersDataMock.mockImplementation(() => hookVal);
+
+    const { rerender } = render(<OrdersView />);
+
+    // Filter Pending Steps -> ord-1 collapsed shows 3 steps + "+1 more step" toggle
+    const readinessGroup = await screen.findByRole('group', { name: 'Follow-up readiness filters' });
+    fireEvent.click(within(readinessGroup).getByRole('button', { name: /Pending Steps \(1\)/i }));
+    expect(screen.getByText('Box Keyline Received')).toBeInTheDocument();
+    expect(screen.queryByText('Box Design Received')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /\+1 more step/i }));
+    expect(screen.getByText('Box Design Received')).toBeInTheDocument();
+
+    // Filter #2 Box Keyline Received and mark Yes inline -> card & row stay visible with Resolved ✓
+    fireEvent.click(screen.getByRole('button', { name: 'Clear All Filters' }));
+    const stepGroup = screen.getByRole('group', { name: 'Step bottleneck filters' });
+    fireEvent.click(within(stepGroup).getByRole('button', { name: /#2 Box Keyline Received/i }));
+
+    const inlineRowRadios = screen.getByRole('radiogroup', { name: 'Box Keyline Received status' });
+    fireEvent.click(within(inlineRowRadios).getByRole('radio', { name: 'Yes' }));
+    rerender(<OrdersView />);
+
+    expect(screen.getByText('ORD-101')).toBeInTheDocument();
+    expect(screen.getByText('Resolved ✓')).toBeInTheDocument();
+    expect(screen.getByLabelText('Custom message for Box Keyline Received')).toBeInTheDocument();
+
+    // Undoing Yes -> Pending clears Resolved ✓ immediately
+    fireEvent.click(
+      within(screen.getByRole('radiogroup', { name: 'Box Keyline Received status' })).getByRole(
+        'radio',
+        { name: 'Pending' }
+      )
+    );
+    rerender(<OrdersView />);
+    expect(screen.queryByText('Resolved ✓')).not.toBeInTheDocument();
+
+    // Unconfirmed filter surfaces Initialize Steps for uninitialized order
+    fireEvent.click(screen.getByRole('button', { name: 'Clear All Filters' }));
+    fireEvent.click(within(readinessGroup).getByRole('button', { name: /Unconfirmed/i }));
+    const initBtn = await screen.findByRole('button', { name: 'Initialize Steps' });
+    fireEvent.click(initBtn);
+    await waitFor(() => {
+      expect(hookVal.handleInitFollowUpSteps).toHaveBeenCalledWith('ord-uninit');
+    });
+  });
+
+  it('guards inline BOM actions by permission/status and retains resolved BOM cards across 1-click, finishing, and modal paths', async () => {
+    const ordVendor = makeOrder({
+      id: 'ord-v',
+      order_no: 'ORD-V1',
+      material_allocations: [
+        makeAlloc({ id: 'a-v', order_id: 'ord-v', component_name: 'Box', source: 'vendor', status: 'pending' }),
+        makeAlloc({ id: 'a-s', order_id: 'ord-v', component_name: 'Cap', source: 'stock', status: 'pending' }),
+        makeAlloc({ id: 'a-done', order_id: 'ord-v', component_name: 'Sticker', source: 'vendor', status: 'received' }),
+      ],
+    });
+    const ordFinish = makeOrder({
+      id: 'ord-f',
+      order_no: 'ORD-F1',
+      material_allocations: [
+        makeAlloc({ id: 'a-bot', order_id: 'ord-f', component_name: 'Bottles', source: 'vendor', status: 'pending' }),
+        makeAlloc({ id: 'a-coat', order_id: 'ord-f', component_name: 'Coating', source: 'vendor', status: 'pending' }),
+      ],
+    });
+
+    const hookVal = {
+      ...buildHookValue([ordVendor, ordFinish]),
+      expandedOrderIds: new Set<string>(),
+      receiveModalTarget: null as ReceiveModalTarget | null,
+    };
+    useUnifiedOrdersDataMock.mockImplementation(() => hookVal);
+
+    // 1. Read-only user sees no Receive/Allocate/Mark Done buttons on pending BOM pills
+    canPerformMock.mockImplementation((perm?: string) => perm !== 'manage_orders' && perm !== 'allocate_stock_bom');
+    const { unmount } = render(<OrdersView />);
+    fireEvent.click(await screen.findByRole('button', { name: /Pending Materials \(2\)/i }));
+    expect(screen.queryByRole('button', { name: /^Receive$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Allocate$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Mark Done$/i })).not.toBeInTheDocument();
+    unmount();
+
+    // 2. Stock allocation permission user sees Allocate on stock rows and not Receive on vendor rows
+    canPerformMock.mockImplementation((perm?: string) => perm === 'allocate_stock_bom');
+    const stockCheckView = render(<OrdersView />);
+    fireEvent.click(await screen.findByRole('button', { name: /Pending Materials \(2\)/i }));
+    expect(screen.getByRole('button', { name: /^Allocate$/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Receive$/i })).not.toBeInTheDocument();
+    stockCheckView.unmount();
+
+    // 3. Full-permission user sees Receive / Allocate / Mark Done and retains card on 1-click, finishing, and modal confirms
+    canPerformMock.mockImplementation(() => true);
+    let currentList = [
+      makeOrder({
+        id: 'ord-1',
+        order_no: 'ORD-SINGLE',
+        material_allocations: [
+          makeAlloc({ id: 'a-1', order_id: 'ord-1', component_name: 'Box', source: 'vendor', status: 'pending' }),
+        ],
+      }),
+      ordFinish,
+    ];
+    hookVal.orders = currentList;
+    hookVal.handleInitiateReceive = vi.fn((alloc) => {
+      if (alloc.id === 'a-1') {
+        currentList = currentList.map((o) =>
+          o.id !== 'ord-1'
+            ? o
+            : {
+                ...o,
+                material_allocations: o.material_allocations.map((a) =>
+                  a.id === 'a-1' ? { ...a, status: 'received' as const } : a
+                ),
+              }
+        );
+        hookVal.orders = currentList;
+      } else if (alloc.id === 'a-coat') {
+        currentList = currentList.map((o) =>
+          o.id !== 'ord-f'
+            ? o
+            : {
+                ...o,
+                material_allocations: o.material_allocations.map((a) =>
+                  a.id === 'a-coat' ? { ...a, status: 'received' as const } : a
+                ),
+              }
+        );
+        hookVal.orders = currentList;
+      }
+    });
+
+    const view2 = render(<OrdersView />);
+    fireEvent.click(await screen.findByRole('button', { name: /Pending Materials \(2\)/i }));
+
+    // 1-click Receive on ORD-SINGLE (last pending allocation) retains card with Received ✓
+    const receiveBtns = screen.getAllByRole('button', { name: /^Receive$/i });
+    fireEvent.click(receiveBtns[0]);
+    view2.rerender(<OrdersView />);
+    expect(screen.getByText('ORD-SINGLE')).toBeInTheDocument();
+    expect(screen.getByText('Received ✓')).toBeInTheDocument();
+    expect(screen.getByText('Resolved ✓')).toBeInTheDocument();
+
+    // Finishing confirm modal on ORD-F1: cancelling does not retain, confirming retains
+    fireEvent.click(screen.getByRole('button', { name: /Mark Done/i }));
+    const cancelWarnDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(cancelWarnDialog).getByRole('button', { name: 'Cancel' }));
+    expect(hookVal.handleInitiateReceive).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /Mark Done/i }));
+    const warnDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(warnDialog).getByRole('button', { name: 'Yes, Proceed Anyway' }));
+    view2.rerender(<OrdersView />);
+    expect(hookVal.handleInitiateReceive).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'a-coat' }),
+      expect.objectContaining({ id: 'ord-f' }),
+      undefined
+    );
+
+    // Modal cancel does not retain ORD-MODAL, whereas modal confirm retains it
+    const ordModal = makeOrder({
+      id: 'ord-m',
+      order_no: 'ORD-MODAL',
+      material_allocations: [
+        makeAlloc({ id: 'a-m', order_id: 'ord-m', component_name: 'Box', stock_item_id: null, status: 'pending' }),
+      ],
+    });
+    hookVal.orders = [ordModal];
+    hookVal.executeReceiveAllocation = vi.fn().mockResolvedValue(true);
+    hookVal.receiveModalTarget = {
+      alloc: { ...ordModal.material_allocations[0], order: ordModal, client: CLIENTS[0] },
+      order: ordModal,
+      initialSkuId: 'item-1',
+      initialQty: 1000,
+      initialLocation: 'Raw Stock Bay A',
+      initialVendorId: 'sup-1',
+    };
+    view2.rerender(<OrdersView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear All Filters' }));
+    fireEvent.click(screen.getByRole('button', { name: /Pending Materials \(1\)/i }));
+
+    const cancelledModal = await screen.findByRole('dialog');
+    fireEvent.click(within(cancelledModal).getByRole('button', { name: 'Cancel' }));
+    expect(hookVal.setReceiveModalTarget).toHaveBeenCalledWith(null);
+    hookVal.receiveModalTarget = null;
+    hookVal.orders = [
+      {
+        ...ordModal,
+        material_allocations: [{ ...ordModal.material_allocations[0], status: 'received' }],
+      },
+    ];
+    view2.rerender(<OrdersView />);
+    expect(screen.queryByText('ORD-MODAL')).not.toBeInTheDocument();
+
+    // Now confirm modal receive -> retains ORD-MODAL with Resolved ✓
+    hookVal.orders = [ordModal];
+    hookVal.receiveModalTarget = {
+      alloc: { ...ordModal.material_allocations[0], order: ordModal, client: CLIENTS[0] },
+      order: ordModal,
+      initialSkuId: 'item-1',
+      initialQty: 1000,
+      initialLocation: 'Raw Stock Bay A',
+      initialVendorId: 'sup-1',
+    };
+    view2.rerender(<OrdersView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear All Filters' }));
+    fireEvent.click(screen.getByRole('button', { name: /Pending Materials \(1\)/i }));
+    const modal = await screen.findByRole('dialog');
+    fireEvent.click(within(modal).getByRole('button', { name: /Confirm & Inward/i }));
+
+    await waitFor(() => {
+      expect(hookVal.executeReceiveAllocation).toHaveBeenCalled();
+    });
+    hookVal.orders = [
+      {
+        ...ordModal,
+        material_allocations: [{ ...ordModal.material_allocations[0], status: 'received' }],
+      },
+    ];
+    hookVal.receiveModalTarget = null;
+    view2.rerender(<OrdersView />);
+    expect(screen.getByText('ORD-MODAL')).toBeInTheDocument();
+    expect(screen.getByText('Resolved ✓')).toBeInTheDocument();
+  });
+
+  it('auto-focuses matching section on expand without hiding completed search matches across sections', async () => {
+    const order = makeOrder({
+      id: 'ord-1',
+      order_no: 'ORD-SEARCH',
+      material_allocations: [
+        makeAlloc({ id: 'a-box', component_name: 'Box', sort_order: 4, status: 'received', description: 'Gold Royal Foil' }),
+        makeAlloc({ id: 'a-stk', component_name: 'Sticker', sort_order: 3, status: 'pending', description: 'Gold Royal Sticker' }),
+        makeAlloc({ id: 'a-cap', component_name: 'Cap', sort_order: 6, status: 'pending', description: 'Matte Cap' }),
+      ],
+    });
+    const hookVal = {
+      ...buildHookValue([order]),
+      expandedOrderIds: new Set<string>(),
+      toggleOrderExpand: vi.fn((id: string) => {
+        hookVal.expandedOrderIds = new Set([id]);
+      }),
+    };
+    useUnifiedOrdersDataMock.mockImplementation(() => hookVal);
+
+    const { rerender } = render(<OrdersView />);
+    const searchInput = await screen.findByPlaceholderText(
+      /Search Order #, product, client, material, or step note/i
+    );
+    fireEvent.change(searchInput, { target: { value: 'Gold Royal' } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Box:/)).toBeInTheDocument();
+      expect(screen.getByText(/Sticker:/)).toBeInTheDocument();
+    });
+
+    // Expand card -> both matching sections (Box + Sticker, including received Box) stay expanded while non-matching Cap section collapses
+    fireEvent.click(screen.getByRole('button', { name: /ORD-SEARCH.*Midnight Oud/i }));
+    rerender(<OrdersView />);
+
+    expect(await screen.findByDisplayValue('Gold Royal Foil')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Gold Royal Sticker')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Matte Cap')).not.toBeInTheDocument();
+  });
+
+  it('supports Checklist view Matrix popover note flush, same-cell toggle close, 2-step Escape cancel, and Show All Orders restore', async () => {
+    const order1 = makeOrder({
+      id: 'ord-1',
+      order_no: 'ORD-101',
+      follow_up_steps: [
+        { ...makeStep('pending'), id: 's1', custom_message: 'Initial gate note' },
+        {
+          ...makeStep('no'),
+          id: 's2',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor',
+          custom_message: 'Waiting vendor PDF',
+        },
+      ],
+    });
+    const orderUninit = makeOrder({
+      id: 'ord-2',
+      order_no: 'ORD-102',
+      follow_up_steps: [],
+    });
+
+    const hookVal = {
+      ...buildHookValue([order1, orderUninit]),
+      expandedOrderIds: new Set<string>(),
+    };
+    useUnifiedOrdersDataMock.mockImplementation(() => hookVal);
+
+    render(<OrdersView />);
+
+    // Switch to Checklist view (defaults to Full Matrix when no focused filter is active)
+    fireEvent.click(await screen.findByRole('button', { name: /Checklist/i }));
+    expect(await screen.findByRole('button', { name: 'Init Steps' })).toBeInTheDocument();
+
+    // Open step #1 popover, edit note without blurring, then switch directly to step #2 -> flushes step #1 dirty note
+    const cell1 = screen.getByRole('button', { name: /ORD-101 · #1 Order Confirmed/i });
+    const cell2 = screen.getByRole('button', { name: /ORD-101 · #2 Box Keyline Received/i });
+    fireEvent.click(cell1);
+
+    const input1 = await screen.findByLabelText('Custom message for Order Confirmed');
+    fireEvent.change(input1, { target: { value: 'Flushed on cell switch' } });
+    fireEvent.click(cell2);
+
+    await waitFor(() => {
+      expect(hookVal.handleStepMessageSave).toHaveBeenCalledWith(
+        'ord-1',
+        's1',
+        'Flushed on cell switch'
+      );
+    });
+
+    // Dirty Escape #1 reverts draft without phantom save & keeps popover open; Escape #2 closes popover
+    hookVal.handleStepMessageSave.mockClear();
+    const input2 = await screen.findByLabelText('Custom message for Box Keyline Received');
+    fireEvent.change(input2, { target: { value: 'Cancelled draft' } });
+    fireEvent.keyDown(input2, { key: 'Escape' });
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect((screen.getByLabelText('Custom message for Box Keyline Received') as HTMLInputElement).value).toBe(
+      'Waiting vendor PDF'
+    );
+    expect(hookVal.handleStepMessageSave).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(hookVal.handleStepMessageSave).not.toHaveBeenCalled();
+
+    // Clicking same cell opens and then toggles closed
+    fireEvent.click(cell2);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    fireEvent.click(cell2);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Open order card from Checklist switches to Cards; Show All Orders restores Checklist
+    fireEvent.click(screen.getByRole('button', { name: 'ORD-101' }));
+    expect(await screen.findByRole('button', { name: 'Show All Orders' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cards' })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show All Orders' }));
+    expect(screen.getByRole('button', { name: 'Checklist' })).toHaveAttribute('aria-pressed', 'true');
   });
 });

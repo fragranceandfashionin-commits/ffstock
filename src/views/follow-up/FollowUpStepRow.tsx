@@ -7,6 +7,7 @@ export type FollowUpStepRowProps = {
   step: OrderFollowUpStep;
   orderId?: string;
   isReadOnly: boolean;
+  compact?: boolean;
   onStatusChange: (stepId: string, nextStatus: FollowUpStatus, orderId?: string) => void;
   onMessageSave: (stepId: string, nextMessage: string, orderId?: string) => Promise<boolean>;
 };
@@ -63,6 +64,7 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
   step,
   orderId,
   isReadOnly,
+  compact = false,
   onStatusChange,
   onMessageSave,
 }: FollowUpStepRowProps) {
@@ -173,14 +175,31 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
   const hasAudit = Boolean(step.updated_by || step.updated_by_user_id);
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-start lg:items-center rounded-xl border border-slate-200/80 bg-white px-2.5 sm:px-3 py-2 shadow-sm min-w-0">
+    <div
+      className={classNames(
+        'grid grid-cols-1 gap-2 items-start rounded-xl border border-slate-200/80 bg-white shadow-sm min-w-0',
+        compact
+          ? 'sm:grid-cols-12 sm:items-center px-2.5 py-1.5 gap-1.5'
+          : 'lg:grid-cols-12 lg:items-center px-2.5 sm:px-3 py-2'
+      )}
+    >
       {/* Step Number, Label & Counterparty */}
-      <div className="lg:col-span-4 flex items-center justify-between lg:justify-start gap-2 min-w-0">
+      <div
+        className={classNames(
+          'flex items-center justify-between gap-2 min-w-0',
+          compact ? 'sm:col-span-4 sm:justify-start' : 'lg:col-span-4 lg:justify-start'
+        )}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-slate-100 text-[10px] font-bold text-slate-700 border border-slate-200">
             {step.sort_order}
           </span>
-          <span className="text-xs sm:text-sm font-semibold text-slate-800 leading-snug break-words">
+          <span
+            className={classNames(
+              'font-semibold text-slate-800 leading-snug break-words',
+              compact ? 'text-xs' : 'text-xs sm:text-sm'
+            )}
+          >
             {step.label}
           </span>
         </div>
@@ -198,7 +217,12 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
       <div
         role="radiogroup"
         aria-label={`${step.label} status`}
-        className="lg:col-span-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)] sm:grid-cols-3 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,0.85fr)_minmax(0,1.3fr)] gap-1 w-full min-w-0"
+        className={classNames(
+          'grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)] sm:grid-cols-3 gap-1 w-full min-w-0',
+          compact
+            ? 'sm:col-span-3 sm:grid-cols-[minmax(0,0.85fr)_minmax(0,0.85fr)_minmax(0,1.25fr)]'
+            : 'lg:col-span-3 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,0.85fr)_minmax(0,1.3fr)]'
+        )}
       >
         {STATUS_OPTIONS.map((opt) => {
           const isSelected = step.status === opt.value;
@@ -212,7 +236,10 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
               disabled={isReadOnly}
               onClick={() => handleStatusClick(opt.value)}
               className={classNames(
-                'inline-flex items-center justify-center gap-1 rounded-lg border px-1 sm:px-1.5 py-1 text-[11px] font-bold transition min-h-[40px] sm:min-h-[34px] min-w-0 focus:outline-none focus:ring-2 focus:ring-slate-900/20',
+                'inline-flex items-center justify-center gap-1 rounded-lg border px-1 sm:px-1.5 font-bold transition min-w-0 focus:outline-none focus:ring-2 focus:ring-slate-900/20',
+                compact
+                  ? 'py-0.5 text-[11px] min-h-[32px] sm:min-h-[28px]'
+                  : 'py-1 text-[11px] min-h-[40px] sm:min-h-[34px]',
                 isSelected ? opt.activeCls : opt.inactiveCls,
                 isReadOnly ? 'opacity-75 cursor-default' : 'cursor-pointer'
               )}
@@ -225,7 +252,7 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
       </div>
 
       {/* Inline Custom Message & Audit Meta */}
-      <div className="lg:col-span-5 space-y-1 w-full min-w-0">
+      <div className={classNames('space-y-1 w-full min-w-0', compact ? 'sm:col-span-5' : 'lg:col-span-5')}>
         <div className="relative flex items-center">
           <input
             ref={inputRef}
@@ -255,15 +282,22 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
                 e.preventDefault();
                 void commitMessage();
               } else if (e.key === 'Escape') {
+                const wasDirty =
+                  draftMessage !== lastSyncedSavedRef.current || draftMessage !== savedMessage;
                 e.preventDefault();
+                if (wasDirty) {
+                  e.stopPropagation();
+                }
                 skipNextBlurSaveRef.current = true;
                 lastSyncedSavedRef.current = savedMessage;
+                latestDraftRef.current.draftMessage = savedMessage;
                 setDraftMessage(savedMessage);
                 inputRef.current?.blur();
               }
             }}
             className={classNames(
-              'w-full rounded-xl border bg-white pl-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 transition focus:outline-none focus:ring-2 focus:ring-slate-900/10 min-h-[40px] sm:min-h-[34px]',
+              'w-full rounded-xl border bg-white pl-2.5 text-xs text-slate-900 placeholder:text-slate-400 transition focus:outline-none focus:ring-2 focus:ring-slate-900/10',
+              compact ? 'py-1 min-h-[32px] sm:min-h-[28px]' : 'py-1.5 min-h-[40px] sm:min-h-[34px]',
               !isReadOnly && isDirty ? 'pr-16' : 'pr-2.5',
               isReadOnly
                 ? 'border-slate-200 bg-slate-50 text-slate-600 opacity-75 cursor-default'

@@ -1,4 +1,5 @@
 import type {
+  FollowUpStage,
   Item,
   MaterialAllocation,
   OrderBatchDetail,
@@ -9,6 +10,7 @@ import type {
 import { getTodayDateString } from '@/lib/utils';
 import {
   computeOrderFollowUpStats,
+  normalizeFollowUpItems,
   sanitizeCsvCell,
   sortFollowUpSteps,
   type FollowUpReadinessFilter,
@@ -718,6 +720,491 @@ export function filterUnifiedOrders(
 
     return true;
   });
+}
+
+export type CanonicalStageMeta = {
+  step_key: string;
+  label: string;
+  shortLabel: string;
+  group_name: string;
+  sort_order: number;
+  party_type: OrderFollowUpStep['party_type'];
+};
+
+export const CANONICAL_FOLLOW_UP_STAGES: readonly CanonicalStageMeta[] = [
+  {
+    step_key: 'order_confirmed',
+    label: 'Order Confirmed',
+    shortLabel: 'Confirm',
+    group_name: 'Order Confirmation',
+    sort_order: 1,
+    party_type: 'client',
+  },
+  {
+    step_key: 'box_keyline_received',
+    label: 'Box Keyline Received',
+    shortLabel: 'Box Keyline',
+    group_name: 'Box & Keyline',
+    sort_order: 2,
+    party_type: 'vendor',
+  },
+  {
+    step_key: 'box_keyline_sent_to_party',
+    label: 'Send Box Keyline to Party',
+    shortLabel: 'Keyline Sent',
+    group_name: 'Box & Keyline',
+    sort_order: 3,
+    party_type: 'client',
+  },
+  {
+    step_key: 'box_design_received',
+    label: 'Box Design Received',
+    shortLabel: 'Box Design',
+    group_name: 'Box & Keyline',
+    sort_order: 4,
+    party_type: 'client',
+  },
+  {
+    step_key: 'bottle_colour_approval',
+    label: 'Bottle Colour Approval',
+    shortLabel: 'Bottle Colour',
+    group_name: 'Bottles & Bottle Finish',
+    sort_order: 5,
+    party_type: 'client',
+  },
+  {
+    step_key: 'bottle_design_status',
+    label: 'Bottle Design Status',
+    shortLabel: 'Bottle Design',
+    group_name: 'Bottles & Bottle Finish',
+    sort_order: 6,
+    party_type: 'client',
+  },
+  {
+    step_key: 'bottle_printing_positive',
+    label: 'Bottle Printing (+Positive)',
+    shortLabel: 'Printing (+Pos)',
+    group_name: 'Bottles & Bottle Finish',
+    sort_order: 7,
+    party_type: 'internal',
+  },
+  {
+    step_key: 'sticker_dimension_to_party',
+    label: 'Sticker Dimension to Party',
+    shortLabel: 'Sticker Dim',
+    group_name: 'Sticker & Labels',
+    sort_order: 8,
+    party_type: 'client',
+  },
+  {
+    step_key: 'sticker_design_received',
+    label: 'Sticker Design Received',
+    shortLabel: 'Sticker Design',
+    group_name: 'Sticker & Labels',
+    sort_order: 9,
+    party_type: 'client',
+  },
+] as const;
+
+const SHORT_STEP_LABEL_MAP = new Map(
+  CANONICAL_FOLLOW_UP_STAGES.map((s) => [s.step_key, s.shortLabel])
+);
+
+export function getShortStepLabel(stepKey: string, fullLabel: string): string {
+  return SHORT_STEP_LABEL_MAP.get(stepKey) ?? fullLabel;
+}
+
+export type StepBottleneckCount = {
+  stepKey: string;
+  label: string;
+  shortLabel: string;
+  sortOrder: number;
+  groupName: string;
+  partyType: OrderFollowUpStep['party_type'];
+  pendingOrBlockedCount: number;
+  blockedCount: number;
+  doneCount: number;
+  totalWithStepCount: number;
+};
+
+/**
+ * Resolves ordered stage definitions from normalizedStages, falling back to
+ * canonical step metadata present on orders when stages haven't loaded yet.
+ */
+export function resolveOrderedStageMeta(
+  orders: UnifiedProductionOrder[],
+  normalizedStages: FollowUpStage[]
+): CanonicalStageMeta[] {
+  const stageMap = new Map<string, CanonicalStageMeta>();
+
+  const normalizedInput = normalizeFollowUpItems(normalizedStages).sort((a, b) => {
+    if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+    return a.step_key.localeCompare(b.step_key);
+  });
+
+  for (const st of normalizedInput) {
+    if (!stageMap.has(st.step_key)) {
+      stageMap.set(st.step_key, {
+        step_key: st.step_key,
+        label: st.label,
+        shortLabel: getShortStepLabel(st.step_key, st.label),
+        group_name: st.group_name,
+        sort_order: st.sort_order,
+        party_type: st.party_type,
+      });
+    }
+  }
+
+  if (stageMap.size > 0) {
+    return Array.from(stageMap.values());
+  }
+
+  for (const order of orders) {
+    for (const step of sortFollowUpSteps(order.follow_up_steps ?? [])) {
+      if (!stageMap.has(step.step_key)) {
+        stageMap.set(step.step_key, {
+          step_key: step.step_key,
+          label: step.label,
+          shortLabel: getShortStepLabel(step.step_key, step.label),
+          group_name: step.group_name,
+          sort_order: step.sort_order,
+          party_type: step.party_type,
+        });
+      }
+    }
+  }
+
+  return Array.from(stageMap.values()).sort((a, b) => {
+    if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+    return a.step_key.localeCompare(b.step_key);
+  });
+}
+
+/**
+ * Single-axis faceted step bottleneck counts evaluated with stepKey excluded.
+ */
+export function computeStepBottleneckCounts(
+  orders: UnifiedProductionOrder[],
+  normalizedStages: FollowUpStage[],
+  baseFilters: Omit<UnifiedOrderFilters, 'stepKey'>
+): StepBottleneckCount[] {
+  const stagesMeta = resolveOrderedStageMeta(orders, normalizedStages);
+  if (stagesMeta.length === 0) return [];
+
+  const matchingOrders = filterUnifiedOrders(orders, {
+    ...baseFilters,
+    stepKey: 'all',
+  });
+
+  const counters = new Map<
+    string,
+    { pendingOrBlockedCount: number; blockedCount: number; doneCount: number; totalWithStepCount: number }
+  >();
+  for (const st of stagesMeta) {
+    counters.set(st.step_key, {
+      pendingOrBlockedCount: 0,
+      blockedCount: 0,
+      doneCount: 0,
+      totalWithStepCount: 0,
+    });
+  }
+
+  for (const order of matchingOrders) {
+    const seenKeys = new Set<string>();
+    for (const step of sortFollowUpSteps(order.follow_up_steps ?? [])) {
+      if (seenKeys.has(step.step_key)) continue;
+      seenKeys.add(step.step_key);
+      const bucket = counters.get(step.step_key);
+      if (!bucket) continue;
+      bucket.totalWithStepCount += 1;
+      if (step.status === 'no') {
+        bucket.blockedCount += 1;
+        bucket.pendingOrBlockedCount += 1;
+      } else if (step.status === 'pending') {
+        bucket.pendingOrBlockedCount += 1;
+      } else if (step.status === 'yes') {
+        bucket.doneCount += 1;
+      }
+    }
+  }
+
+  return stagesMeta.map((st) => {
+    const bucket = counters.get(st.step_key)!;
+    return {
+      stepKey: st.step_key,
+      label: st.label,
+      shortLabel: st.shortLabel,
+      sortOrder: st.sort_order,
+      groupName: st.group_name,
+      partyType: st.party_type,
+      ...bucket,
+    };
+  });
+}
+
+export type ReadinessQuickCounts = Record<FollowUpReadinessFilter, number>;
+
+/**
+ * Single-axis faceted readiness counts evaluated with readiness excluded.
+ */
+export function computeReadinessQuickCounts(
+  orders: UnifiedProductionOrder[],
+  baseFilters: Omit<UnifiedOrderFilters, 'readiness'>
+): ReadinessQuickCounts {
+  const matchingOrders = filterUnifiedOrders(orders, {
+    ...baseFilters,
+    readiness: 'all',
+  });
+
+  const counts: ReadinessQuickCounts = {
+    all: matchingOrders.length,
+    confirmed: 0,
+    unconfirmed: 0,
+    blocked: 0,
+    pending: 0,
+    ready: 0,
+  };
+
+  for (const order of matchingOrders) {
+    const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
+    const stats = computeOrderFollowUpStats(steps);
+    if (stats.isConfirmed) counts.confirmed += 1;
+    else counts.unconfirmed += 1;
+    if (stats.isBlocked) counts.blocked += 1;
+    if (stats.pendingCount > 0) counts.pending += 1;
+    if (stats.isFullyReady) counts.ready += 1;
+  }
+
+  return counts;
+}
+
+/**
+ * Single-axis faceted count of active orders with at least one pending BOM item.
+ */
+export function computePendingBomOrderCount(
+  orders: UnifiedProductionOrder[],
+  baseFilters: Omit<UnifiedOrderFilters, 'bomFilter'>
+): number {
+  const matchingOrders = filterUnifiedOrders(orders, {
+    ...baseFilters,
+    bomFilter: 'all',
+  });
+
+  let count = 0;
+  for (const order of matchingOrders) {
+    const isActive = order.status === 'planning' || order.status === 'in_progress';
+    if (!isActive) continue;
+    if ((order.material_allocations ?? []).some((a) => a.status === 'pending')) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export type ClientOrderCounts = {
+  totalCount: number;
+  countsByClientId: Map<string, number>;
+};
+
+/**
+ * Single-axis faceted order counts per client evaluated with clientId excluded.
+ */
+export function computeClientOrderCounts(
+  orders: UnifiedProductionOrder[],
+  baseFilters: Omit<UnifiedOrderFilters, 'clientId'>
+): ClientOrderCounts {
+  const matchingOrders = filterUnifiedOrders(orders, {
+    ...baseFilters,
+    clientId: 'all',
+  });
+
+  const countsByClientId = new Map<string, number>();
+  for (const order of matchingOrders) {
+    if (order.client_id) {
+      countsByClientId.set(order.client_id, (countsByClientId.get(order.client_id) ?? 0) + 1);
+    }
+  }
+
+  return {
+    totalCount: matchingOrders.length,
+    countsByClientId,
+  };
+}
+
+export type RetainedOrderTargets = {
+  stepIds?: ReadonlySet<string>;
+  allocIds?: ReadonlySet<string>;
+};
+
+export type MatchedOrderContext = {
+  matchedSteps: OrderFollowUpStep[];
+  matchedAllocations: MaterialAllocation[];
+  matchedNoteSnippet: string | null;
+  matchedBatchDetails: OrderBatchDetail[];
+  matchedSectionIds: ContextualSectionId[];
+  suggestedSectionId: ContextualSectionId | null;
+  hasOrderGateMatch: boolean;
+  hasMatch: boolean;
+};
+
+function extractNoteSnippet(notes: string, normalizedQuery: string): string {
+  const trimmed = notes.trim();
+  if (trimmed.length <= 140) return trimmed;
+  const idx = trimmed.toLowerCase().indexOf(normalizedQuery);
+  if (idx < 0) return `${trimmed.slice(0, 137)}...`;
+  const start = Math.max(0, idx - 40);
+  const end = Math.min(trimmed.length, idx + normalizedQuery.length + 80);
+  const prefix = start > 0 ? '...' : '';
+  const suffix = end < trimmed.length ? '...' : '';
+  return `${prefix}${trimmed.slice(start, end).trim()}${suffix}`;
+}
+
+/**
+ * Extracts only the card-hidden items (steps, BOM rows, notes, batch details)
+ * that caused an order to match the current filters or remain retained after inline edits.
+ */
+export function extractMatchedOrderContext(
+  order: UnifiedProductionOrder,
+  filters: Pick<UnifiedOrderFilters, 'stepKey' | 'readiness' | 'bomFilter' | 'searchQuery'>,
+  retainedTargets?: RetainedOrderTargets
+): MatchedOrderContext {
+  const query = (filters.searchQuery ?? '').trim().toLowerCase();
+  const readiness = filters.readiness ?? 'all';
+  const stepKey = filters.stepKey && filters.stepKey !== 'all' ? filters.stepKey : '';
+  const bomFilter = filters.bomFilter ?? 'all';
+
+  const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
+  const allocs = sortAllocations(order.material_allocations ?? []);
+  const batchDetails = sortBatchDetails(order.batch_details);
+
+  const matchedStepIds = new Set<string>();
+
+  if (stepKey) {
+    const exactStep = steps.find((s) => s.step_key === stepKey);
+    if (exactStep) matchedStepIds.add(exactStep.id);
+  }
+
+  if (readiness === 'blocked') {
+    for (const s of steps) {
+      if (s.status === 'no') matchedStepIds.add(s.id);
+    }
+  } else if (readiness === 'pending') {
+    for (const s of steps) {
+      if (s.status === 'pending') matchedStepIds.add(s.id);
+    }
+  } else if (readiness === 'unconfirmed' || readiness === 'confirmed') {
+    const gateStep = steps.find((s) => s.step_key === 'order_confirmed');
+    if (gateStep) matchedStepIds.add(gateStep.id);
+  }
+
+  if (query) {
+    for (const s of steps) {
+      if ((s.custom_message ?? '').toLowerCase().includes(query)) {
+        matchedStepIds.add(s.id);
+      }
+    }
+  }
+
+  if (retainedTargets?.stepIds) {
+    for (const s of steps) {
+      if (retainedTargets.stepIds.has(s.id)) {
+        matchedStepIds.add(s.id);
+      }
+    }
+  }
+
+  const matchedSteps = steps.filter((s) => matchedStepIds.has(s.id));
+
+  const matchedAllocIds = new Set<string>();
+  const isActive = order.status === 'planning' || order.status === 'in_progress';
+
+  if (bomFilter === 'pending_bom' && isActive) {
+    for (const a of allocs) {
+      if (a.status === 'pending') matchedAllocIds.add(a.id);
+    }
+  }
+
+  if (query) {
+    for (const a of allocs) {
+      if (
+        a.component_name.toLowerCase().includes(query) ||
+        (a.description ?? '').toLowerCase().includes(query) ||
+        matchesPrintingDetailsQuery(a.printing_details, query)
+      ) {
+        matchedAllocIds.add(a.id);
+      }
+    }
+  }
+
+  if (retainedTargets?.allocIds) {
+    for (const a of allocs) {
+      if (retainedTargets.allocIds.has(a.id)) {
+        matchedAllocIds.add(a.id);
+      }
+    }
+  }
+
+  const matchedAllocations = allocs.filter((a) => matchedAllocIds.has(a.id));
+
+  const matchedNoteSnippet =
+    query && (order.notes ?? '').toLowerCase().includes(query)
+      ? extractNoteSnippet(order.notes!, query)
+      : null;
+
+  const matchedBatchDetails = query
+    ? batchDetails.filter(
+        (bd) =>
+          bd.fragrance_name.toLowerCase().includes(query) ||
+          (bd.party_name ?? '').toLowerCase().includes(query) ||
+          (bd.variants ?? []).some((v) => v.variant.toLowerCase().includes(query))
+      )
+    : [];
+
+  const sectionSet = new Set<ContextualSectionId>();
+  let hasOrderGateMatch = false;
+
+  for (const s of matchedSteps) {
+    const sec = resolveSectionForStep(s);
+    if (sec === 'order_gate') {
+      hasOrderGateMatch = true;
+    } else {
+      sectionSet.add(sec);
+    }
+  }
+
+  for (const a of matchedAllocations) {
+    sectionSet.add(resolveSectionForAllocation(a));
+  }
+
+  if (matchedBatchDetails.length > 0) {
+    sectionSet.add('raw_material_custom');
+  }
+
+  const matchedSectionIds = CONTEXTUAL_SECTIONS.map((sec) => sec.id).filter((id) =>
+    sectionSet.has(id)
+  );
+
+  const suggestedSectionId =
+    matchedSectionIds.length === 1 && !hasOrderGateMatch && !matchedNoteSnippet
+      ? matchedSectionIds[0]
+      : null;
+
+  const hasMatch =
+    matchedSteps.length > 0 ||
+    matchedAllocations.length > 0 ||
+    Boolean(matchedNoteSnippet) ||
+    matchedBatchDetails.length > 0;
+
+  return {
+    matchedSteps,
+    matchedAllocations,
+    matchedNoteSnippet,
+    matchedBatchDetails,
+    matchedSectionIds,
+    suggestedSectionId,
+    hasOrderGateMatch,
+    hasMatch,
+  };
 }
 
 export function buildUnifiedOrdersCsvRows(

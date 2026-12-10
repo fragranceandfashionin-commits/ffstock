@@ -38,12 +38,20 @@ import type {
 import { classNames, formatDate, getTodayDateString, normalizePhoneForWhatsApp } from '@/lib/utils';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { FollowUpStepRow } from '../follow-up/FollowUpStepRow';
-import { buildWhatsAppFollowUpMessage, computeOrderFollowUpStats, sortFollowUpSteps } from '../follow-up/followUpUtils';
+import {
+  buildWhatsAppFollowUpMessage,
+  computeOrderFollowUpStats,
+  sortFollowUpSteps,
+  type FollowUpReadinessFilter,
+} from '../follow-up/followUpUtils';
 import type { PrintingTrackEntry } from './orderBomUtils';
+import { MatchedOrderContextBody } from './MatchedOrderContextBody';
 import { SectionSlotsBody } from './SectionSlotsBody';
 import {
   groupOrderIntoContextualSections,
   type ContextualSectionId,
+  type MatchedOrderContext,
+  type RetainedOrderTargets,
 } from './orderContextualSections';
 import type { AllocationDraftOverride } from './useUnifiedOrdersData';
 
@@ -51,6 +59,8 @@ export type OrderCardUiState = {
   actionNeededOnly: boolean;
   focusedSectionId: ContextualSectionId | null;
   collapsedSections: Set<ContextualSectionId>;
+  isFilterSeededFocus?: boolean;
+  isFilterSeededCollapse?: boolean;
 };
 
 export type UnifiedOrderCardProps = {
@@ -58,6 +68,10 @@ export type UnifiedOrderCardProps = {
   isExpanded: boolean;
   uiState?: OrderCardUiState;
   onUiStateChange?: (orderId: string, updater: (prev: OrderCardUiState) => OrderCardUiState) => void;
+  matchedContext?: MatchedOrderContext;
+  retainedTargets?: RetainedOrderTargets;
+  readinessFilter?: FollowUpReadinessFilter;
+  isRecentlyResolved?: boolean;
   items: Item[];
   suppliers: Supplier[];
   canEditOrders: boolean;
@@ -154,6 +168,10 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
   isExpanded,
   uiState,
   onUiStateChange,
+  matchedContext,
+  retainedTargets,
+  readinessFilter = 'all',
+  isRecentlyResolved = false,
   items,
   suppliers,
   canEditOrders,
@@ -204,13 +222,16 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
   const focusedSectionId = effectiveUiState.focusedSectionId;
   const collapsedSections = effectiveUiState.collapsedSections;
 
-  const updateUiState = (updater: (prev: OrderCardUiState) => OrderCardUiState) => {
-    if (onUiStateChange) {
-      onUiStateChange(order.id, updater);
-    } else {
-      setLocalUiState(updater);
-    }
-  };
+  const updateUiState = useCallback(
+    (updater: (prev: OrderCardUiState) => OrderCardUiState) => {
+      if (onUiStateChange) {
+        onUiStateChange(order.id, updater);
+      } else {
+        setLocalUiState(updater);
+      }
+    },
+    [onUiStateChange, order.id]
+  );
   const setActionNeededOnly = (next: boolean | ((prev: boolean) => boolean)) => {
     updateUiState((prev) => ({
       ...prev,
@@ -218,7 +239,11 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
     }));
   };
   const setFocusedSectionId = (next: ContextualSectionId | null) => {
-    updateUiState((prev) => ({ ...prev, focusedSectionId: next }));
+    updateUiState((prev) => ({
+      ...prev,
+      focusedSectionId: next,
+      isFilterSeededFocus: false,
+    }));
   };
   const setCollapsedSections = (
     next: Set<ContextualSectionId> | ((prev: Set<ContextualSectionId>) => Set<ContextualSectionId>)
@@ -226,6 +251,7 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
     updateUiState((prev) => ({
       ...prev,
       collapsedSections: typeof next === 'function' ? next(prev.collapsedSections) : next,
+      isFilterSeededCollapse: false,
     }));
   };
 
@@ -337,7 +363,13 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
   };
 
   const handleExpandAllSections = () => {
-    updateUiState((prev) => ({ ...prev, focusedSectionId: null, collapsedSections: new Set() }));
+    updateUiState((prev) => ({
+      ...prev,
+      focusedSectionId: null,
+      collapsedSections: new Set(),
+      isFilterSeededFocus: false,
+      isFilterSeededCollapse: false,
+    }));
   };
   const handleCollapseAllSections = () => {
     if (!grouped) return;
@@ -351,8 +383,42 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
       collapsedSections: new Set(
         grouped.sections.filter((s) => !s.hasActionNeeded).map((s) => s.id)
       ),
+      isFilterSeededFocus: false,
+      isFilterSeededCollapse: false,
     }));
   };
+
+  const canInitUnconfirmedInline =
+    order.follow_up_steps.length === 0 &&
+    readinessFilter === 'unconfirmed' &&
+    canEditFollowUps &&
+    !isArchived;
+
+  const showMatchedStrip =
+    !isExpanded &&
+    Boolean(matchedContext?.hasMatch || isRecentlyResolved || canInitUnconfirmedInline);
+
+  const handleOpenSectionFromStrip = useCallback(
+    (sectionId?: ContextualSectionId) => {
+      const targetSection = sectionId ?? matchedContext?.suggestedSectionId ?? null;
+      if (targetSection) {
+        updateUiState((prev) => {
+          const nextCollapsed = new Set(prev.collapsedSections);
+          nextCollapsed.delete(targetSection);
+          return {
+            ...prev,
+            focusedSectionId: targetSection,
+            collapsedSections: nextCollapsed,
+            isFilterSeededFocus: true,
+          };
+        });
+      }
+      if (!isExpanded) {
+        onToggleExpand(order.id);
+      }
+    },
+    [isExpanded, matchedContext?.suggestedSectionId, onToggleExpand, order.id, updateUiState]
+  );
 
   return (
     <Card className="border border-slate-200/90 shadow-sm rounded-2xl bg-white transition-all hover:border-slate-300 p-0">
@@ -365,7 +431,7 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
         }}
         className={classNames(
           'px-3.5 py-2.5 sm:px-4 sm:py-3 bg-gradient-to-r from-indigo-50/45 via-white to-slate-50/60 border-b border-slate-100 space-y-2 cursor-pointer',
-          isExpanded ? 'rounded-t-2xl' : 'rounded-2xl'
+          isExpanded || showMatchedStrip ? 'rounded-t-2xl' : 'rounded-2xl'
         )}
       >
         {/* Line 1: Expand Toggle + Identity + Client Sibling + Progress Meters */}
@@ -396,6 +462,12 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
             >
               {statusMeta.label}
             </span>
+
+            {isExpanded && isRecentlyResolved && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 shrink-0">
+                Resolved ✓
+              </span>
+            )}
 
             <span className="text-slate-300 hidden sm:inline">&bull;</span>
 
@@ -768,6 +840,51 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
         </div>
       </div>
 
+      {/* Inline Matched Context Strip (Collapsed Cards) */}
+      {showMatchedStrip && matchedContext && (
+        <div className="px-3.5 py-2.5 sm:px-4 bg-slate-50/80 border-t border-slate-100 rounded-b-2xl space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Matched Details
+              </span>
+              {isRecentlyResolved && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                  Resolved ✓
+                </span>
+              )}
+            </div>
+            {matchedContext.suggestedSectionId && (
+              <button
+                type="button"
+                onClick={() => handleOpenSectionFromStrip(matchedContext.suggestedSectionId!)}
+                className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+              >
+                Open Section &rarr;
+              </button>
+            )}
+          </div>
+
+          <MatchedOrderContextBody
+            order={order}
+            suppliers={suppliers}
+            matchedContext={matchedContext}
+            retainedTargets={retainedTargets}
+            readinessFilter={readinessFilter}
+            isArchived={isArchived}
+            canEditOrders={canEditOrders}
+            canEditFollowUps={canEditFollowUps}
+            canAllocateStockBom={canAllocateStockBom}
+            isFollowUpReadOnly={isFollowUpReadOnly}
+            onInitFollowUpSteps={onInitFollowUpSteps}
+            onStepStatusChange={handleFollowUpStatusChange}
+            onStepMessageSave={handleFollowUpMessageSave}
+            onInitiateReceive={(alloc, targetOrder) => onInitiateReceive(alloc, targetOrder)}
+            onOpenSection={(secId) => handleOpenSectionFromStrip(secId)}
+          />
+        </div>
+      )}
+
       {/* Expanded Contextual Workspace */}
       {isExpanded && (
         <div className="p-2.5 sm:p-3 bg-slate-50/70 space-y-2.5 rounded-b-2xl">
@@ -927,6 +1044,8 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
                             ...prev,
                             focusedSectionId: sec.id,
                             collapsedSections: nextCollapsed,
+                            isFilterSeededFocus: false,
+                            isFilterSeededCollapse: false,
                           };
                         });
                       }
