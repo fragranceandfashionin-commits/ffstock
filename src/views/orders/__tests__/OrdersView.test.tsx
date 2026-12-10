@@ -1990,4 +1990,140 @@ describe('OrdersView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show All Orders' }));
     expect(screen.getByRole('button', { name: 'Checklist' })).toHaveAttribute('aria-pressed', 'true');
   });
+
+  it('auto-isolates Sticker & Labels on already-expanded cards for #8/#9 step filters, transitions cleanly, and preserves manual isolation', async () => {
+    const ord1 = makeOrder({
+      id: 'ord-1',
+      order_no: 'ORD-101',
+      material_allocations: [
+        makeAlloc({ id: 'a1-bot', order_id: 'ord-1', component_name: 'Bottles', sort_order: 1, description: '100ml Clear' }),
+        makeAlloc({ id: 'a1-box', order_id: 'ord-1', component_name: 'Box', sort_order: 4, description: 'Rigid Box' }),
+        makeAlloc({ id: 'a1-stk', order_id: 'ord-1', component_name: 'Sticker', sort_order: 3, description: 'Gold Sticker' }),
+      ],
+      follow_up_steps: [
+        makeStep('yes'),
+        {
+          ...makeStep('pending'),
+          id: 's1-box-kl',
+          order_id: 'ord-1',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor',
+        },
+        {
+          ...makeStep('pending'),
+          id: 's1-stk-dim',
+          order_id: 'ord-1',
+          step_key: 'sticker_dimension_to_party',
+          label: 'Sticker Dimension to Party',
+          group_name: 'Sticker & Labels',
+          sort_order: 8,
+          party_type: 'client',
+        },
+        {
+          ...makeStep('pending'),
+          id: 's1-stk-des',
+          order_id: 'ord-1',
+          step_key: 'sticker_design_received',
+          label: 'Sticker Design Received',
+          group_name: 'Sticker & Labels',
+          sort_order: 9,
+          party_type: 'client',
+        },
+      ],
+    });
+    const ord2 = makeOrder({
+      id: 'ord-2',
+      order_no: 'ORD-102',
+      material_allocations: [
+        makeAlloc({ id: 'a2-stk', order_id: 'ord-2', component_name: 'Sticker', sort_order: 3, description: 'Matte Sticker' }),
+      ],
+      follow_up_steps: [
+        { ...makeStep('yes'), id: 's2-conf', order_id: 'ord-2' },
+        {
+          ...makeStep('yes'),
+          id: 's2-box-kl',
+          order_id: 'ord-2',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor',
+        },
+        {
+          ...makeStep('yes'),
+          id: 's2-stk-dim',
+          order_id: 'ord-2',
+          step_key: 'sticker_dimension_to_party',
+          label: 'Sticker Dimension to Party',
+          group_name: 'Sticker & Labels',
+          sort_order: 8,
+          party_type: 'client',
+        },
+        {
+          ...makeStep('pending'),
+          id: 's2-stk-des',
+          order_id: 'ord-2',
+          step_key: 'sticker_design_received',
+          label: 'Sticker Design Received',
+          group_name: 'Sticker & Labels',
+          sort_order: 9,
+          party_type: 'client',
+        },
+      ],
+    });
+
+    const hookVal = {
+      ...buildHookValue([ord1, ord2]),
+      expandedOrderIds: new Set(['ord-1']),
+    };
+    useUnifiedOrdersDataMock.mockImplementation(() => hookVal);
+
+    render(<OrdersView />);
+
+    // Initially ORD-101 is expanded and displays all sections (Bottles, Box, Sticker)
+    expect(await screen.findByDisplayValue('100ml Clear')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Rigid Box')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Gold Sticker')).toBeInTheDocument();
+
+    // 1. Click #8 Sticker Dim -> filters out ORD-102 AND auto-isolates Section 4 on expanded ORD-101
+    const stepGroup = screen.getByRole('group', { name: 'Step bottleneck filters' });
+    fireEvent.click(within(stepGroup).getByRole('button', { name: /#8 Sticker Dimension to Party/i }));
+
+    expect(screen.getByText('ORD-101')).toBeInTheDocument();
+    expect(screen.queryByText('ORD-102')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('Gold Sticker')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('100ml Clear')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Rigid Box')).not.toBeInTheDocument();
+
+    // 2. Switch to #9 Sticker Design -> ORD-102 returns collapsed with inline step, ORD-101 stays isolated on Section 4
+    fireEvent.click(within(stepGroup).getByRole('button', { name: /#9 Sticker Design Received/i }));
+    expect(screen.getByText('ORD-102')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Gold Sticker')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('100ml Clear')).not.toBeInTheDocument();
+
+    // 3. Switch to #2 Box Keyline -> expanded ORD-101 transitions cleanly from Section 4 to Section 2
+    fireEvent.click(within(stepGroup).getByRole('button', { name: /#2 Box Keyline Received/i }));
+    expect(screen.queryByText('ORD-102')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('Rigid Box')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Gold Sticker')).not.toBeInTheDocument();
+
+    // 4. Clear All Filters -> restores all sections on ORD-101 and both orders
+    fireEvent.click(screen.getByRole('button', { name: 'Clear All Filters' }));
+    expect(screen.getByText('ORD-102')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('100ml Clear')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Rigid Box')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Gold Sticker')).toBeInTheDocument();
+
+    // 5. Manual section isolation (1. Bottles) is preserved even when #8 Sticker Dim is clicked
+    fireEvent.click(screen.getByRole('button', { name: '1. Bottles' }));
+    expect(screen.getByDisplayValue('100ml Clear')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Gold Sticker')).not.toBeInTheDocument();
+
+    fireEvent.click(within(stepGroup).getByRole('button', { name: /#8 Sticker Dimension to Party/i }));
+    expect(screen.getByDisplayValue('100ml Clear')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Gold Sticker')).not.toBeInTheDocument();
+  });
 });

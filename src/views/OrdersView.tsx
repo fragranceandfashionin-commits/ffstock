@@ -88,6 +88,81 @@ const DEFAULT_ORDER_CARD_UI: OrderCardUiState = {
   collapsedSections: new Set(),
 };
 
+/**
+ * Applies active filter match context to an order card's UI state while
+ * preserving manual (non-filter-seeded) section isolation and collapses.
+ */
+function applyMatchedContextToOrderCardUi(
+  prev: OrderCardUiState,
+  ctx: MatchedOrderContext | undefined
+): OrderCardUiState {
+  if (ctx?.suggestedSectionId) {
+    if (!prev.focusedSectionId || prev.isFilterSeededFocus) {
+      const nextCollapsed = prev.isFilterSeededCollapse
+        ? new Set<ContextualSectionId>()
+        : new Set(prev.collapsedSections);
+      nextCollapsed.delete(ctx.suggestedSectionId);
+      if (
+        prev.focusedSectionId === ctx.suggestedSectionId &&
+        prev.isFilterSeededFocus &&
+        !prev.isFilterSeededCollapse &&
+        nextCollapsed.size === prev.collapsedSections.size
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        focusedSectionId: ctx.suggestedSectionId,
+        collapsedSections: nextCollapsed,
+        isFilterSeededFocus: true,
+        isFilterSeededCollapse: false,
+      };
+    }
+    return prev;
+  }
+
+  if (ctx && ctx.matchedSectionIds.length > 1) {
+    const baseFocused = prev.isFilterSeededFocus ? null : prev.focusedSectionId;
+    if (prev.collapsedSections.size === 0 || prev.isFilterSeededCollapse) {
+      const matchedSet = new Set(ctx.matchedSectionIds);
+      const nonMatching = CONTEXTUAL_SECTIONS.map((s) => s.id).filter(
+        (id) => !matchedSet.has(id)
+      );
+      if (nonMatching.length > 0) {
+        return {
+          ...prev,
+          focusedSectionId: baseFocused,
+          collapsedSections: new Set(nonMatching),
+          isFilterSeededFocus: false,
+          isFilterSeededCollapse: true,
+        };
+      }
+    }
+    if (prev.isFilterSeededFocus || prev.isFilterSeededCollapse) {
+      return {
+        ...prev,
+        focusedSectionId: baseFocused,
+        collapsedSections: prev.isFilterSeededCollapse ? new Set() : prev.collapsedSections,
+        isFilterSeededFocus: false,
+        isFilterSeededCollapse: false,
+      };
+    }
+    return prev;
+  }
+
+  if (prev.isFilterSeededFocus || prev.isFilterSeededCollapse) {
+    return {
+      ...prev,
+      focusedSectionId: prev.isFilterSeededFocus ? null : prev.focusedSectionId,
+      collapsedSections: prev.isFilterSeededCollapse ? new Set() : prev.collapsedSections,
+      isFilterSeededFocus: false,
+      isFilterSeededCollapse: false,
+    };
+  }
+
+  return prev;
+}
+
 export type OrdersViewProps = {
   initialOrderId?: string;
   initialClientId?: string;
@@ -759,27 +834,12 @@ export function OrdersView({
     clearRecentlyResolved,
   ]);
 
-  // Clear only filter-seeded section focus/collapse when focused filters change (preserving manual isolation and focused-order section jumps)
-  useEffect(() => {
-    if (focusedOrderId !== null) return;
-    setOrderCardUiMap((prev) => {
-      let changed = false;
-      const next = new Map(prev);
-      for (const [id, state] of prev.entries()) {
-        if (state.isFilterSeededFocus || state.isFilterSeededCollapse) {
-          changed = true;
-          next.set(id, {
-            ...state,
-            focusedSectionId: state.isFilterSeededFocus ? null : state.focusedSectionId,
-            collapsedSections: state.isFilterSeededCollapse ? new Set() : state.collapsedSections,
-            isFilterSeededFocus: false,
-            isFilterSeededCollapse: false,
-          });
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [stepFilter, readinessFilter, bomFilter, searchQuery, focusedOrderId]);
+  const hasFocusedFilter = Boolean(
+    searchQuery.trim() ||
+      readinessFilter !== 'all' ||
+      stepFilter !== 'all' ||
+      bomFilter !== 'all'
+  );
 
   // Detect 1-click BOM receive completion (or test state updates) for vanishing-row retention
   useEffect(() => {
@@ -934,6 +994,50 @@ export function OrdersView({
     recentlyResolvedTargets,
   ]);
 
+  const matchedContextByOrderIdRef = useRef(matchedContextByOrderId);
+  matchedContextByOrderIdRef.current = matchedContextByOrderId;
+  const expandedOrderIdsRef = useRef(expandedOrderIds);
+  expandedOrderIdsRef.current = expandedOrderIds;
+
+  // Sync filter-seeded section focus/collapse across already-expanded cards whenever focused filters change
+  useEffect(() => {
+    if (focusedOrderId !== null) return;
+    const currentExpanded = expandedOrderIdsRef.current;
+    const currentContexts = matchedContextByOrderIdRef.current;
+
+    setOrderCardUiMap((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+
+      for (const [id, state] of prev.entries()) {
+        const updated =
+          hasFocusedFilter && currentExpanded.has(id)
+            ? applyMatchedContextToOrderCardUi(state, currentContexts.get(id))
+            : applyMatchedContextToOrderCardUi(state, undefined);
+        if (updated !== state) {
+          changed = true;
+          next.set(id, updated);
+        }
+      }
+
+      if (hasFocusedFilter) {
+        for (const id of currentExpanded) {
+          if (next.has(id)) continue;
+          const seeded = applyMatchedContextToOrderCardUi(
+            DEFAULT_ORDER_CARD_UI,
+            currentContexts.get(id)
+          );
+          if (seeded !== DEFAULT_ORDER_CARD_UI) {
+            changed = true;
+            next.set(id, seeded);
+          }
+        }
+      }
+
+      return changed ? next : prev;
+    });
+  }, [stepFilter, readinessFilter, bomFilter, searchQuery, focusedOrderId, hasFocusedFilter]);
+
   const seedOrderCardUiForExpand = useCallback(
     (orderId: string, explicitSectionId?: ContextualSectionId) => {
       const ctx = matchedContextByOrderId.get(orderId);
@@ -946,32 +1050,10 @@ export function OrdersView({
             focusedSectionId: explicitSectionId,
             collapsedSections: nextCollapsed,
             isFilterSeededFocus: true,
+            isFilterSeededCollapse: false,
           };
         }
-        if (ctx?.suggestedSectionId && (!prev.focusedSectionId || prev.isFilterSeededFocus)) {
-          const nextCollapsed = new Set(prev.collapsedSections);
-          nextCollapsed.delete(ctx.suggestedSectionId);
-          return {
-            ...prev,
-            focusedSectionId: ctx.suggestedSectionId,
-            collapsedSections: nextCollapsed,
-            isFilterSeededFocus: true,
-          };
-        }
-        if (ctx && ctx.matchedSectionIds.length > 1 && prev.collapsedSections.size === 0) {
-          const matchedSet = new Set(ctx.matchedSectionIds);
-          const nonMatching = CONTEXTUAL_SECTIONS.map((s) => s.id).filter(
-            (id) => !matchedSet.has(id)
-          );
-          if (nonMatching.length > 0) {
-            return {
-              ...prev,
-              collapsedSections: new Set(nonMatching),
-              isFilterSeededCollapse: true,
-            };
-          }
-        }
-        return prev;
+        return applyMatchedContextToOrderCardUi(prev, ctx);
       });
     },
     [handleOrderCardUiChange, matchedContextByOrderId]
