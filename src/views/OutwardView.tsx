@@ -61,6 +61,7 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
     caps,
     atomizers,
     boxes,
+    suppliers,
     stockSummaryMap,
     loading,
     error,
@@ -111,6 +112,10 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
     setMoveBoxName,
     moveBoxItemId,
     setMoveBoxItemId,
+    moveColoringVendorId,
+    setMoveColoringVendorId,
+    moveColoringVendorName,
+    setMoveColoringVendorName,
     moveRemarks,
     setMoveRemarks,
     moveDoneBy,
@@ -325,6 +330,8 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
             atomizer_item_id: moveAtomizerItemId || '',
             box_name: moveBoxName || '',
             box_item_id: moveBoxItemId || '',
+            coloring_vendor_id: moveColoringVendorId || '',
+            coloring_vendor_name: moveColoringVendorName || '',
             qty: moveQty || String(activeSourceQty),
           },
         ];
@@ -365,6 +372,8 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
       if (variantRows[0].atomizer_item_id) setMoveAtomizerItemId(variantRows[0].atomizer_item_id);
       if (variantRows[0].box_name) setMoveBoxName(variantRows[0].box_name);
       if (variantRows[0].box_item_id) setMoveBoxItemId(variantRows[0].box_item_id);
+      setMoveColoringVendorId(variantRows[0].coloring_vendor_id || '');
+      setMoveColoringVendorName(variantRows[0].coloring_vendor_name || '');
     }
     setMoveMode('single');
   };
@@ -378,7 +387,16 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
         selectedBatch,
         availableQty: activeSourceQty,
       });
-      setVariantRows(derived);
+      const fromStgName = (stages?.find((s) => s.id === activeAction.fromStageId)?.name || '').toLowerCase();
+      const toStgName = (stages?.find((s) => s.id === activeAction.toStageId)?.name || '').toLowerCase();
+      const isEntering =
+        (toStgName.includes('color') || toStgName.includes('coating')) &&
+        !(fromStgName.includes('color') || fromStgName.includes('coating'));
+      setVariantRows(
+        isEntering || fromStgName.includes('raw')
+          ? derived.map((v) => ({ ...v, coloring_vendor_id: '', coloring_vendor_name: '' }))
+          : derived
+      );
     } else if (variantRows.length > 0) {
       setVariantRows((prev) =>
         prev.map((r, idx) => {
@@ -398,6 +416,10 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
                 atomizer_item_id: moveAtomizerItemId || r.atomizer_item_id,
                 box_name: moveBoxName || r.box_name,
                 box_item_id: moveBoxItemId || r.box_item_id,
+                coloring_vendor_id: moveColoringVendorName.trim()
+                  ? moveColoringVendorId
+                  : (moveColoringVendorId || r.coloring_vendor_id || ''),
+                coloring_vendor_name: moveColoringVendorName || r.coloring_vendor_name || '',
               }
             : {
                 ...r,
@@ -433,6 +455,10 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
         cap_item_id: lastRow?.cap_item_id || moveCapItemId || '',
         atomizer_name: lastRow?.atomizer_name || atomizerName || '',
         atomizer_item_id: lastRow?.atomizer_item_id || moveAtomizerItemId || '',
+        coloring_vendor_id: lastRow
+          ? (lastRow.coloring_vendor_id || '')
+          : moveColoringVendorId || '',
+        coloring_vendor_name: lastRow?.coloring_vendor_name || moveColoringVendorName || '',
         qty: unallocated > 0 ? String(unallocated) : '0',
       },
     ]);
@@ -471,8 +497,19 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
       availableQty: available,
     });
 
-    const primaryVariant = derivedVariants[0];
-    setVariantRows(derivedVariants);
+    const fromStgName = (stages?.find((s) => s.id === fromStageId)?.name || '').toLowerCase();
+    const toStgName = (stages?.find((s) => s.id === toStageId)?.name || '').toLowerCase();
+    const isEnteringColoringMove =
+      (toStgName.includes('color') || toStgName.includes('coating')) &&
+      !(fromStgName.includes('color') || fromStgName.includes('coating'));
+    const shouldClearVendor = isEnteringColoringMove || fromStgName.includes('raw');
+
+    const sanitizedVariants = shouldClearVendor
+      ? derivedVariants.map((v) => ({ ...v, coloring_vendor_id: '', coloring_vendor_name: '' }))
+      : derivedVariants;
+
+    const primaryVariant = sanitizedVariants[0];
+    setVariantRows(sanitizedVariants);
 
     const latestMoveWithVariant = movements.slice().reverse().find((m) => m.variant_name?.trim())?.variant_name?.trim() || '';
     const initialVariant = primaryVariant?.variant_name || latestMoveWithVariant || (selectedBatch?.brand_name ? selectedBatch.brand_name : '');
@@ -487,6 +524,8 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
     setMoveAtomizerItemId(primaryVariant?.atomizer_item_id || selectedBatch?.atomizer_item_id || '');
     setMoveBoxName(primaryVariant?.box_name || selectedBatch?.box_item?.name || '');
     setMoveBoxItemId(primaryVariant?.box_item_id || selectedBatch?.box_item_id || '');
+    setMoveColoringVendorId(shouldClearVendor ? '' : (primaryVariant?.coloring_vendor_id || ''));
+    setMoveColoringVendorName(shouldClearVendor ? '' : (primaryVariant?.coloring_vendor_name || ''));
     setMoveRemarks('');
     setMoveDoneBy('');
     setSplitScrapEnabled(false);
@@ -591,6 +630,14 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
       return;
     }
 
+    const resolveVendorPair = (vId?: string | null, vName?: string | null) => {
+      const cleanId = vId?.trim() || null;
+      const cleanName =
+        vName?.trim() ||
+        (cleanId ? suppliers.find((s) => s.id === cleanId)?.name?.trim() || null : null);
+      return { coloring_vendor_id: cleanId, coloring_vendor_name: cleanName };
+    };
+
     // Multi-split mode
     if (moveMode === 'multi-split') {
       const batchesWithStock = itemBatches.filter(
@@ -617,6 +664,12 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
         }
         if (!row.color?.trim() && isColoringStage) {
           setFormError(`Row #${i + 1} must have a color variant selected.`);
+          return;
+        }
+        if (isColoringStage && !row.coloring_vendor_id?.trim() && !row.coloring_vendor_name?.trim()) {
+          setFormError(
+            `Row #${i + 1} (${row.color || 'Variant'}) must have a Coloring Vendor selected or entered when sending stock to Coloring.`
+          );
           return;
         }
         if (!row.printing_design?.trim() && isLeavingPrinting) {
@@ -718,6 +771,7 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
             box_item_id: r.box_item_id || moveBoxItemId || selectedBatch?.box_item_id || null,
             cap_item_id: r.cap_item_id || moveCapItemId || selectedBatch?.cap_item_id || null,
             atomizer_item_id: r.atomizer_item_id || moveAtomizerItemId || selectedBatch?.atomizer_item_id || null,
+            ...resolveVendorPair(r.coloring_vendor_id, r.coloring_vendor_name),
           };
         });
 
@@ -766,6 +820,11 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
       return;
     }
 
+    if (isColoringStage && !moveColoringVendorId && !moveColoringVendorName.trim()) {
+      setFormError('Please select or enter the Coloring Vendor name when sending stock to Coloring.');
+      return;
+    }
+
     if (isLeavingPrinting && !movePrintingDesign.trim()) {
       setFormError('Printing / artwork specification is mandatory when advancing from the Printing stage.');
       return;
@@ -798,6 +857,8 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
       const resolvedAtomizerItemId = moveAtomizerItemId || selectedBatch?.atomizer_item_id || null;
       const resolvedBoxName = moveBoxName.trim() || selectedBatch?.box_item?.name || null;
       const resolvedBoxItemId = moveBoxItemId || selectedBatch?.box_item_id || null;
+      const { coloring_vendor_id: resolvedColoringVendorId, coloring_vendor_name: resolvedColoringVendorName } =
+        resolveVendorPair(moveColoringVendorId, moveColoringVendorName);
 
       // Component stock validation (Only when leaving Filling)
       if (isLeavingFilling) {
@@ -896,6 +957,8 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
             cap_item_id: resolvedCapItemId,
             atomizer_item_id: resolvedAtomizerItemId,
             box_item_id: resolvedBoxItemId,
+            coloring_vendor_id: resolvedColoringVendorId,
+            coloring_vendor_name: resolvedColoringVendorName,
             remarks: moveRemarks.trim() || null,
             done_by: profile?.display_name || profile?.email || roleDefinition.name || moveDoneBy.trim() || null,
             stages,
@@ -924,6 +987,8 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
             cap_qty_used: resolvedCapItemId ? forwardSplits[0].qty : null,
             atomizer_qty_used: resolvedAtomizerItemId ? forwardSplits[0].qty : null,
             box_qty_used: resolvedBoxItemId ? forwardSplits[0].qty : null,
+            coloring_vendor_id: resolvedColoringVendorId,
+            coloring_vendor_name: resolvedColoringVendorName,
             remarks: moveRemarks.trim() || null,
             done_by: profile?.display_name || profile?.email || roleDefinition.name || moveDoneBy.trim() || null,
           });
@@ -948,6 +1013,8 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
           cap_item_id: resolvedCapItemId,
           atomizer_item_id: resolvedAtomizerItemId,
           box_item_id: resolvedBoxItemId,
+          coloring_vendor_id: resolvedColoringVendorId,
+          coloring_vendor_name: resolvedColoringVendorName,
           remarks: moveRemarks.trim() || null,
           done_by: profile?.display_name || profile?.email || roleDefinition.name || moveDoneBy.trim() || null,
           scrap_splits: scrapSplits.length > 0 ? scrapSplits : undefined,
@@ -1406,6 +1473,7 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
         'Qty Moved',
         'Variant Name',
         'Color',
+        'Coloring Vendor',
         'Printing Design',
         'Cap Used',
         'Atomizer Used',
@@ -1426,6 +1494,7 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
           m.qty_moved,
           m.variant_name || '',
           m.color || '',
+          m.coloring_vendor_name || m.coloring_vendor?.name || '',
           m.printing_design || '',
           m.cap_name || '',
           m.atomizer_name || '',
@@ -1663,6 +1732,7 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
 
                           {moveMode === 'multi-split' ? (
                             <MultiVariantSplitMatrix
+                              key={`${activeAction.fromStageId}-${activeAction.toStageId}`}
                               variantRows={variantRows}
                               setVariantRows={setVariantRows}
                               activeSourceQty={activeSourceQty}
@@ -1673,6 +1743,7 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
                               caps={caps}
                               atomizers={atomizers}
                               boxes={boxes}
+                              suppliers={suppliers}
                               stockSummaryMap={stockSummaryMap}
                               isColoringStage={isColoringStage}
                               isLeavingColoring={isLeavingColoring}
@@ -1732,6 +1803,10 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
                               setMoveBoxItemId={setMoveBoxItemId}
                               moveBoxName={moveBoxName}
                               setMoveBoxName={setMoveBoxName}
+                              moveColoringVendorId={moveColoringVendorId}
+                              setMoveColoringVendorId={setMoveColoringVendorId}
+                              moveColoringVendorName={moveColoringVendorName}
+                              setMoveColoringVendorName={setMoveColoringVendorName}
                               splitScrapEnabled={splitScrapEnabled}
                               setSplitScrapEnabled={setSplitScrapEnabled}
                               splitScrapReason={splitScrapReason}
@@ -1743,6 +1818,7 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
                               caps={caps}
                               atomizers={atomizers}
                               boxes={boxes}
+                              suppliers={suppliers}
                               stockSummaryMap={stockSummaryMap}
                               submitting={submitting}
                               unitLabel={unitLabel}

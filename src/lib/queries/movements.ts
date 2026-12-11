@@ -9,6 +9,7 @@ import {
   normalizeRawMovementRecord,
 } from './core';
 import { fetchStages, ensureScrapStage } from './stages';
+import { fetchSuppliers } from './suppliers';
 
 function isMissingRpcError(err: unknown, fnName: string): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -42,6 +43,8 @@ export async function insertStageMovement(payload: {
   cap_qty_used?: number | null;
   atomizer_qty_used?: number | null;
   box_qty_used?: number | null;
+  coloring_vendor_id?: string | null;
+  coloring_vendor_name?: string | null;
   remarks?: string | null;
   done_by?: string | null;
 }) {
@@ -63,6 +66,8 @@ export async function insertStageMovement(payload: {
     cap_qty_used: payload.cap_qty_used || null,
     atomizer_qty_used: payload.atomizer_qty_used || null,
     box_qty_used: payload.box_qty_used || null,
+    coloring_vendor_id: payload.coloring_vendor_id || null,
+    coloring_vendor_name: payload.coloring_vendor_name?.trim() || null,
     remarks: payload.remarks?.trim() || null,
     done_by: payload.done_by?.trim() || null,
   };
@@ -143,6 +148,8 @@ export async function insertSplitStageMovementAndScrap(payload: {
   cap_item_id?: string | null;
   atomizer_item_id?: string | null;
   box_item_id?: string | null;
+  coloring_vendor_id?: string | null;
+  coloring_vendor_name?: string | null;
   remarks?: string | null;
   done_by?: string | null;
   stages: Stage[];
@@ -179,6 +186,8 @@ export async function insertSplitStageMovementAndScrap(payload: {
     p_remarks: payload.remarks?.trim() || null,
     p_done_by: payload.done_by?.trim() || null,
     p_moved_on: getTodayDateString(),
+    p_coloring_vendor_id: payload.coloring_vendor_id || null,
+    p_coloring_vendor_name: payload.coloring_vendor_name?.trim() || null,
   });
 
   if (!rpcError && rpcData) {
@@ -209,6 +218,8 @@ export async function insertSplitStageMovementAndScrap(payload: {
     cap_qty_used: payload.cap_item_id ? payload.qty_forward : null,
     atomizer_qty_used: payload.atomizer_item_id ? payload.qty_forward : null,
     box_qty_used: payload.box_item_id ? payload.qty_forward : null,
+    coloring_vendor_id: payload.coloring_vendor_id,
+    coloring_vendor_name: payload.coloring_vendor_name,
     remarks: payload.remarks,
     done_by: payload.done_by,
   });
@@ -237,6 +248,8 @@ export type VariantMovementItem = {
   cap_item_id?: string | null;
   atomizer_item_id?: string | null;
   box_item_id?: string | null;
+  coloring_vendor_id?: string | null;
+  coloring_vendor_name?: string | null;
   remarks?: string | null;
 };
 
@@ -313,6 +326,8 @@ export async function insertMultiVariantStageMovements(payload: {
         cap_qty_used: v.cap_item_id ? v.qty : null,
         atomizer_qty_used: v.atomizer_item_id ? v.qty : null,
         box_qty_used: v.box_item_id ? v.qty : null,
+        coloring_vendor_id: v.coloring_vendor_id || null,
+        coloring_vendor_name: v.coloring_vendor_name?.trim() || null,
         remarks: combinedRemarks,
         done_by: payload.done_by?.trim() || null,
       };
@@ -365,6 +380,8 @@ export async function insertReversalMovement(originalMovement: {
   cap_qty_used?: number | null;
   atomizer_qty_used?: number | null;
   box_qty_used?: number | null;
+  coloring_vendor_id?: string | null;
+  coloring_vendor_name?: string | null;
 }, reason: string, doneBy?: string, qtyToReverse?: number) {
   const qty = (typeof qtyToReverse === 'number' && qtyToReverse > 0) ? qtyToReverse : originalMovement.qty_moved;
   const reversalRemark = `[REVERSAL of Movement ${originalMovement.id.slice(0, 8)}] ${reason.trim()}`.trim();
@@ -386,6 +403,8 @@ export async function insertReversalMovement(originalMovement: {
     cap_qty_used: (originalMovement.cap_item_id || originalMovement.cap_qty_used) ? qty : null,
     atomizer_qty_used: (originalMovement.atomizer_item_id || originalMovement.atomizer_qty_used) ? qty : null,
     box_qty_used: (originalMovement.box_item_id || originalMovement.box_qty_used) ? qty : null,
+    coloring_vendor_id: originalMovement.coloring_vendor_id ?? null,
+    coloring_vendor_name: originalMovement.coloring_vendor_name ?? null,
     remarks: reversalRemark,
     done_by: doneBy || null,
   });
@@ -396,7 +415,7 @@ export async function fetchMovements(batchId?: string): Promise<MovementWithRela
   return fetchWithCache(cacheKey, async () => {
     try {
       const data = await fetchPagedRows<Record<string, unknown>>('stage_movements', {
-        select: '*, from_stage:stages!from_stage_id(*), to_stage:stages!to_stage_id(*)',
+        select: '*, from_stage:stages!from_stage_id(*), to_stage:stages!to_stage_id(*), coloring_vendor:suppliers!coloring_vendor_id(*)',
         order: [
           { column: 'moved_on', ascending: true },
           { column: 'created_at', ascending: true },
@@ -410,8 +429,9 @@ export async function fetchMovements(batchId?: string): Promise<MovementWithRela
     }
 
     // Graceful fallback: Manual in-memory join
-    const [stages, rawMoves] = await Promise.all([
+    const [stages, suppliers, rawMoves] = await Promise.all([
       fetchStages().catch(() => []),
+      fetchSuppliers().catch(() => []),
       fetchPagedRows<Record<string, unknown>>('stage_movements', {
         select: '*',
         order: [
@@ -424,12 +444,15 @@ export async function fetchMovements(batchId?: string): Promise<MovementWithRela
     ]);
 
     const stageMap = new Map(stages.map((s) => [s.id, s]));
+    const supplierMap = new Map(suppliers.map((s) => [s.id, s]));
     return rawMoves.map((m) => {
       const normalized = normalizeRawMovementRecord(m);
+      const vendorId = normalized.coloring_vendor_id as string | null;
       return {
         ...normalized,
         from_stage: stageMap.get(m.from_stage_id as string) ?? null,
         to_stage: stageMap.get(m.to_stage_id as string) ?? null,
+        coloring_vendor: vendorId ? supplierMap.get(vendorId) ?? null : null,
       };
     }) as MovementWithRelations[];
   }, CACHE_TTL.SHORT);
@@ -452,7 +475,7 @@ export async function fetchMovementsForBatches(batchIds: string[]): Promise<Move
         chunks.map(async (chunk) => {
           const { data, error } = await supabase
             .from('stage_movements')
-            .select('*, from_stage:stages!from_stage_id(*), to_stage:stages!to_stage_id(*)')
+            .select('*, from_stage:stages!from_stage_id(*), to_stage:stages!to_stage_id(*), coloring_vendor:suppliers!coloring_vendor_id(*)')
             .in('batch_id', chunk)
             .order('moved_on', { ascending: false })
             .order('created_at', { ascending: false })
@@ -463,9 +486,10 @@ export async function fetchMovementsForBatches(batchIds: string[]): Promise<Move
       );
       return results.flat().map(normalizeRawMovementRecord) as MovementWithRelations[];
     } catch {
-      // Fallback: manual in-memory stage join
-      const [stages, rawChunks] = await Promise.all([
+      // Fallback: manual in-memory stage & supplier join
+      const [stages, suppliers, rawChunks] = await Promise.all([
         fetchStages().catch(() => []),
+        fetchSuppliers().catch(() => []),
         Promise.all(
           chunks.map(async (chunk) => {
             const { data, error } = await supabase
@@ -481,12 +505,15 @@ export async function fetchMovementsForBatches(batchIds: string[]): Promise<Move
         ),
       ]);
       const stageMap = new Map(stages.map((s) => [s.id, s]));
+      const supplierMap = new Map(suppliers.map((s) => [s.id, s]));
       return rawChunks.flat().map((m) => {
         const normalized = normalizeRawMovementRecord(m);
+        const vendorId = normalized.coloring_vendor_id as string | null;
         return {
           ...normalized,
           from_stage: stageMap.get(m.from_stage_id as string) ?? null,
           to_stage: stageMap.get(m.to_stage_id as string) ?? null,
+          coloring_vendor: vendorId ? supplierMap.get(vendorId) ?? null : null,
         };
       }) as MovementWithRelations[];
     }
@@ -514,6 +541,8 @@ export async function insertMultiBatchStageMovement(payload: {
   cap_item_id?: string | null;
   atomizer_item_id?: string | null;
   box_item_id?: string | null;
+  coloring_vendor_id?: string | null;
+  coloring_vendor_name?: string | null;
   remarks?: string | null;
   done_by?: string | null;
   scrap_splits?: BatchSplit[];
@@ -545,6 +574,8 @@ export async function insertMultiBatchStageMovement(payload: {
       : null,
     p_scrap_reason: payload.scrap_reason || null,
     p_scrap_stage_id: payload.scrap_stage_id || null,
+    p_coloring_vendor_id: payload.coloring_vendor_id || null,
+    p_coloring_vendor_name: payload.coloring_vendor_name?.trim() || null,
   });
 
   if (!rpcError && rpcData) {
@@ -584,6 +615,8 @@ export async function insertMultiBatchStageMovement(payload: {
       cap_qty_used: payload.cap_item_id ? split.qty : null,
       atomizer_qty_used: payload.atomizer_item_id ? split.qty : null,
       box_qty_used: payload.box_item_id ? split.qty : null,
+      coloring_vendor_id: payload.coloring_vendor_id,
+      coloring_vendor_name: payload.coloring_vendor_name,
       remarks: payload.remarks,
       done_by: payload.done_by,
     });

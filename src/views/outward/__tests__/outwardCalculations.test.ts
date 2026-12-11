@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { Stage, BatchWithRelations, MovementWithRelations, Dispatch } from '@/lib/supabase';
 import { sortBatchesByFIFO } from '@/lib/fifo';
+import {
+  deriveStageVariants,
+  extractMetadataFromRemarks,
+  normalizeMovementRecord,
+} from '../types';
 
 describe('Outward Journey & Dispatch Calculations', () => {
   const mockStages: Stage[] = [
@@ -378,6 +383,157 @@ describe('Outward Journey & Dispatch Calculations', () => {
         { batch_id: 'batch-2', location: 'Lobby', remaining: 270 },
         { batch_id: 'batch-3', location: 'Room 3', remaining: 430 },
       ]);
+    });
+  });
+
+  describe('Coloring Vendor Metadata & Variant Propagation', () => {
+    it('extractMetadataFromRemarks and normalizeMovementRecord extract pipe-delimited coloring vendor fields', () => {
+      const parsed = extractMetadataFromRemarks(
+        'Line A • [coloring_vendor_id: sup-9 | coloring_vendor_name: Prism Coat]'
+      );
+      expect(parsed).toEqual({
+        coloring_vendor_id: 'sup-9',
+        coloring_vendor_name: 'Prism Coat',
+      });
+
+      const normalized = normalizeMovementRecord({
+        id: 'mv-1',
+        batch_id: 'batch-1',
+        from_stage_id: 'stage-1',
+        to_stage_id: 'stage-2',
+        qty_moved: 100,
+        moved_on: '2026-12-11',
+        location: null,
+        image_url: null,
+        remarks: '[coloring_vendor_id: sup-9 | coloring_vendor_name: Prism Coat]',
+        done_by: 'Op',
+        created_at: '2026-12-11T00:00:00Z',
+        from_stage: null,
+        to_stage: null,
+      });
+
+      expect(normalized.coloring_vendor_id).toBe('sup-9');
+      expect(normalized.coloring_vendor_name).toBe('Prism Coat');
+    });
+
+    it('preserves coloring vendor into downstream stages without leaking onto Raw Stock fallback', () => {
+      const movements: MovementWithRelations[] = [
+        {
+          id: 'mv-color-1',
+          batch_id: 'batch-1',
+          from_stage_id: 'stage-1',
+          to_stage_id: 'stage-2', // Coloring
+          qty_moved: 400,
+          moved_on: '2026-12-11',
+          variant_name: 'Velvet - Frosted Blue',
+          color: 'Frosted Blue',
+          coloring_vendor_id: 'sup-coat-1',
+          coloring_vendor_name: 'Apex Coatings',
+          location: null,
+          image_url: null,
+          remarks: null,
+          done_by: 'Op',
+          created_at: '2026-12-11T00:00:00Z',
+          from_stage: null,
+          to_stage: null,
+        },
+      ];
+
+      // Leaving Coloring -> Printing carries vendor forward
+      const coloringRows = deriveStageVariants({
+        fromStageId: 'stage-2',
+        movements,
+        selectedBatch: mockBatches[0],
+        availableQty: 400,
+      });
+      expect(coloringRows).toHaveLength(1);
+      expect(coloringRows[0].coloring_vendor_id).toBe('sup-coat-1');
+      expect(coloringRows[0].coloring_vendor_name).toBe('Apex Coatings');
+
+      // Second partial split from Raw Stock (inboundMoves === 0) must NOT prefill prior vendor
+      const rawRows = deriveStageVariants({
+        fromStageId: 'stage-1',
+        movements,
+        selectedBatch: mockBatches[0],
+        availableQty: 600,
+      });
+      expect(rawRows).toHaveLength(1);
+      expect(rawRows[0].coloring_vendor_id).toBeUndefined();
+      expect(rawRows[0].coloring_vendor_name).toBeUndefined();
+    });
+
+    it('keeps multi-vendor splits with same color separate and deducts outbound moves per vendor', () => {
+      const movements: MovementWithRelations[] = [
+        {
+          id: 'mv-in-1',
+          batch_id: 'batch-1',
+          from_stage_id: 'stage-1',
+          to_stage_id: 'stage-2',
+          qty_moved: 200,
+          moved_on: '2026-12-11',
+          variant_name: 'Velvet - Matte Black',
+          color: 'Matte Black',
+          coloring_vendor_id: 'sup-a',
+          coloring_vendor_name: 'Vendor Alpha',
+          location: null,
+          image_url: null,
+          remarks: null,
+          done_by: 'Op',
+          created_at: '2026-12-11T00:00:00Z',
+          from_stage: null,
+          to_stage: null,
+        },
+        {
+          id: 'mv-in-2',
+          batch_id: 'batch-1',
+          from_stage_id: 'stage-1',
+          to_stage_id: 'stage-2',
+          qty_moved: 300,
+          moved_on: '2026-12-11',
+          variant_name: 'Velvet - Matte Black',
+          color: 'Matte Black',
+          coloring_vendor_id: null,
+          coloring_vendor_name: 'In-House / Internal',
+          location: null,
+          image_url: null,
+          remarks: null,
+          done_by: 'Op',
+          created_at: '2026-12-11T01:00:00Z',
+          from_stage: null,
+          to_stage: null,
+        },
+        {
+          id: 'mv-out-1',
+          batch_id: 'batch-1',
+          from_stage_id: 'stage-2',
+          to_stage_id: 'stage-3',
+          qty_moved: 200,
+          moved_on: '2026-12-11',
+          variant_name: 'Velvet - Matte Black',
+          color: 'Matte Black',
+          coloring_vendor_id: 'sup-a',
+          coloring_vendor_name: 'Vendor Alpha',
+          location: null,
+          image_url: null,
+          remarks: null,
+          done_by: 'Op',
+          created_at: '2026-12-11T02:00:00Z',
+          from_stage: null,
+          to_stage: null,
+        },
+      ];
+
+      // Only In-House / Internal (300) should remain in Coloring with id = ''
+      const remaining = deriveStageVariants({
+        fromStageId: 'stage-2',
+        movements,
+        selectedBatch: mockBatches[0],
+        availableQty: 300,
+      });
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].coloring_vendor_name).toBe('In-House / Internal');
+      expect(remaining[0].coloring_vendor_id).toBe('');
+      expect(remaining[0].qty).toBe('300');
     });
   });
 });

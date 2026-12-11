@@ -158,6 +158,8 @@ export type StageMovement = {
   cap_qty_used?: number | null;
   atomizer_qty_used?: number | null;
   box_qty_used?: number | null;
+  coloring_vendor_id?: string | null;
+  coloring_vendor_name?: string | null;
   location: string | null;
   image_url: string | null;
   remarks: string | null;
@@ -197,6 +199,7 @@ export type MovementWithRelations = StageMovement & {
   cap_item?: Item | null;
   atomizer_item?: Item | null;
   box_item?: Item | null;
+  coloring_vendor?: Supplier | null;
 };
 
 export type ComponentOrderUsage = {

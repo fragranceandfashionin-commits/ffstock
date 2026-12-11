@@ -9,6 +9,7 @@ import {
   fetchCaps,
   fetchAtomizers,
   fetchBoxes,
+  fetchSuppliers,
   fetchComponentStockSummary,
 } from '@/lib/queries';
 import { invalidateCache } from '@/lib/cache';
@@ -19,6 +20,7 @@ import type {
   MovementWithRelations,
   Dispatch,
   Item,
+  Supplier,
   ComponentStockSummary,
   BatchAllocationWithRelations,
 } from '@/lib/supabase';
@@ -48,6 +50,7 @@ export function useOutwardData(initialBatchId?: string) {
   const [caps, setCaps] = useState<Item[]>([]);
   const [atomizers, setAtomizers] = useState<Item[]>([]);
   const [boxes, setBoxes] = useState<Item[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [stockSummaryMap, setStockSummaryMap] = useState<Map<string, ComponentStockSummary>>(new Map());
   const [allocations, setAllocations] = useState<BatchAllocationWithRelations[]>([]);
 
@@ -113,12 +116,13 @@ export function useOutwardData(initialBatchId?: string) {
     setLoading(true);
     setError(null);
     try {
-      const [stg, b, c, a, bx] = await Promise.all([
+      const [stg, b, c, a, bx, sup] = await Promise.all([
         fetchStages(),
         fetchBatches(),
         fetchCaps(),
         fetchAtomizers(),
         fetchBoxes(),
+        fetchSuppliers().catch(() => [] as Supplier[]),
       ]);
       const summary = await fetchComponentStockSummary(null, { stages: stg, batches: b }).catch(
         () => [] as ComponentStockSummary[]
@@ -129,6 +133,7 @@ export function useOutwardData(initialBatchId?: string) {
       setCaps(c);
       setAtomizers(a);
       setBoxes(bx);
+      setSuppliers(sup);
       const sMap = new Map<string, ComponentStockSummary>();
       for (const sm of summary) sMap.set(sm.item.id, sm);
       setStockSummaryMap(sMap);
@@ -257,15 +262,18 @@ export function useOutwardData(initialBatchId?: string) {
     const dirtyPrefixes = new Set<string>();
     let needsBatchesRefresh = false;
     let needsStockSummaryRefresh = false;
+    let needsSuppliersRefresh = false;
 
     const scheduleSync = (opts: {
       prefix: string;
       refreshBatches?: boolean;
       refreshStockSummary?: boolean;
+      refreshSuppliers?: boolean;
     }) => {
       dirtyPrefixes.add(opts.prefix);
       if (opts.refreshBatches) needsBatchesRefresh = true;
       if (opts.refreshStockSummary) needsStockSummaryRefresh = true;
+      if (opts.refreshSuppliers) needsSuppliersRefresh = true;
 
       if (timer) clearTimeout(timer);
       timer = setTimeout(async () => {
@@ -274,11 +282,18 @@ export function useOutwardData(initialBatchId?: string) {
         dirtyPrefixes.clear();
         const doBatches = needsBatchesRefresh;
         const doStockSummary = needsStockSummaryRefresh;
+        const doSuppliers = needsSuppliersRefresh;
         needsBatchesRefresh = false;
         needsStockSummaryRefresh = false;
+        needsSuppliersRefresh = false;
 
         for (const p of prefixes) {
           invalidateCache(p);
+        }
+
+        if (doSuppliers) {
+          const latestSuppliers = await fetchSuppliers().catch(() => null);
+          if (latestSuppliers) setSuppliers(latestSuppliers);
         }
 
         let latestBatches = batchesRef.current ?? [];
@@ -323,6 +338,9 @@ export function useOutwardData(initialBatchId?: string) {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'item_stock_receipts' }, () =>
         scheduleSync({ prefix: 'item_stock_receipts', refreshStockSummary: true })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, () =>
+        scheduleSync({ prefix: 'suppliers', refreshSuppliers: true })
       )
       .subscribe();
 
@@ -537,6 +555,7 @@ export function useOutwardData(initialBatchId?: string) {
     caps,
     atomizers,
     boxes,
+    suppliers,
     stockSummaryMap,
     allocations,
     loading,

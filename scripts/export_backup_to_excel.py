@@ -16,21 +16,15 @@ from openpyxl.utils import get_column_letter
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 WORKSPACE_ROOT = os.path.dirname(PROJECT_ROOT)
-ARTIFACT_DIR = r"C:\Users\kirta\.gemini\antigravity\brain\e3cd7f4d-0880-4a99-b7b3-14afee97d13e"
+ARTIFACT_DIR = os.environ.get("BACKUP_ARTIFACT_DIR", "").strip() or None
 
-# Default to the previous pre-reset backup with full historical ledger (417 batches, 85 movements)
-PREVIOUS_BACKUP_PATH = os.path.join(PROJECT_ROOT, "backups", "backup_2026-11-21T13-26-10-552Z.json")
 
 def get_backup_path(custom_path=None):
     if custom_path and os.path.exists(custom_path):
         return custom_path
     if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
         return sys.argv[1]
-    
-    # By default, use the user's requested previous full backup
-    if os.path.exists(PREVIOUS_BACKUP_PATH):
-        return PREVIOUS_BACKUP_PATH
-        
+
     backups_dir = os.path.join(PROJECT_ROOT, "backups")
     pattern = os.path.join(backups_dir, "backup_*.json")
     files = glob.glob(pattern)
@@ -389,13 +383,13 @@ def style_data_sheet(ws, title, subtitle, columns, rows_data, tab_color=None, to
                 status_str = str(val).lower()
                 cell.value = str(val)
                 cell.alignment = ALIGN_CENTER
-                if status_str in ["active", "completed", "received", "primary"]:
+                if status_str in ["yes", "active", "completed", "received", "primary"]:
                     cell.fill = FILL_STATUS_SUCCESS
                     cell.font = FONT_STATUS_SUCCESS
                 elif status_str in ["pending", "planning"]:
                     cell.fill = FILL_STATUS_WARNING
                     cell.font = FONT_STATUS_WARNING
-                elif status_str in ["cancelled", "scrapped", "inactive"]:
+                elif status_str in ["no", "cancelled", "scrapped", "inactive"]:
                     cell.fill = FILL_STATUS_DANGER
                     cell.font = FONT_STATUS_DANGER
                 else:
@@ -528,6 +522,12 @@ def export_all(custom_backup_path=None):
             "description": "Standardized Bill of Materials component hierarchy groupings"
         },
         {
+            "title": "Follow-Up Stages",
+            "category": "Master Data",
+            "count": len(tables.get("follow_up_stages", [])),
+            "description": "Canonical 9-step order tracking workflow definitions (client, vendor, internal)"
+        },
+        {
             "title": "User Profiles",
             "category": "Master Data",
             "count": len(tables.get("user_profiles", [])),
@@ -569,7 +569,19 @@ def export_all(custom_backup_path=None):
             "title": "Material Allocations",
             "category": "Operations",
             "count": len(tables.get("material_allocations", [])),
-            "description": "Order BOM component procurement tracking and vendor allocation status"
+            "description": "Order BOM component procurement tracking, printing details, and vendor status"
+        },
+        {
+            "title": "Order Batch Details",
+            "category": "Operations",
+            "count": len(tables.get("order_batch_details", [])),
+            "description": "Per-order fragrance, party name, and variant quantity breakdowns"
+        },
+        {
+            "title": "Order Follow-Up Steps",
+            "category": "Operations",
+            "count": len(tables.get("order_follow_up_steps", [])),
+            "description": "Per-order checklist progress, messages, and operator audit trail"
         },
         {
             "title": "Stock Receipts",
@@ -584,6 +596,12 @@ def export_all(custom_backup_path=None):
             "category": "Computed Inventory",
             "count": len(views.get("v_component_stock", [])),
             "description": "Real-time stock by SKU: total inwarded, used in assembly, scrapped, and net available"
+        },
+        {
+            "title": "Order Reserved Stock",
+            "category": "Computed Inventory",
+            "count": len(views.get("v_order_reserved_stock", [])),
+            "description": "In-house stock reserved against active planning/in-progress production orders"
         },
         {
             "title": "Stage Stock",
@@ -644,7 +662,7 @@ def export_all(custom_backup_path=None):
         {"key": "id", "header": "Supplier ID (UUID)", "type": "uuid", "width": 38},
         {"key": "created_at", "header": "Created Timestamp", "type": "datetime", "width": 20}
     ]
-    style_data_sheet(ws_suppliers, "Suppliers & Vendors Directory", "All 26 registered suppliers with procurement and contact details", suppliers_cols, raw_suppliers_sorted, tab_color=TAB_MASTER)
+    style_data_sheet(ws_suppliers, "Suppliers & Vendors Directory", f"All {len(raw_suppliers):,} registered suppliers with procurement and contact details", suppliers_cols, raw_suppliers_sorted, tab_color=TAB_MASTER)
 
     # 4. Sheet: Factory Stages
     raw_stages = tables.get("stages", [])
@@ -968,6 +986,7 @@ def export_all(custom_backup_path=None):
             "client_name": client.get("name") or client.get("company_name", "Unknown Client"),
             "product_name": po.get("product_name"),
             "total_qty": po.get("total_qty"),
+            "order_date": po.get("order_date"),
             "due_date": po.get("due_date"),
             "status": po.get("status"),
             "variants_summary": variants_str or "Standard Batch",
@@ -985,6 +1004,7 @@ def export_all(custom_backup_path=None):
         {"key": "product_name", "header": "Product Name", "align": ALIGN_LEFT, "width": 26},
         {"key": "total_qty", "header": "Total Order Qty", "type": "int", "width": 16},
         {"key": "status", "header": "Status", "type": "status", "width": 14},
+        {"key": "order_date", "header": "Order Date", "type": "date", "width": 14},
         {"key": "due_date", "header": "Due Date", "type": "date", "width": 14},
         {"key": "variants_summary", "header": "Variants Breakdown", "type": "wrap", "width": 30},
         {"key": "notes", "header": "Order Notes", "type": "wrap", "width": 30},
@@ -1012,6 +1032,15 @@ def export_all(custom_backup_path=None):
         st = lookups["items"].get(ma.get("stock_item_id"), {})
         ib = lookups["batches"].get(ma.get("inward_batch_id"), {})
         
+        pd_raw = ma.get("printing_details")
+        if isinstance(pd_raw, list) and pd_raw:
+            pd_str = ", ".join([
+                f"{p.get('type', 'Print')}: {p.get('qty', 0)}"
+                for p in pd_raw if isinstance(p, dict)
+            ])
+        else:
+            pd_str = safe_str(pd_raw) if pd_raw not in (None, [], "") else ""
+
         mat_enriched.append({
             "order_no": po.get("order_no", "Unknown Order"),
             "client_name": cl.get("name") or cl.get("company_name", ""),
@@ -1024,10 +1053,12 @@ def export_all(custom_backup_path=None):
             "status": ma.get("status"),
             "timeline": ma.get("timeline"),
             "location": ma.get("location"),
-            "received_at": ma.get("received_at"),
+            "printing_details": pd_str,
             "remarks": ma.get("remarks"),
             "inward_batch_no": ib.get("batch_no", ""),
             "sort_order": ma.get("sort_order"),
+            "received_at": ma.get("received_at"),
+            "updated_at": ma.get("updated_at"),
             "id": ma.get("id"),
             "order_id": ma.get("order_id"),
             "created_at": ma.get("created_at")
@@ -1046,9 +1077,11 @@ def export_all(custom_backup_path=None):
         {"key": "status", "header": "Status", "type": "status", "width": 14},
         {"key": "timeline", "header": "Target Timeline", "type": "date", "width": 14},
         {"key": "location", "header": "Location", "align": ALIGN_LEFT, "width": 16},
+        {"key": "printing_details", "header": "Printing Details", "type": "wrap", "width": 28},
         {"key": "inward_batch_no", "header": "Inward Batch Linked", "align": ALIGN_LEFT, "width": 20},
         {"key": "remarks", "header": "Remarks", "type": "wrap", "width": 28},
         {"key": "received_at", "header": "Received Timestamp", "type": "datetime", "width": 20},
+        {"key": "updated_at", "header": "Updated Timestamp", "type": "datetime", "width": 20},
         {"key": "id", "header": "Allocation ID (UUID)", "type": "uuid", "width": 38},
         {"key": "created_at", "header": "Created Timestamp", "type": "datetime", "width": 20}
     ]
@@ -1060,6 +1093,125 @@ def export_all(custom_backup_path=None):
         mat_enriched,
         tab_color=TAB_OPS,
         total_keys=["qty", "qty_received"]
+    )
+
+    # 13b. Sheet: Order Batch Details
+    raw_obd = tables.get("order_batch_details", [])
+    obd_enriched = []
+    for bd in raw_obd:
+        po = lookups["orders"].get(bd.get("order_id"), {})
+        v_raw = bd.get("variants")
+        v_str = safe_str(v_raw)
+        if isinstance(v_raw, list):
+            v_str = ", ".join([f"{v.get('name', 'Variant')}: {v.get('qty', 0)}" for v in v_raw if isinstance(v, dict)])
+        obd_enriched.append({
+            "order_no": po.get("order_no", "Unknown Order"),
+            "sort_order": bd.get("sort_order"),
+            "fragrance_name": bd.get("fragrance_name"),
+            "party_name": bd.get("party_name"),
+            "variants_summary": v_str,
+            "total_qty": bd.get("total_qty"),
+            "updated_by": bd.get("updated_by"),
+            "updated_at": bd.get("updated_at"),
+            "id": bd.get("id"),
+            "order_id": bd.get("order_id"),
+            "created_at": bd.get("created_at")
+        })
+    obd_enriched.sort(key=lambda x: (x.get("order_no") or "", x.get("sort_order") or 0))
+    ws_obd = wb.create_sheet(title="Order Batch Details")
+    obd_cols = [
+        {"key": "order_no", "header": "Order Number", "align": ALIGN_CENTER, "width": 16},
+        {"key": "sort_order", "header": "Seq", "type": "int", "align": ALIGN_CENTER, "width": 10},
+        {"key": "fragrance_name", "header": "Fragrance Name", "align": ALIGN_LEFT, "width": 24},
+        {"key": "party_name", "header": "Party Name", "align": ALIGN_LEFT, "width": 22},
+        {"key": "variants_summary", "header": "Variants Breakdown", "type": "wrap", "width": 32},
+        {"key": "total_qty", "header": "Total Qty", "type": "int", "width": 14},
+        {"key": "updated_by", "header": "Updated By", "align": ALIGN_LEFT, "width": 20},
+        {"key": "updated_at", "header": "Updated Timestamp", "type": "datetime", "width": 20},
+        {"key": "id", "header": "Detail ID (UUID)", "type": "uuid", "width": 38},
+        {"key": "created_at", "header": "Created Timestamp", "type": "datetime", "width": 20}
+    ]
+    style_data_sheet(
+        ws_obd,
+        "Order Batch Details",
+        "Per-order fragrance, party, and variant quantity specifications",
+        obd_cols,
+        obd_enriched,
+        tab_color=TAB_OPS,
+        total_keys=["total_qty"]
+    )
+
+    # 13c. Sheet: Follow-Up Stages (Master Config)
+    raw_fstages = tables.get("follow_up_stages", [])
+    fstages_sorted = sorted(raw_fstages, key=lambda x: x.get("sort_order") or 0)
+    fstages_formatted = []
+    for fs_row in fstages_sorted:
+        row_copy = dict(fs_row)
+        row_copy["is_active"] = "Active" if fs_row.get("is_active") else "Inactive"
+        fstages_formatted.append(row_copy)
+    ws_fstages = wb.create_sheet(title="Follow-Up Stages")
+    fstages_cols = [
+        {"key": "sort_order", "header": "Sort Order", "type": "int", "align": ALIGN_CENTER, "width": 12},
+        {"key": "step_key", "header": "Step Key", "align": ALIGN_LEFT, "width": 28},
+        {"key": "label", "header": "Display Label", "align": ALIGN_LEFT, "width": 30},
+        {"key": "group_name", "header": "Group Name", "align": ALIGN_LEFT, "width": 20},
+        {"key": "party_type", "header": "Party Type", "align": ALIGN_CENTER, "width": 14},
+        {"key": "is_active", "header": "Active Status", "type": "status", "width": 14},
+        {"key": "id", "header": "Stage ID (UUID)", "type": "uuid", "width": 38},
+        {"key": "created_at", "header": "Created Timestamp", "type": "datetime", "width": 20}
+    ]
+    style_data_sheet(
+        ws_fstages,
+        "Order Follow-Up Master Stages",
+        "Configured order checklist stages and party responsibilities",
+        fstages_cols,
+        fstages_formatted,
+        tab_color=TAB_MASTER
+    )
+
+    # 13d. Sheet: Order Follow-Up Steps
+    raw_fsteps = tables.get("order_follow_up_steps", [])
+    fsteps_enriched = []
+    for step in raw_fsteps:
+        po = lookups["orders"].get(step.get("order_id"), {})
+        fsteps_enriched.append({
+            "order_no": po.get("order_no", "Unknown Order"),
+            "sort_order": step.get("sort_order"),
+            "step_key": step.get("step_key"),
+            "label": step.get("label"),
+            "group_name": step.get("group_name"),
+            "party_type": step.get("party_type"),
+            "status": step.get("status"),
+            "custom_message": step.get("custom_message"),
+            "updated_by": step.get("updated_by"),
+            "updated_at": step.get("updated_at"),
+            "id": step.get("id"),
+            "order_id": step.get("order_id"),
+            "created_at": step.get("created_at")
+        })
+    fsteps_enriched.sort(key=lambda x: (x.get("order_no") or "", x.get("sort_order") or 0))
+    ws_fsteps = wb.create_sheet(title="Order Follow-Up Steps")
+    fsteps_cols = [
+        {"key": "order_no", "header": "Order Number", "align": ALIGN_CENTER, "width": 16},
+        {"key": "sort_order", "header": "Seq", "type": "int", "align": ALIGN_CENTER, "width": 10},
+        {"key": "label", "header": "Checklist Step", "align": ALIGN_LEFT, "width": 28},
+        {"key": "group_name", "header": "Group", "align": ALIGN_LEFT, "width": 18},
+        {"key": "party_type", "header": "Party", "align": ALIGN_CENTER, "width": 12},
+        {"key": "status", "header": "Status", "type": "status", "width": 14},
+        {"key": "custom_message", "header": "Custom Message / Notes", "type": "wrap", "width": 34},
+        {"key": "updated_by", "header": "Updated By", "align": ALIGN_LEFT, "width": 20},
+        {"key": "updated_at", "header": "Updated Timestamp", "type": "datetime", "width": 20},
+        {"key": "step_key", "header": "Step Key", "align": ALIGN_LEFT, "width": 26},
+        {"key": "id", "header": "Step ID (UUID)", "type": "uuid", "width": 38},
+        {"key": "created_at", "header": "Created Timestamp", "type": "datetime", "width": 20}
+    ]
+    style_data_sheet(
+        ws_fsteps,
+        "Order Follow-Up Checklist Steps",
+        "Per-order follow-up statuses, notes, and audit timestamps",
+        fsteps_cols,
+        fsteps_enriched,
+        tab_color=TAB_OPS
     )
 
     # 14. Sheet: Stock Receipts
@@ -1112,6 +1264,37 @@ def export_all(custom_backup_path=None):
         cstock_sorted,
         tab_color=TAB_VIEWS,
         total_keys=["available_stock", "total_inwarded", "total_used", "total_scrapped", "total_dispatched"]
+    )
+
+    # 15b. Sheet: Order Reserved Stock View
+    raw_ors = views.get("v_order_reserved_stock", [])
+    ors_enriched = []
+    for row in raw_ors:
+        it = lookups["items"].get(row.get("item_id"), {})
+        ors_enriched.append({
+            "item_name": it.get("name", "Unknown SKU"),
+            "category": it.get("category", ""),
+            "order_reserved_qty": row.get("order_reserved_qty"),
+            "reserved_order_count": row.get("reserved_order_count"),
+            "item_id": row.get("item_id")
+        })
+    ors_enriched.sort(key=lambda x: -(x.get("order_reserved_qty") or 0))
+    ws_ors = wb.create_sheet(title="Order Reserved Stock")
+    ors_cols = [
+        {"key": "item_name", "header": "Item / SKU Name", "align": ALIGN_LEFT, "width": 30},
+        {"key": "category", "header": "Category", "align": ALIGN_LEFT, "width": 18},
+        {"key": "order_reserved_qty", "header": "Order Reserved Qty", "type": "int", "width": 18},
+        {"key": "reserved_order_count", "header": "Reserved Orders", "type": "int", "width": 16},
+        {"key": "item_id", "header": "Item ID (UUID)", "type": "uuid", "width": 38}
+    ]
+    style_data_sheet(
+        ws_ors,
+        "Order Reserved Stock View",
+        "In-house stock reserved against active planning and in-progress production orders",
+        ors_cols,
+        ors_enriched,
+        tab_color=TAB_VIEWS,
+        total_keys=["order_reserved_qty", "reserved_order_count"]
     )
 
     # 16. Sheet: Stage Stock View
@@ -1200,32 +1383,19 @@ def export_all(custom_backup_path=None):
     timestamp_str = backup.get("metadata", {}).get("timestamp", "unknown")
     date_tag = timestamp_str[:10]
     
-    is_pre_reset = "2026-11-21" in date_tag or len(tables.get("inward_batches", [])) > 100
+    is_pre_reset = "2026-11-21" in date_tag or "2026-09-25" in date_tag
     
     output_paths = []
     if is_pre_reset:
         version_name = f"Stock_Track_Backup_{date_tag}_{total_inward_units/100000:.2f}_Lakh_Stock.xlsx"
-        output_paths.extend([
-            os.path.join(WORKSPACE_ROOT, version_name),
-            os.path.join(WORKSPACE_ROOT, "Stock_Track_Enterprise_Backup.xlsx"),
-            os.path.join(WORKSPACE_ROOT, "Stock_Track_Backup.xlsx"),
-            os.path.join(WORKSPACE_ROOT, "Stock_Track_Previous_Backup.xlsx"),
-            os.path.join(WORKSPACE_ROOT, f"Stock_Track_Enterprise_Backup_{date_tag}_Historical_PreReset.xlsx"),
-            os.path.join(PROJECT_ROOT, "backups", "Stock_Track_Enterprise_Backup.xlsx"),
-            os.path.join(PROJECT_ROOT, "backups", version_name),
-            os.path.join(ARTIFACT_DIR, "Stock_Track_Enterprise_Backup.xlsx"),
-            os.path.join(ARTIFACT_DIR, "Stock_Track_Previous_Backup.xlsx"),
-            os.path.join(ARTIFACT_DIR, version_name)
-        ])
+        output_paths.append(os.path.join(PROJECT_ROOT, "backups", version_name))
+        if ARTIFACT_DIR:
+            output_paths.append(os.path.join(ARTIFACT_DIR, version_name))
     else:
         version_name = f"Stock_Track_Enterprise_Backup_{date_tag}_LATEST.xlsx"
-        output_paths.extend([
-            os.path.join(WORKSPACE_ROOT, version_name),
-            os.path.join(WORKSPACE_ROOT, "Stock_Track_Backup_Latest.xlsx"),
-            os.path.join(PROJECT_ROOT, "backups", version_name),
-            os.path.join(ARTIFACT_DIR, version_name),
-            os.path.join(ARTIFACT_DIR, "Stock_Track_Backup_Latest.xlsx")
-        ])
+        output_paths.append(os.path.join(PROJECT_ROOT, "backups", version_name))
+        if ARTIFACT_DIR:
+            output_paths.append(os.path.join(ARTIFACT_DIR, version_name))
 
     print(f"\nSaving Excel workbooks for {version_name}...")
     unique_paths = list(dict.fromkeys(output_paths))

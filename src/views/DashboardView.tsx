@@ -408,6 +408,7 @@ export function DashboardView({
         'Atomizer Used',
         'Box Used',
         'Color',
+        'Coloring Vendor',
         'Printing Design',
         'Operator (Done By)',
         'Remarks',
@@ -424,6 +425,7 @@ export function DashboardView({
         m.atomizer_name ?? '',
         m.box_name ?? '',
         m.color ?? '',
+        m.coloring_vendor_name || m.coloring_vendor?.name || '',
         m.printing_design ?? '',
         m.done_by ?? '',
         m.remarks ?? '',
@@ -572,6 +574,8 @@ export function DashboardView({
         m.supplierName.toLowerCase().includes(q) ||
         (m.from_stage?.name ?? '').toLowerCase().includes(q) ||
         (m.to_stage?.name ?? '').toLowerCase().includes(q) ||
+        (m.coloring_vendor_name ?? '').toLowerCase().includes(q) ||
+        (m.coloring_vendor?.name ?? '').toLowerCase().includes(q) ||
         (m.remarks ?? '').toLowerCase().includes(q)
       );
     });
@@ -1172,6 +1176,7 @@ export function DashboardView({
           caps={caps}
           atomizers={atomizers}
           boxes={boxes}
+          suppliers={suppliers}
           calculations={calculations}
           onSuccess={loadData}
           onNavigateToOutward={(bId) => onViewChange('outward', { batchId: bId })}

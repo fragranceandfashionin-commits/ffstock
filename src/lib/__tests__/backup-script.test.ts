@@ -26,23 +26,26 @@ describe('scripts/backup.js schema coverage', () => {
     ]);
   });
 
-  it('exports all 4 ledger stock views', () => {
+  it('exports all 5 ledger and order stock views', () => {
     const names = (VIEWS as Array<{ name: string }>).map((v) => v.name);
     expect(names).toEqual([
       'v_stage_stock',
       'v_batch_stock',
       'v_location_stock',
       'v_component_stock',
+      'v_order_reserved_stock',
     ]);
   });
 
-  it('includes follow_up_stages, order_follow_up_steps, order_batch_details, order_date, and qty_received in TABLE_DDL', () => {
+  it('includes follow_up_stages, order_follow_up_steps, order_batch_details, order_date, updated_at, and v_order_reserved_stock in TABLE_DDL', () => {
     expect(TABLE_DDL).toContain('CREATE TABLE IF NOT EXISTS follow_up_stages');
     expect(TABLE_DDL).toContain('CREATE TABLE IF NOT EXISTS order_follow_up_steps');
     expect(TABLE_DDL).toContain('CREATE TABLE IF NOT EXISTS order_batch_details');
     expect(TABLE_DDL).toContain('order_date date NOT NULL DEFAULT CURRENT_DATE');
     expect(TABLE_DDL).toContain("printing_details jsonb NOT NULL DEFAULT '[]'::jsonb");
+    expect(TABLE_DDL).toContain('updated_at timestamptz NOT NULL DEFAULT now()');
     expect(TABLE_DDL).toContain('qty_received integer CHECK (qty_received IS NULL OR qty_received > 0)');
     expect(TABLE_DDL).toContain('CREATE OR REPLACE VIEW v_component_stock');
+    expect(TABLE_DDL).toContain('CREATE OR REPLACE VIEW v_order_reserved_stock');
   });
 });

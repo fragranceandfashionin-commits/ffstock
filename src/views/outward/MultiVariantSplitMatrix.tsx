@@ -1,7 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Sparkles, Plus, Trash2, ArrowRight, AlertCircle } from 'lucide-react';
-import { Field, inputClass, Button, ErrorBanner, ColorSelect, PrintingSelect } from '@/components/ui';
-import type { Item, ComponentStockSummary } from '@/lib/supabase';
+import { Field, inputClass, Button, ErrorBanner, ColorSelect, PrintingSelect, Badge } from '@/components/ui';
+import { ColoringVendorField } from '@/components/ColoringVendorField';
+import type { Item, Supplier, ComponentStockSummary } from '@/lib/supabase';
 import type { VariantRow } from './types';
 import { formatNumber } from '@/lib/utils';
 
@@ -16,6 +17,7 @@ export type MultiVariantSplitMatrixProps = {
   caps: Item[];
   atomizers: Item[];
   boxes: Item[];
+  suppliers: Supplier[];
   stockSummaryMap: Map<string, ComponentStockSummary>;
   isColoringStage: boolean;
   isLeavingColoring: boolean;
@@ -49,6 +51,7 @@ export function MultiVariantSplitMatrix({
   caps,
   atomizers,
   boxes,
+  suppliers,
   stockSummaryMap,
   isColoringStage,
   isLeavingColoring,
@@ -68,6 +71,26 @@ export function MultiVariantSplitMatrix({
   submitting,
   formError,
 }: MultiVariantSplitMatrixProps) {
+  const [defaultVendorId, setDefaultVendorId] = useState('');
+  const [defaultVendorName, setDefaultVendorName] = useState('');
+
+  const showColoringVendorSection =
+    isColoringStage ||
+    isLeavingColoring ||
+    variantRows.some((r) => Boolean(r.coloring_vendor_name?.trim() || r.coloring_vendor_id));
+
+  const applyVendorToAllRows = (nextId: string, nextName: string) => {
+    setDefaultVendorId(nextId);
+    setDefaultVendorName(nextName);
+    setVariantRows((prev) =>
+      prev.map((r) => ({
+        ...r,
+        coloring_vendor_id: nextId,
+        coloring_vendor_name: nextName,
+      }))
+    );
+  };
+
   const totalVariantQty = variantRows.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
   const unallocatedVariantQty = Math.max(0, activeSourceQty - totalVariantQty);
   const isVariantOverAllocated = totalVariantQty > activeSourceQty;
@@ -149,6 +172,47 @@ export function MultiVariantSplitMatrix({
         </div>
       </div>
 
+      {/* Batch-level Apply Vendor to All Rows Bar */}
+      {(isColoringStage || isLeavingColoring) && (
+        <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-black uppercase tracking-wider text-teal-950 flex items-center gap-1.5">
+              🏭 Default / Apply Coloring Vendor to All Rows
+              {isColoringStage && <Badge label="Mandatory per Row" variant="rose" size="sm" />}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={submitting || (!defaultVendorId && !defaultVendorName.trim())}
+              onClick={() => applyVendorToAllRows(defaultVendorId, defaultVendorName)}
+              className="text-[10px] font-bold text-teal-800 bg-white border-teal-300 hover:bg-teal-100 py-1 px-2.5 h-auto cursor-pointer"
+            >
+              Apply to All {variantRows.length} Rows
+            </Button>
+          </div>
+          <ColoringVendorField
+            suppliers={suppliers}
+            vendorId={defaultVendorId}
+            vendorName={defaultVendorName}
+            onChange={(nextId, nextName) => {
+              // Auto-apply immediately when picking a directory supplier or In-House chip
+              const isImmediateApply = Boolean(nextId) || nextName === 'In-House / Internal';
+              if (isImmediateApply) {
+                applyVendorToAllRows(nextId, nextName);
+              } else {
+                setDefaultVendorId(nextId);
+                setDefaultVendorName(nextName);
+              }
+            }}
+            disabled={submitting}
+            size="sm"
+            compact
+            idPrefix="multi-default-vendor"
+          />
+        </div>
+      )}
+
       {/* Dynamic Variant Rows List */}
       <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
         {variantRows.map((row, index) => {
@@ -181,6 +245,11 @@ export function MultiVariantSplitMatrix({
                   {row.atomizer_name && !isLeavingFilling && (
                     <span className="text-[10px] font-semibold text-sky-700 bg-sky-50 border border-sky-100 px-1.5 py-0.5 rounded">
                       💨 {row.atomizer_name}
+                    </span>
+                  )}
+                  {row.coloring_vendor_name?.trim() && (
+                    <span className="text-[10px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded">
+                      🏭 {row.coloring_vendor_name}
                     </span>
                   )}
                 </span>
@@ -677,6 +746,40 @@ export function MultiVariantSplitMatrix({
                       </div>
                     </div>
                   </>
+                )}
+
+                {/* Per-Row Coloring Vendor Sub-Row */}
+                {showColoringVendorSection && (
+                  <div className="sm:col-span-12 pt-1.5 border-t border-slate-100 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-teal-900">
+                        🏭 Coloring Vendor {isColoringStage && <span className="text-rose-600">*</span>}
+                      </label>
+                      {isColoringStage && !row.coloring_vendor_id?.trim() && !row.coloring_vendor_name?.trim() && (
+                        <span className="text-[10px] font-bold text-rose-600">⚠️ Vendor required</span>
+                      )}
+                    </div>
+                    <ColoringVendorField
+                      suppliers={suppliers}
+                      vendorId={row.coloring_vendor_id || ''}
+                      vendorName={row.coloring_vendor_name || ''}
+                      onChange={(nextId, nextName) => {
+                        setVariantRows((prev) =>
+                          prev.map((r) =>
+                            r.id === row.id
+                              ? { ...r, coloring_vendor_id: nextId, coloring_vendor_name: nextName }
+                              : r
+                          )
+                        );
+                      }}
+                      disabled={submitting}
+                      required={isColoringStage}
+                      hasError={isColoringStage}
+                      size="xs"
+                      compact
+                      idPrefix={`row-vendor-${row.id}`}
+                    />
+                  </div>
                 )}
               </div>
             </div>

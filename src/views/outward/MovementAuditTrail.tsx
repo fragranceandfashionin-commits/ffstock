@@ -102,7 +102,7 @@ export function MovementAuditTrail({
                       )}
                     </div>
                   </div>
-                  {(m.variant_name || m.color || m.printing_design || m.cap_name || m.atomizer_name || m.box_name) && (
+                  {(m.variant_name || m.color || m.coloring_vendor_name || m.coloring_vendor?.name || m.printing_design || m.cap_name || m.atomizer_name || m.box_name) && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1">
                       {m.variant_name && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-indigo-100/90 px-2 py-0.5 text-[10px] font-black text-indigo-900 border border-indigo-300 shadow-2xs">
@@ -110,6 +110,11 @@ export function MovementAuditTrail({
                         </span>
                       )}
                       {m.color && <ColorBadge color={m.color} />}
+                      {(m.coloring_vendor_name || m.coloring_vendor?.name) && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-teal-100/80 px-2 py-0.5 text-[10px] font-bold text-teal-900 border border-teal-200">
+                          🏭 Vendor: {m.coloring_vendor_name || m.coloring_vendor?.name}
+                        </span>
+                      )}
                       {m.printing_design && <PrintingBadge design={m.printing_design} />}
                       {m.cap_name && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-violet-100/80 px-2 py-0.5 text-[10px] font-bold text-violet-800 border border-violet-200">

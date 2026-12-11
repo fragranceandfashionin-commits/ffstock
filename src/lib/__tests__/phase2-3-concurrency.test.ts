@@ -28,8 +28,10 @@ import { fetchUsedBatchIds } from '../queries/batches';
 import {
   insertMultiBatchStageMovement,
   insertMultiVariantStageMovements,
+  insertReversalMovement,
   insertSplitStageMovementAndScrap,
 } from '../queries/movements';
+import { extractRemarksMetadata, normalizeRawMovementRecord } from '../queries/core';
 import { insertMultiBatchDispatches } from '../queries/dispatches';
 import { fetchGlobalSearchResults, sanitizeSearchPattern } from '../queries/search';
 
@@ -198,6 +200,172 @@ describe('Phase 2 & 3 query hardening', () => {
       });
 
       expect(queriedTables).toEqual(['production_orders']);
+    });
+  });
+
+  describe('coloring vendor persistence, fallback normalization, and search fallback', () => {
+    it('extractRemarksMetadata and normalizeRawMovementRecord hydrate pipe-delimited coloring vendor fields', () => {
+      const meta = extractRemarksMetadata(
+        'Check sample • [coloring_vendor_id: sup-1 | coloring_vendor_name: Elite Coat]'
+      );
+      expect(meta).toEqual({
+        coloring_vendor_id: 'sup-1',
+        coloring_vendor_name: 'Elite Coat',
+      });
+
+      const rec = normalizeRawMovementRecord({
+        id: 'm-1',
+        remarks: '[coloring_vendor_id: sup-1 | coloring_vendor_name: Elite Coat]',
+      });
+      expect(rec.coloring_vendor_id).toBe('sup-1');
+      expect(rec.coloring_vendor_name).toBe('Elite Coat');
+    });
+
+    it('forwards coloring_vendor_id and coloring_vendor_name across split, multi-batch, multi-variant, and reversal flows', async () => {
+      rpcMock.mockResolvedValue({ data: { success: true, forward_id: 'f-1' }, error: null });
+
+      await insertSplitStageMovementAndScrap({
+        batch_id: 'b-1',
+        from_stage_id: 's-1',
+        to_stage_id: 's-2',
+        qty_forward: 50,
+        qty_scrapped: 2,
+        scrap_reason: 'Defect',
+        coloring_vendor_id: 'sup-1',
+        coloring_vendor_name: 'Elite Coat',
+        stages: [{ id: 's-scrap', name: 'Scrap / Defect', sequence_no: 8, created_at: '2026-01-01' }],
+      });
+
+      expect(rpcMock).toHaveBeenCalledWith(
+        'record_split_movement_and_scrap',
+        expect.objectContaining({
+          p_coloring_vendor_id: 'sup-1',
+          p_coloring_vendor_name: 'Elite Coat',
+        })
+      );
+
+      await insertMultiBatchStageMovement({
+        splits: [{ batch_id: 'b-1', batch_no: 'B1', qty: 40 }],
+        from_stage_id: 's-1',
+        to_stage_id: 's-2',
+        coloring_vendor_id: null,
+        coloring_vendor_name: 'In-House / Internal',
+        stages: [],
+      });
+
+      expect(rpcMock).toHaveBeenCalledWith(
+        'execute_multi_batch_stage_movement',
+        expect.objectContaining({
+          p_coloring_vendor_id: null,
+          p_coloring_vendor_name: 'In-House / Internal',
+        })
+      );
+
+      await insertMultiVariantStageMovements({
+        batch_id: 'b-1',
+        from_stage_id: 's-1',
+        to_stage_id: 's-2',
+        variants: [
+          {
+            qty: 25,
+            variant_name: 'Red',
+            color: 'Red',
+            coloring_vendor_id: 'sup-2',
+            coloring_vendor_name: 'Spectrum Coat',
+          },
+        ],
+      });
+
+      expect(rpcMock).toHaveBeenCalledWith(
+        'record_multi_variant_movements',
+        expect.objectContaining({
+          p_variants: [
+            expect.objectContaining({
+              coloring_vendor_id: 'sup-2',
+              coloring_vendor_name: 'Spectrum Coat',
+            }),
+          ],
+        })
+      );
+
+      resilientInsertMock.mockResolvedValue({ data: { id: 'rev-1' }, error: null });
+      await insertReversalMovement(
+        {
+          id: 'orig-12345678',
+          batch_id: 'b-1',
+          from_stage_id: 's-1',
+          to_stage_id: 's-2',
+          qty_moved: 25,
+          coloring_vendor_id: 'sup-2',
+          coloring_vendor_name: 'Spectrum Coat',
+        },
+        'Wrong batch'
+      );
+
+      expect(resilientInsertMock).toHaveBeenCalledWith(
+        'stage_movements',
+        expect.objectContaining({
+          coloring_vendor_id: 'sup-2',
+          coloring_vendor_name: 'Spectrum Coat',
+        }),
+        expect.any(Array)
+      );
+    });
+
+    it('falls back cleanly in global movement search when coloring_vendor_name column does not exist yet', async () => {
+      const orFilters: string[] = [];
+      let callIdx = 0;
+
+      fromMock.mockImplementation(() => {
+        const chain: Record<string, unknown> = {};
+        chain.select = vi.fn(() => chain);
+        chain.or = vi.fn((filter: string) => {
+          orFilters.push(filter);
+          return chain;
+        });
+        chain.order = vi.fn(() => chain);
+        chain.limit = vi.fn(async () => {
+          callIdx += 1;
+          if (callIdx === 1) {
+            return {
+              data: null,
+              error: { code: '42703', message: 'column stage_movements.coloring_vendor_name does not exist' },
+            };
+          }
+          return {
+            data: [
+              {
+                id: 'mv-legacy',
+                batch_id: 'b-1',
+                from_stage_id: 's-1',
+                to_stage_id: 's-2',
+                qty_moved: 10,
+                moved_on: '2026-12-11',
+                remarks: '[coloring_vendor_name: Legacy Coater]',
+                from_stage: { id: 's-1', name: 'Raw Stock', sequence_no: 1, created_at: '2026-01-01' },
+                to_stage: { id: 's-2', name: 'Coloring', sequence_no: 2, created_at: '2026-01-01' },
+              },
+            ],
+            error: null,
+          };
+        });
+        return chain;
+      });
+
+      const results = await fetchGlobalSearchResults('Legacy', 'movement', {
+        orders: false,
+        clients: false,
+        dashboard: false,
+        items: false,
+        outward: true,
+        suppliers: false,
+      });
+
+      expect(orFilters).toHaveLength(2);
+      expect(orFilters[0]).toContain('coloring_vendor_name.ilike.%Legacy%');
+      expect(orFilters[1]).not.toContain('coloring_vendor_name');
+      expect(results).toHaveLength(1);
+      expect(results[0].subtitle).toContain('Vendor: Legacy Coater');
     });
   });
 });

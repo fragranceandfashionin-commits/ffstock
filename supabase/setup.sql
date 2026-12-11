@@ -87,6 +87,8 @@ CREATE TABLE IF NOT EXISTS stage_movements (
   cap_item_id uuid REFERENCES items(id),
   atomizer_item_id uuid REFERENCES items(id),
   box_item_id uuid REFERENCES items(id),
+  coloring_vendor_id uuid REFERENCES suppliers(id) ON DELETE SET NULL,
+  coloring_vendor_name text,
   location text,
   image_url text,
   remarks text,
@@ -117,6 +119,7 @@ CREATE INDEX IF NOT EXISTS inward_batches_received_on_idx ON inward_batches(rece
 CREATE INDEX IF NOT EXISTS inward_batches_box_item_id_idx ON inward_batches(box_item_id);
 CREATE INDEX IF NOT EXISTS stage_movements_batch_id_idx ON stage_movements(batch_id);
 CREATE INDEX IF NOT EXISTS stage_movements_box_item_id_idx ON stage_movements(box_item_id);
+CREATE INDEX IF NOT EXISTS stage_movements_coloring_vendor_id_idx ON stage_movements(coloring_vendor_id) WHERE coloring_vendor_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS dispatches_batch_id_idx ON dispatches(batch_id);
 CREATE INDEX IF NOT EXISTS dispatches_box_item_id_idx ON dispatches(box_item_id);
 
@@ -724,6 +727,9 @@ ALTER TABLE inward_batches ADD COLUMN IF NOT EXISTS box_qty integer;
 ALTER TABLE stage_movements ADD COLUMN IF NOT EXISTS cap_qty_used integer;
 ALTER TABLE stage_movements ADD COLUMN IF NOT EXISTS atomizer_qty_used integer;
 ALTER TABLE stage_movements ADD COLUMN IF NOT EXISTS box_qty_used integer;
+ALTER TABLE stage_movements ADD COLUMN IF NOT EXISTS coloring_vendor_id uuid REFERENCES suppliers(id) ON DELETE SET NULL;
+ALTER TABLE stage_movements ADD COLUMN IF NOT EXISTS coloring_vendor_name text;
+CREATE INDEX IF NOT EXISTS stage_movements_coloring_vendor_id_idx ON stage_movements(coloring_vendor_id) WHERE coloring_vendor_id IS NOT NULL;
 
 -- ============================================================
 -- PART 8: Item Stock Intake & Warehouse Inventory Receipts
@@ -909,6 +915,15 @@ LEFT JOIN dispatches_box_agg dbx ON dbx.item_id = i.id;
 -- PART 10: Atomic Movement & Scrap Stored Procedures (RPC)
 -- ============================================================
 
+DROP FUNCTION IF EXISTS record_split_movement_and_scrap(
+  uuid, uuid, uuid, integer, integer, text, uuid, text, text, text,
+  text, text, text, uuid, uuid, uuid, integer, integer, integer, text, text, date
+);
+DROP FUNCTION IF EXISTS record_split_movement_and_scrap(
+  uuid, uuid, uuid, integer, integer, text, uuid, text, text, text,
+  text, text, uuid, uuid, uuid, integer, integer, integer, text, text, date
+);
+
 CREATE OR REPLACE FUNCTION record_split_movement_and_scrap(
   p_batch_id uuid,
   p_from_stage_id uuid,
@@ -931,7 +946,9 @@ CREATE OR REPLACE FUNCTION record_split_movement_and_scrap(
   p_box_qty_used integer DEFAULT NULL,
   p_remarks text DEFAULT NULL,
   p_done_by text DEFAULT NULL,
-  p_moved_on date DEFAULT current_date
+  p_moved_on date DEFAULT current_date,
+  p_coloring_vendor_id uuid DEFAULT NULL,
+  p_coloring_vendor_name text DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -962,6 +979,8 @@ BEGIN
       cap_qty_used,
       atomizer_qty_used,
       box_qty_used,
+      coloring_vendor_id,
+      coloring_vendor_name,
       remarks,
       done_by
     ) VALUES (
@@ -982,6 +1001,8 @@ BEGIN
       p_cap_qty_used,
       p_atomizer_qty_used,
       p_box_qty_used,
+      p_coloring_vendor_id,
+      NULLIF(trim(COALESCE(p_coloring_vendor_name, '')), ''),
       p_remarks,
       p_done_by
     ) RETURNING id INTO v_forward_id;
@@ -1025,6 +1046,10 @@ BEGIN
   );
 END;
 $$;
+
+DROP FUNCTION IF EXISTS record_multi_variant_movements(
+  uuid, uuid, uuid, jsonb, integer, text, uuid, text, text, date
+);
 
 CREATE OR REPLACE FUNCTION record_multi_variant_movements(
   p_batch_id uuid,
@@ -1076,6 +1101,8 @@ BEGIN
         cap_qty_used,
         atomizer_qty_used,
         box_qty_used,
+        coloring_vendor_id,
+        coloring_vendor_name,
         remarks,
         done_by
       ) VALUES (
@@ -1096,6 +1123,8 @@ BEGIN
         CASE WHEN NULLIF(v_elem->>'cap_item_id', '') IS NOT NULL THEN (COALESCE(v_elem->>'cap_qty_used', v_elem->>'qty'))::integer ELSE NULL END,
         CASE WHEN NULLIF(v_elem->>'atomizer_item_id', '') IS NOT NULL THEN (COALESCE(v_elem->>'atomizer_qty_used', v_elem->>'qty'))::integer ELSE NULL END,
         CASE WHEN NULLIF(v_elem->>'box_item_id', '') IS NOT NULL THEN (COALESCE(v_elem->>'box_qty_used', v_elem->>'qty'))::integer ELSE NULL END,
+        (NULLIF(v_elem->>'coloring_vendor_id', ''))::uuid,
+        NULLIF(trim(COALESCE(v_elem->>'coloring_vendor_name', '')), ''),
         v_combined_remarks,
         p_done_by
       ) RETURNING id INTO v_curr_id;
@@ -2342,6 +2371,11 @@ CREATE INDEX IF NOT EXISTS item_stock_receipts_received_on_idx ON item_stock_rec
 -- PART 28: Multi-Batch Stage Movement & Scrap Atomic RPC
 -- ============================================================
 
+DROP FUNCTION IF EXISTS public.execute_multi_batch_stage_movement(
+  jsonb, uuid, uuid, date, text, text, text, text, text, text,
+  uuid, uuid, uuid, text, text, jsonb, text, uuid
+);
+
 CREATE OR REPLACE FUNCTION public.execute_multi_batch_stage_movement(
   p_batch_splits jsonb,
   p_from_stage_id uuid,
@@ -2360,7 +2394,9 @@ CREATE OR REPLACE FUNCTION public.execute_multi_batch_stage_movement(
   p_done_by text DEFAULT NULL,
   p_scrap_splits jsonb DEFAULT NULL,
   p_scrap_reason text DEFAULT NULL,
-  p_scrap_stage_id uuid DEFAULT NULL
+  p_scrap_stage_id uuid DEFAULT NULL,
+  p_coloring_vendor_id uuid DEFAULT NULL,
+  p_coloring_vendor_name text DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2444,7 +2480,8 @@ BEGIN
       batch_id, from_stage_id, to_stage_id, qty_moved, moved_on,
       variant_name, color, printing_design, cap_name, atomizer_name,
       box_name, cap_item_id, atomizer_item_id, box_item_id,
-      cap_qty_used, atomizer_qty_used, box_qty_used, remarks, done_by
+      cap_qty_used, atomizer_qty_used, box_qty_used,
+      coloring_vendor_id, coloring_vendor_name, remarks, done_by
     ) VALUES (
       v_batch_id, p_from_stage_id, p_to_stage_id, v_split_qty, COALESCE(p_moved_on, current_date),
       p_variant_name, p_color, p_printing_design, p_cap_name, p_atomizer_name,
@@ -2452,6 +2489,7 @@ BEGIN
       CASE WHEN p_cap_item_id IS NOT NULL THEN v_split_qty ELSE NULL END,
       CASE WHEN p_atomizer_item_id IS NOT NULL THEN v_split_qty ELSE NULL END,
       CASE WHEN p_box_item_id IS NOT NULL THEN v_split_qty ELSE NULL END,
+      p_coloring_vendor_id, NULLIF(trim(COALESCE(p_coloring_vendor_name, '')), ''),
       p_remarks, p_done_by
     )
     RETURNING id INTO v_new_id;
@@ -2507,7 +2545,10 @@ BEGIN
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.execute_multi_batch_stage_movement TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.execute_multi_batch_stage_movement(
+  jsonb, uuid, uuid, date, text, text, text, text, text, text,
+  uuid, uuid, uuid, text, text, jsonb, text, uuid, uuid, text
+) TO anon, authenticated;
 
 
 

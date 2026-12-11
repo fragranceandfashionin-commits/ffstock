@@ -15,6 +15,8 @@ export function useOutwardFormState() {
   const [moveAtomizerItemId, setMoveAtomizerItemId] = useState('');
   const [moveBoxName, setMoveBoxName] = useState('');
   const [moveBoxItemId, setMoveBoxItemId] = useState('');
+  const [moveColoringVendorId, setMoveColoringVendorId] = useState('');
+  const [moveColoringVendorName, setMoveColoringVendorName] = useState('');
   const [moveRemarks, setMoveRemarks] = useState('');
   const [moveDoneBy, setMoveDoneBy] = useState('');
   const [splitScrapEnabled, setSplitScrapEnabled] = useState(false);
@@ -90,6 +92,8 @@ export function useOutwardFormState() {
     setMoveAtomizerItemId('');
     setMoveBoxName('');
     setMoveBoxItemId('');
+    setMoveColoringVendorId('');
+    setMoveColoringVendorName('');
     setMoveRemarks('');
     setMoveDoneBy('');
     setSplitScrapEnabled(false);
@@ -137,6 +141,10 @@ export function useOutwardFormState() {
     setMoveBoxName,
     moveBoxItemId,
     setMoveBoxItemId,
+    moveColoringVendorId,
+    setMoveColoringVendorId,
+    moveColoringVendorName,
+    setMoveColoringVendorName,
     moveRemarks,
     setMoveRemarks,
     moveDoneBy,

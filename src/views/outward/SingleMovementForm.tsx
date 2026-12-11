@@ -1,7 +1,8 @@
 import { Zap, ArrowRight, AlertTriangle, AlertCircle } from 'lucide-react';
 import { Field, inputClass, Button, ErrorBanner, Badge, ColorChipsInput, PrintingChipsInput } from '@/components/ui';
+import { ColoringVendorField } from '@/components/ColoringVendorField';
 import { COMMON_COLORS, COMMON_PRINTING_DESIGNS, SCRAP_REASONS } from '@/lib/supabase';
-import type { Item, ComponentStockSummary } from '@/lib/supabase';
+import type { Item, Supplier, ComponentStockSummary } from '@/lib/supabase';
 import type { BatchSplit } from './types';
 import { formatNumber } from '@/lib/utils';
 import { useAuth } from '@/lib/auth';
@@ -44,6 +45,10 @@ export type SingleMovementFormProps = {
   setMoveBoxItemId: (val: string) => void;
   moveBoxName: string;
   setMoveBoxName: (val: string) => void;
+  moveColoringVendorId: string;
+  setMoveColoringVendorId: (val: string) => void;
+  moveColoringVendorName: string;
+  setMoveColoringVendorName: (val: string) => void;
   splitScrapEnabled: boolean;
   setSplitScrapEnabled: (val: boolean) => void;
   splitScrapReason: string;
@@ -55,6 +60,7 @@ export type SingleMovementFormProps = {
   caps: Item[];
   atomizers: Item[];
   boxes: Item[];
+  suppliers: Supplier[];
   stockSummaryMap: Map<string, ComponentStockSummary>;
   submitting: boolean;
   unitLabel: string;
@@ -96,6 +102,10 @@ export function SingleMovementForm({
   setMoveBoxItemId,
   moveBoxName,
   setMoveBoxName,
+  moveColoringVendorId,
+  setMoveColoringVendorId,
+  moveColoringVendorName,
+  setMoveColoringVendorName,
   splitScrapEnabled,
   setSplitScrapEnabled,
   splitScrapReason,
@@ -107,6 +117,7 @@ export function SingleMovementForm({
   caps,
   atomizers,
   boxes,
+  suppliers,
   stockSummaryMap,
   submitting,
   unitLabel,
@@ -291,6 +302,55 @@ export function SingleMovementForm({
             colors={COMMON_COLORS}
             placeholder="e.g. Frosted Blue, Matte Black, Custom…"
           />
+        </div>
+      )}
+
+      {/* COLORING VENDOR / JOB-WORKER SECTION */}
+      {(isColoringStage || isLeavingColoring || Boolean(moveColoringVendorName.trim())) && (
+        <div
+          className={`rounded-xl border p-3.5 space-y-2 shadow-2xs ${
+            isColoringStage
+              ? 'border-teal-300 bg-teal-50/50 ring-1 ring-teal-200/70'
+              : 'border-teal-200 bg-teal-50/30'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-black uppercase tracking-wider text-teal-950 flex items-center gap-1.5">
+              🏭 Coloring Vendor / Job-Worker
+              {isColoringStage && <span className="text-rose-600 font-extrabold text-sm">*</span>}
+            </span>
+            {isColoringStage ? (
+              <Badge label="Mandatory" variant="rose" size="sm" />
+            ) : (
+              <span className="text-[10px] font-bold text-teal-700 bg-teal-100/80 px-2 py-0.5 rounded-md border border-teal-200">
+                {moveColoringVendorName.trim() ? '✓ Preserved / Editable' : 'Optional'}
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-teal-800">
+            {isColoringStage
+              ? 'Select the external coating vendor or In-House team receiving this stock for coloring.'
+              : 'Coloring vendor recorded for this batch (carried forward for traceability).'}
+          </p>
+          <ColoringVendorField
+            suppliers={suppliers}
+            vendorId={moveColoringVendorId}
+            vendorName={moveColoringVendorName}
+            onChange={(nextId, nextName) => {
+              setMoveColoringVendorId(nextId);
+              setMoveColoringVendorName(nextName);
+            }}
+            disabled={submitting}
+            required={isColoringStage}
+            hasError={isColoringStage}
+            idPrefix="single-coloring-vendor"
+          />
+          {isColoringStage && !moveColoringVendorId && !moveColoringVendorName.trim() && (
+            <div className="text-[11px] font-semibold text-rose-600 flex items-center gap-1">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>Coloring vendor or In-House selection is required when sending stock to Coloring.</span>
+            </div>
+          )}
         </div>
       )}
 

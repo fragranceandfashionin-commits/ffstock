@@ -319,16 +319,30 @@ export async function fetchGlobalSearchResults(
       need('movement') && access.outward
         ? safeSearchQuery(
             async () => {
-              const r = await supabase
-                .from('stage_movements')
-                .select('*, from_stage:stages!from_stage_id(*), to_stage:stages!to_stage_id(*)')
-                .or(
-                  `variant_name.ilike.${pattern},remarks.ilike.${pattern},done_by.ilike.${pattern},cap_name.ilike.${pattern},atomizer_name.ilike.${pattern},box_name.ilike.${pattern}`
-                )
-                .order('moved_on', { ascending: false })
-                .order('created_at', { ascending: false })
-                .order('id', { ascending: false })
-                .limit(perLimit);
+              const baseFilter = `variant_name.ilike.${pattern},remarks.ilike.${pattern},done_by.ilike.${pattern},cap_name.ilike.${pattern},atomizer_name.ilike.${pattern},box_name.ilike.${pattern}`;
+              const runMovementSearch = (orFilter: string) =>
+                supabase
+                  .from('stage_movements')
+                  .select('*, from_stage:stages!from_stage_id(*), to_stage:stages!to_stage_id(*)')
+                  .or(orFilter)
+                  .order('moved_on', { ascending: false })
+                  .order('created_at', { ascending: false })
+                  .order('id', { ascending: false })
+                  .limit(perLimit);
+
+              let r = await runMovementSearch(`${baseFilter},coloring_vendor_name.ilike.${pattern}`);
+              if (r.error) {
+                const err = r.error as { code?: string; message?: string };
+                const msg = (err.message || '').toLowerCase();
+                const isMissingColumn =
+                  err.code === '42703' ||
+                  err.code === 'PGRST204' ||
+                  msg.includes('column') ||
+                  msg.includes('schema cache');
+                if (isMissingColumn) {
+                  r = await runMovementSearch(baseFilter);
+                }
+              }
               return r.error
                 ? []
                 : (((r.data ?? []) as Record<string, unknown>[]).map(
@@ -415,12 +429,24 @@ export async function fetchGlobalSearchResults(
   }
 
   for (const m of movements) {
+    const vendorLabel = m.coloring_vendor_name || m.coloring_vendor?.name || '';
     res.push({
       type: 'movement',
       id: `movement-${m.id}`,
       title: `Movement: ${formatNumber(m.qty_moved)} pcs (${m.from_stage?.name ?? 'Stage'} → ${m.to_stage?.name ?? 'Stage'})${m.variant_name ? ` • 🏷️ ${m.variant_name}` : ''}`,
-      subtitle: m.remarks ? `Remarks: "${m.remarks}"` : `Logged on ${formatDate(m.moved_on)}`,
-      tag: m.variant_name ? `🏷️ ${m.variant_name}` : (m.done_by ? `By: ${m.done_by}` : 'Movement'),
+      subtitle: [
+        vendorLabel ? `Vendor: ${vendorLabel}` : '',
+        m.remarks ? `Remarks: "${m.remarks}"` : '',
+      ]
+        .filter(Boolean)
+        .join(' • ') || `Logged on ${formatDate(m.moved_on)}`,
+      tag: m.variant_name
+        ? `🏷️ ${m.variant_name}`
+        : vendorLabel
+        ? `🏭 ${vendorLabel}`
+        : m.done_by
+        ? `By: ${m.done_by}`
+        : 'Movement',
       meta: `${formatDate(m.moved_on)}`,
       movement: m,
     });

@@ -61,22 +61,30 @@ export type VariantRow = {
   cap_item_id?: string;
   atomizer_name?: string;
   atomizer_item_id?: string;
+  coloring_vendor_id?: string;
+  coloring_vendor_name?: string;
   qty: string;
 };
 
 /**
- * Extracts metadata stored in remarks tags like [variant_name: Foo] or [color: Bar].
+ * Extracts metadata stored in remarks tags like [variant_name: Foo] or [key1: a | key2: b].
  */
 export function extractMetadataFromRemarks(remarks?: string | null): Record<string, string> {
   if (!remarks) return {};
   const meta: Record<string, string> = {};
-  const regex = /\[([a-zA-Z0-9_]+):\s*([^\]]+)\]/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(remarks)) !== null) {
-    const key = match[1].toLowerCase().trim();
-    const val = match[2].trim();
-    if (key && val) {
-      meta[key] = val;
+  const blockRegex = /\[([^\]]+)\]/g;
+  let blockMatch: RegExpExecArray | null;
+  while ((blockMatch = blockRegex.exec(remarks)) !== null) {
+    const segments = blockMatch[1].split('|');
+    for (const seg of segments) {
+      const pairMatch = seg.trim().match(/^([a-zA-Z0-9_]+):\s*(.+)$/);
+      if (pairMatch) {
+        const key = pairMatch[1].toLowerCase().trim();
+        const val = pairMatch[2].trim();
+        if (key && val) {
+          meta[key] = val;
+        }
+      }
     }
   }
   return meta;
@@ -95,6 +103,13 @@ export function normalizeMovementRecord(m: MovementWithRelations): MovementWithR
     cap_name: m.cap_name?.trim() || meta.cap_name || meta.cap || null,
     atomizer_name: m.atomizer_name?.trim() || meta.atomizer_name || meta.atomizer || meta.pump || null,
     box_name: m.box_name?.trim() || meta.box_name || meta.box || meta.carton || null,
+    coloring_vendor_id: m.coloring_vendor_id?.trim() || meta.coloring_vendor_id || null,
+    coloring_vendor_name:
+      m.coloring_vendor_name?.trim() ||
+      m.coloring_vendor?.name?.trim() ||
+      meta.coloring_vendor_name ||
+      meta.vendor ||
+      null,
   };
 }
 
@@ -132,6 +147,7 @@ export function deriveStageVariants({
   const colorToAtomIdMap = new Map<string, string>();
   const colorToBoxNameMap = new Map<string, string>();
   const colorToBoxIdMap = new Map<string, string>();
+  const colorToVendorMap = new Map<string, { id: string; name: string }>();
 
   // Reverse iterate so latest movements take priority in historical registry
   cleanMovements.slice().reverse().forEach((m) => {
@@ -160,6 +176,11 @@ export function deriveStageVariants({
       }
       if (m.box_item_id && !colorToBoxIdMap.has(c)) {
         colorToBoxIdMap.set(c, m.box_item_id);
+      }
+      const vId = m.coloring_vendor_id || '';
+      const vName = m.coloring_vendor_name?.trim() || m.coloring_vendor?.name?.trim() || '';
+      if ((vId || vName) && !colorToVendorMap.has(c)) {
+        colorToVendorMap.set(c, { id: vId, name: vName });
       }
     }
   });
@@ -213,6 +234,8 @@ export function deriveStageVariants({
     atomizer_item_id: string;
     box_name: string;
     box_item_id: string;
+    coloring_vendor_id: string;
+    coloring_vendor_name: string;
     inboundQty: number;
     outboundQty: number;
   };
@@ -230,9 +253,22 @@ export function deriveStageVariants({
     const rawAtomId = m.atomizer_item_id || colorToAtomIdMap.get(rawColor.toLowerCase()) || latestAtomizerId || '';
     const rawBoxName = m.box_name?.trim() || colorToBoxNameMap.get(rawColor.toLowerCase()) || latestBoxName || '';
     const rawBoxId = m.box_item_id || colorToBoxIdMap.get(rawColor.toLowerCase()) || latestBoxId || '';
+    const moveVendorId = m.coloring_vendor_id || '';
+    const moveVendorName = m.coloring_vendor_name?.trim() || m.coloring_vendor?.name?.trim() || '';
+    const hasMoveVendor = Boolean(moveVendorId || moveVendorName);
+    const fallbackVendor = !hasMoveVendor ? colorToVendorMap.get(rawColor.toLowerCase()) : undefined;
+    const rawVendorId = hasMoveVendor ? moveVendorId : (fallbackVendor?.id ?? '');
+    const rawVendorName = hasMoveVendor ? moveVendorName : (fallbackVendor?.name ?? '');
 
-    // Match existing entry by composite variant identity (variant_name or color)
+    // Match existing entry by composite variant identity (keeping distinct coloring vendors separate)
     const existing = entries.find((e) => {
+      if (
+        rawVendorName &&
+        e.coloring_vendor_name &&
+        e.coloring_vendor_name.toLowerCase() !== rawVendorName.toLowerCase()
+      ) {
+        return false;
+      }
       if (rawVName && e.variant_name.toLowerCase() === rawVName.toLowerCase()) return true;
       if (rawColor && e.color.toLowerCase() === rawColor.toLowerCase()) return true;
       return false;
@@ -249,9 +285,13 @@ export function deriveStageVariants({
       if (m.atomizer_item_id) existing.atomizer_item_id = m.atomizer_item_id;
       if (m.box_name?.trim()) existing.box_name = m.box_name.trim();
       if (m.box_item_id) existing.box_item_id = m.box_item_id;
+      if (hasMoveVendor) {
+        existing.coloring_vendor_id = moveVendorId;
+        existing.coloring_vendor_name = moveVendorName;
+      }
     } else {
       entries.push({
-        key: `${rawVName}::${rawColor}`,
+        key: `${rawVName}::${rawColor}::${rawVendorName || 'none'}`,
         variant_name: rawVName,
         color: rawColor,
         printing_design: rawPrint,
@@ -261,6 +301,8 @@ export function deriveStageVariants({
         atomizer_item_id: rawAtomId,
         box_name: rawBoxName,
         box_item_id: rawBoxId,
+        coloring_vendor_id: rawVendorId,
+        coloring_vendor_name: rawVendorName,
         inboundQty: m.qty_moved,
         outboundQty: 0,
       });
@@ -272,10 +314,32 @@ export function deriveStageVariants({
     let remainingToDeduct = m.qty_moved;
     const mVariant = (m.variant_name || '').trim().toLowerCase();
     const mColor = (m.color || '').trim().toLowerCase();
+    const mVendor = (m.coloring_vendor_name || m.coloring_vendor?.name || '').trim().toLowerCase();
+
+    const findMatch = (predicate: (e: VariantEntry) => boolean): VariantEntry | undefined => {
+      if (mVendor) {
+        const vendorExactAvail = entries.find(
+          (e) =>
+            e.inboundQty - e.outboundQty > 0 &&
+            e.coloring_vendor_name.toLowerCase() === mVendor &&
+            predicate(e)
+        );
+        if (vendorExactAvail) return vendorExactAvail;
+
+        const vendorExact = entries.find(
+          (e) => e.coloring_vendor_name.toLowerCase() === mVendor && predicate(e)
+        );
+        if (vendorExact) return vendorExact;
+      }
+      const availMatch = entries.find((e) => e.inboundQty - e.outboundQty > 0 && predicate(e));
+      return availMatch || entries.find(predicate);
+    };
 
     // Tier 1: Exact match on both variant_name and color
     if (mVariant && mColor) {
-      const match = entries.find((e) => e.variant_name.toLowerCase() === mVariant && e.color.toLowerCase() === mColor);
+      const match = findMatch(
+        (e) => e.variant_name.toLowerCase() === mVariant && e.color.toLowerCase() === mColor
+      );
       if (match) {
         const canDeduct = Math.min(remainingToDeduct, Math.max(0, match.inboundQty - match.outboundQty));
         match.outboundQty += canDeduct;
@@ -285,7 +349,7 @@ export function deriveStageVariants({
 
     // Tier 2: Match by variant_name
     if (remainingToDeduct > 0 && mVariant) {
-      const match = entries.find((e) => e.variant_name.toLowerCase() === mVariant);
+      const match = findMatch((e) => e.variant_name.toLowerCase() === mVariant);
       if (match) {
         const canDeduct = Math.min(remainingToDeduct, Math.max(0, match.inboundQty - match.outboundQty));
         match.outboundQty += canDeduct;
@@ -295,7 +359,7 @@ export function deriveStageVariants({
 
     // Tier 3: Match by color
     if (remainingToDeduct > 0 && mColor) {
-      const match = entries.find((e) => e.color.toLowerCase() === mColor);
+      const match = findMatch((e) => e.color.toLowerCase() === mColor);
       if (match) {
         const canDeduct = Math.min(remainingToDeduct, Math.max(0, match.inboundQty - match.outboundQty));
         match.outboundQty += canDeduct;
@@ -377,6 +441,8 @@ export function deriveStageVariants({
         atomizer_item_id: e.atomizer_item_id,
         box_name: e.box_name,
         box_item_id: e.box_item_id,
+        coloring_vendor_id: e.coloring_vendor_id,
+        coloring_vendor_name: e.coloring_vendor_name,
         qty: String(netQty > 0 ? netQty : (availableQty > 0 ? availableQty : 0)),
       });
     }

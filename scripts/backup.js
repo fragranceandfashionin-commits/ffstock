@@ -78,7 +78,8 @@ export const VIEWS = [
   { name: 'v_stage_stock', sortKey: 'sequence_no' },
   { name: 'v_batch_stock', sortKey: 'batch_id' },
   { name: 'v_location_stock', sortKey: 'location' },
-  { name: 'v_component_stock', sortKey: 'item_id' }
+  { name: 'v_component_stock', sortKey: 'item_id' },
+  { name: 'v_order_reserved_stock', sortKey: 'item_id', optional: true }
 ];
 
 // DDL for all 16 tables + 4 views to make the SQL dump 100% self-contained and reproducible
@@ -219,6 +220,7 @@ CREATE TABLE IF NOT EXISTS material_allocations (
   receipt_id uuid REFERENCES item_stock_receipts(id) ON DELETE SET NULL,
   location text DEFAULT 'Raw Stock Bay A',
   printing_details jsonb NOT NULL DEFAULT '[]'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now(),
   created_at timestamptz DEFAULT now()
 );
 
@@ -259,6 +261,8 @@ CREATE TABLE IF NOT EXISTS stage_movements (
   cap_qty_used integer,
   atomizer_qty_used integer,
   box_qty_used integer,
+  coloring_vendor_id uuid REFERENCES suppliers(id) ON DELETE SET NULL,
+  coloring_vendor_name text,
   created_by_user_id uuid,
   created_at timestamptz DEFAULT now()
 );
@@ -606,6 +610,21 @@ LEFT JOIN atomizer_moves_agg am ON am.item_id = i.id
 LEFT JOIN box_moves_agg bm ON bm.item_id = i.id
 LEFT JOIN bottle_moves_agg btm ON btm.item_id = i.id
 LEFT JOIN dispatches_box_agg dbx ON dbx.item_id = i.id;
+
+CREATE OR REPLACE VIEW v_order_reserved_stock AS
+SELECT
+  ma.stock_item_id AS item_id,
+  COALESCE(SUM(GREATEST(COALESCE(ma.qty_received, ma.qty, po.total_qty, 0), 0)), 0)::integer AS order_reserved_qty,
+  COUNT(DISTINCT ma.order_id)::integer AS reserved_order_count
+FROM material_allocations ma
+JOIN production_orders po ON po.id = ma.order_id
+WHERE ma.source = 'stock'
+  AND ma.status = 'received'
+  AND ma.stock_item_id IS NOT NULL
+  AND ma.inward_batch_id IS NULL
+  AND ma.receipt_id IS NULL
+  AND po.status IN ('planning', 'in_progress')
+GROUP BY ma.stock_item_id;
 `;
 
 async function fetchAllRows(tableName, sortKey) {
@@ -634,7 +653,7 @@ async function fetchAllRows(tableName, sortKey) {
   return { success: true, rows: allRows };
 }
 
-function escapeSqlValue(val) {
+export function escapeSqlValue(val) {
   if (val === null || val === undefined) return 'NULL';
   if (typeof val === 'number') return val.toString();
   if (typeof val === 'boolean') return val ? 'TRUE' : 'FALSE';
@@ -642,7 +661,7 @@ function escapeSqlValue(val) {
   return `'${String(val).replace(/'/g, "''")}'`;
 }
 
-function generateSqlInserts(tableName, rows) {
+export function generateSqlInserts(tableName, rows) {
   if (!rows || rows.length === 0) return `-- No records for ${tableName}\n`;
 
   const columns = Object.keys(rows[0]);
@@ -671,6 +690,38 @@ function getFileSha256(filePath) {
   if (!fs.existsSync(filePath)) return null;
   const buffer = fs.readFileSync(filePath);
   return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+async function listAllStorageFiles(bucketName, prefix = '') {
+  const files = [];
+  const limit = 1000;
+  let offset = 0;
+
+  while (true) {
+    const { data, error } = await supabase.storage
+      .from(bucketName)
+      .list(prefix, { limit, offset, sortBy: { column: 'name', order: 'asc' } });
+
+    if (error) {
+      throw new Error(error.message);
+    }
+    if (!data || data.length === 0) break;
+
+    for (const entry of data) {
+      const fullPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.id === null) {
+        const nested = await listAllStorageFiles(bucketName, fullPath);
+        files.push(...nested);
+      } else {
+        files.push({ ...entry, path: fullPath });
+      }
+    }
+
+    if (data.length < limit) break;
+    offset += limit;
+  }
+
+  return files;
 }
 
 async function runBackup() {
@@ -788,7 +839,7 @@ COMMIT;
 `;
 
   console.log('\n[Phase 2/4] Extracting Database Computed Views:');
-  for (const { name, sortKey } of VIEWS) {
+  for (const { name, sortKey, optional } of VIEWS) {
     process.stdout.write(`  Fetching view "${name}"... `);
     const result = await fetchAllRows(name, sortKey);
     if (result.success) {
@@ -796,7 +847,7 @@ COMMIT;
       backupData.metadata.viewCounts[name] = result.rows.length;
       console.log(`✓ (${result.rows.length} rows)`);
     } else {
-      if (result.error.includes('Could not find the table') || result.error.includes('PGRST205')) {
+      if (optional || result.error.includes('Could not find') || result.error.includes('PGRST205') || result.error.includes('42P01')) {
         console.log(`- (view not deployed in schema, safely skipped)`);
       } else {
         console.log(`✗ Error: ${result.error}`);
@@ -806,18 +857,13 @@ COMMIT;
 
   console.log('\n[Phase 3/4] Auditing Supabase Storage Buckets:');
   try {
-    const { data: bucketFiles, error: bucketErr } = await supabase.storage.from('batch-images').list();
-    if (bucketErr) {
-      console.log(`  batch-images: (access restricted or bucket uninitialized: ${bucketErr.message})`);
-      backupData.metadata.storageCounts['batch-images'] = 0;
-    } else {
-      const fileCount = bucketFiles?.length || 0;
-      backupData.storage['batch-images'] = bucketFiles || [];
-      backupData.metadata.storageCounts['batch-images'] = fileCount;
-      console.log(`  batch-images: ${fileCount} files recorded`);
-    }
+    const bucketFiles = await listAllStorageFiles('batch-images');
+    const fileCount = bucketFiles.length;
+    backupData.storage['batch-images'] = bucketFiles;
+    backupData.metadata.storageCounts['batch-images'] = fileCount;
+    console.log(`  batch-images: ${fileCount} files recorded`);
   } catch (err) {
-    console.log(`  Storage audit warning: ${err.message}`);
+    console.log(`  batch-images: (access restricted or bucket uninitialized: ${err.message})`);
     backupData.metadata.storageCounts['batch-images'] = 0;
   }
 

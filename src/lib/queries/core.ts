@@ -188,6 +188,8 @@ export async function resilientBatchInsert(
     return cleaned;
   });
 
+  const preservedNotesByRow: string[][] = initialPayloads.map(() => []);
+
   for (let attempt = 0; attempt < 10; attempt++) {
     const res = await supabase.from(table).insert(currentPayloads).select('id');
     if (!res.error) {
@@ -216,10 +218,15 @@ export async function resilientBatchInsert(
         const nextRow = { ...row };
         if (colName in nextRow) {
           const val = nextRow[colName];
+          if (val !== undefined && val !== null && String(val).trim()) {
+            preservedNotesByRow[idx].push(`${colName}: ${val}`);
+          }
           delete nextRow[colName];
-          if ('remarks' in nextRow && val !== undefined && val !== null && String(val).trim()) {
+          if ('remarks' in nextRow && preservedNotesByRow[idx].length > 0) {
             const originalRemarks = (initialPayloads[idx]?.remarks as string) || '';
-            nextRow.remarks = [originalRemarks, `[${colName}: ${val}]`].filter(Boolean).join(' • ');
+            nextRow.remarks = [originalRemarks, `[${preservedNotesByRow[idx].join(' | ')}]`]
+              .filter(Boolean)
+              .join(' • ');
           }
         }
         return nextRow;
@@ -259,12 +266,18 @@ export async function resilientBatchInsert(
 export function extractRemarksMetadata(remarks?: string | null): Record<string, string> {
   if (!remarks) return {};
   const meta: Record<string, string> = {};
-  const regex = /\[([a-zA-Z0-9_]+):\s*([^\]]+)\]/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(remarks)) !== null) {
-    const key = match[1].toLowerCase().trim();
-    const val = match[2].trim();
-    if (key && val) meta[key] = val;
+  const blockRegex = /\[([^\]]+)\]/g;
+  let blockMatch: RegExpExecArray | null;
+  while ((blockMatch = blockRegex.exec(remarks)) !== null) {
+    const segments = blockMatch[1].split('|');
+    for (const seg of segments) {
+      const pairMatch = seg.trim().match(/^([a-zA-Z0-9_]+):\s*(.+)$/);
+      if (pairMatch) {
+        const key = pairMatch[1].toLowerCase().trim();
+        const val = pairMatch[2].trim();
+        if (key && val) meta[key] = val;
+      }
+    }
   }
   return meta;
 }
@@ -280,6 +293,9 @@ export function normalizeRawMovementRecord(m: Record<string, unknown>): Record<s
     cap_name: (m.cap_name as string)?.trim() || meta.cap_name || meta.cap || null,
     atomizer_name: (m.atomizer_name as string)?.trim() || meta.atomizer_name || meta.atomizer || meta.pump || null,
     box_name: (m.box_name as string)?.trim() || meta.box_name || meta.box || meta.carton || null,
+    coloring_vendor_id: (m.coloring_vendor_id as string)?.trim() || meta.coloring_vendor_id || null,
+    coloring_vendor_name:
+      (m.coloring_vendor_name as string)?.trim() || meta.coloring_vendor_name || meta.vendor || null,
   };
 }
 

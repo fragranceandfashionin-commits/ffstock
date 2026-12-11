@@ -130,9 +130,14 @@ export function TransitionsTab({
                     </div>
                   </div>
 
-                  {/* Components */}
-                  {(m.cap_name || m.atomizer_name) && (
+                  {/* Components & Vendor */}
+                  {(m.coloring_vendor_name || m.coloring_vendor?.name || m.cap_name || m.atomizer_name) && (
                     <div className="flex flex-wrap gap-1 p-2 bg-slate-50 rounded-xl border border-slate-100">
+                      {(m.coloring_vendor_name || m.coloring_vendor?.name) && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-900 border border-teal-200">
+                          🏭 {m.coloring_vendor_name || m.coloring_vendor?.name}
+                        </span>
+                      )}
                       {m.cap_name && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-violet-50 px-2 py-0.5 text-[11px] font-bold text-violet-800 border border-violet-200">
                           🧴 Cap: {m.cap_name}
@@ -180,7 +185,7 @@ export function TransitionsTab({
                   <th className="px-4 py-3">Stock Item</th>
                   <th className="px-4 py-3">Supplier</th>
                   <th className="px-4 py-3">Stage Transition</th>
-                  <th className="px-4 py-3">Cap & Atomizer Spec</th>
+                  <th className="px-4 py-3">Vendor & Component Specs</th>
                   <th className="px-4 py-3 text-right font-extrabold text-slate-900">Qty Moved</th>
                   <th className="px-4 py-3">Operator Remarks / Done By</th>
                   <th className="px-4 py-3 text-right">Audit Action</th>
@@ -231,8 +236,13 @@ export function TransitionsTab({
                         </div>
                       </td>
                       <td className="px-4 py-3">
-                        {m.cap_name || m.atomizer_name ? (
+                        {m.coloring_vendor_name || m.coloring_vendor?.name || m.cap_name || m.atomizer_name ? (
                           <div className="flex flex-col gap-1 text-xs">
+                            {(m.coloring_vendor_name || m.coloring_vendor?.name) && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-900 border border-teal-200">
+                                🏭 {m.coloring_vendor_name || m.coloring_vendor?.name}
+                              </span>
+                            )}
                             {m.cap_name && (
                               <span className="inline-flex items-center gap-1 rounded-md bg-violet-50 px-2 py-0.5 text-[11px] font-bold text-violet-800 border border-violet-200">
                                 🧴 Cap: {m.cap_name}

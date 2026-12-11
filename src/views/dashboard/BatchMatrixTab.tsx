@@ -508,6 +508,25 @@ export function BatchMatrixTab({
                                     <span className="text-amber-400">{m.to_stage?.name ?? '—'}</span>
                                   </div>
                                   <p className="text-[10px] text-slate-400">{formatDate(m.moved_on)}</p>
+                                  {(m.coloring_vendor_name || m.coloring_vendor?.name || m.cap_name || m.atomizer_name) && (
+                                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                                      {(m.coloring_vendor_name || m.coloring_vendor?.name) && (
+                                        <span className="inline-flex items-center gap-1 rounded bg-teal-900/60 px-1.5 py-0.5 text-[9px] font-bold text-teal-200 border border-teal-700">
+                                          🏭 {m.coloring_vendor_name || m.coloring_vendor?.name}
+                                        </span>
+                                      )}
+                                      {m.cap_name && (
+                                        <span className="inline-flex items-center gap-1 rounded bg-violet-900/60 px-1.5 py-0.5 text-[9px] font-bold text-violet-300 border border-violet-700">
+                                          🧴 {m.cap_name}
+                                        </span>
+                                      )}
+                                      {m.atomizer_name && (
+                                        <span className="inline-flex items-center gap-1 rounded bg-sky-900/60 px-1.5 py-0.5 text-[9px] font-bold text-sky-300 border border-sky-700">
+                                          💨 {m.atomizer_name}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                                 <span className="font-extrabold text-emerald-400 text-xs">
                                   {formatNumber(m.qty_moved)} pcs
@@ -975,8 +994,13 @@ export function BatchMatrixTab({
                                 <p className="text-[10px] text-slate-400 mt-0.5">
                                   {formatDate(m.moved_on)} {m.done_by ? `• by ${m.done_by}` : ''} {m.remarks ? `• "${m.remarks}"` : ''}
                                 </p>
-                                {(m.cap_name || m.atomizer_name) && (
+                                {(m.coloring_vendor_name || m.coloring_vendor?.name || m.cap_name || m.atomizer_name) && (
                                   <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                    {(m.coloring_vendor_name || m.coloring_vendor?.name) && (
+                                      <span className="inline-flex items-center gap-1 rounded bg-teal-900/60 px-1.5 py-0.5 text-[9px] font-bold text-teal-200 border border-teal-700">
+                                        🏭 {m.coloring_vendor_name || m.coloring_vendor?.name}
+                                      </span>
+                                    )}
                                     {m.cap_name && (
                                       <span className="inline-flex items-center gap-1 rounded bg-violet-900/60 px-1.5 py-0.5 text-[9px] font-bold text-violet-300 border border-violet-700">
                                         🧴 Cap: {m.cap_name}

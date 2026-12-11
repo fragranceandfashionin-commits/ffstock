@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Zap, Flame, Truck, CheckCircle2, AlertTriangle, AlertCircle } from 'lucide-react';
 import { Modal, Field, Button, ErrorBanner, Badge, ColorChipsInput, PrintingChipsInput } from '@/components/ui';
+import { ColoringVendorField } from '@/components/ColoringVendorField';
 import { BatchSearchSelect } from '@/components/BatchSearchSelect';
-import type { BatchWithRelations, Stage, Item, ComponentStockSummary } from '@/lib/supabase';
+import type { BatchWithRelations, Stage, Item, Supplier, ComponentStockSummary } from '@/lib/supabase';
 import { SCRAP_REASONS, COMMON_COLORS, COMMON_PRINTING_DESIGNS } from '@/lib/supabase';
 import { insertStageMovement, insertScrapMovement, insertDispatch } from '@/lib/queries';
 import { formatNumber, getErrorMessage, getTodayDateString } from '@/lib/utils';
@@ -19,6 +20,7 @@ export type QuickActionModalProps = {
   caps: Item[];
   atomizers: Item[];
   boxes: Item[];
+  suppliers?: Supplier[];
   calculations: DashboardCalculations;
   onSuccess: () => Promise<void>;
   onNavigateToOutward?: (batchId: string) => void;
@@ -34,6 +36,7 @@ export function QuickActionModal({
   caps,
   atomizers,
   boxes,
+  suppliers = [],
   calculations,
   onSuccess,
   onNavigateToOutward,
@@ -47,6 +50,8 @@ export function QuickActionModal({
   const [variantName, setVariantName] = useState('');
   const [scrapReason, setScrapReason] = useState<string>(SCRAP_REASONS[0]);
   const [color, setColor] = useState('');
+  const [coloringVendorId, setColoringVendorId] = useState('');
+  const [coloringVendorName, setColoringVendorName] = useState('');
   const [printingDesign, setPrintingDesign] = useState('');
   const [capItemId, setCapItemId] = useState('');
   const [atomizerItemId, setAtomizerItemId] = useState('');
@@ -82,6 +87,8 @@ export function QuickActionModal({
       setVariantName('');
       setScrapReason(SCRAP_REASONS[0]);
       setColor('');
+      setColoringVendorId('');
+      setColoringVendorName('');
       setPrintingDesign('');
       setCapItemId('');
       setAtomizerItemId('');
@@ -142,11 +149,15 @@ export function QuickActionModal({
     return map;
   }, [calculations]);
 
-  const isColoringStage = useMemo(() => {
-    const fromName = stages.find((s) => s.id === fromStageId)?.name?.toLowerCase() || '';
+  const isEnteringColoring = useMemo(() => {
     const toName = stages.find((s) => s.id === toStageId)?.name?.toLowerCase() || '';
-    return fromName.includes('color') || toName.includes('color');
-  }, [stages, fromStageId, toStageId]);
+    return toName.includes('color') || toName.includes('coating');
+  }, [stages, toStageId]);
+
+  const isLeavingColoring = useMemo(() => {
+    const fromName = stages.find((s) => s.id === fromStageId)?.name?.toLowerCase() || '';
+    return fromName.includes('color') || fromName.includes('coating');
+  }, [stages, fromStageId]);
 
   const isPrintingStage = useMemo(() => {
     const fromName = stages.find((s) => s.id === fromStageId)?.name?.toLowerCase() || '';
@@ -210,6 +221,39 @@ export function QuickActionModal({
     }
   }, [selectedBatchItem, fromStageId]);
 
+  // Dedicated coloring vendor auto-populate / reset so changing toStageId never clobbers variant/color edits
+  useEffect(() => {
+    const fromName = stages.find((s) => s.id === fromStageId)?.name?.toLowerCase() || '';
+    if (isEnteringColoring || fromName.includes('raw')) {
+      setColoringVendorId('');
+      setColoringVendorName('');
+      return;
+    }
+
+    if (selectedBatchItem && fromStageId) {
+      const stageInboundMoves =
+        selectedBatchItem.movements?.filter((m) => m.to_stage_id === fromStageId) ?? [];
+      const latestVendorMove = stageInboundMoves
+        .slice()
+        .reverse()
+        .find((m) => m.coloring_vendor_id || m.coloring_vendor_name?.trim() || m.coloring_vendor?.name?.trim());
+      if (latestVendorMove) {
+        setColoringVendorId(latestVendorMove.coloring_vendor_id || '');
+        setColoringVendorName(
+          latestVendorMove.coloring_vendor_name?.trim() ||
+            latestVendorMove.coloring_vendor?.name?.trim() ||
+            ''
+        );
+      } else {
+        setColoringVendorId('');
+        setColoringVendorName('');
+      }
+    } else {
+      setColoringVendorId('');
+      setColoringVendorName('');
+    }
+  }, [selectedBatchItem, fromStageId, isEnteringColoring, stages]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -236,6 +280,11 @@ export function QuickActionModal({
       }
       if (qtyNum > maxQtyAvailable) {
         setError(`Cannot move ${formatNumber(qtyNum)} units. Only ${formatNumber(maxQtyAvailable)} available in selected stage.`);
+        return;
+      }
+
+      if (isEnteringColoring && !coloringVendorId && !coloringVendorName.trim()) {
+        setError('Please select or enter the Coloring Vendor name when sending stock to Coloring.');
         return;
       }
 
@@ -286,6 +335,10 @@ export function QuickActionModal({
       try {
         const latestM = selectedBatchItem?.movements?.slice().reverse().find((m) => m.variant_name?.trim());
         const resolvedVariantName = variantName.trim() || latestM?.variant_name?.trim() || null;
+        const resolvedVendorId = coloringVendorId.trim() || null;
+        const resolvedVendorName =
+          coloringVendorName.trim() ||
+          (resolvedVendorId ? suppliers.find((s) => s.id === resolvedVendorId)?.name?.trim() || null : null);
 
         await insertStageMovement({
           batch_id: batchId,
@@ -295,6 +348,8 @@ export function QuickActionModal({
           moved_on: getTodayDateString(),
           variant_name: resolvedVariantName,
           color: color.trim() || null,
+          coloring_vendor_id: resolvedVendorId,
+          coloring_vendor_name: resolvedVendorName,
           printing_design: printingDesign.trim() || null,
           cap_item_id: capItemId || null,
           atomizer_item_id: atomizerItemId || null,
@@ -598,7 +653,7 @@ export function QuickActionModal({
               )}
 
               {/* Coloring Stage */}
-              {(isColoringStage || (!isPrintingStage && !isFillingStage && !isPackagingStage)) && (
+              {((isEnteringColoring || isLeavingColoring) || (!isPrintingStage && !isFillingStage && !isPackagingStage)) && (
                 <div className="rounded-xl border border-sky-200 bg-sky-50/30 p-3.5 space-y-2">
                   <span className="text-xs font-black uppercase tracking-wider text-sky-900 flex items-center gap-1.5">
                     🎨 Color / Finish Applied (Coloring Stage)
@@ -609,6 +664,50 @@ export function QuickActionModal({
                     colors={COMMON_COLORS}
                     placeholder="e.g. Frosted Blue, Matte Black…"
                   />
+                </div>
+              )}
+
+              {/* Coloring Vendor / Job-Worker */}
+              {(isEnteringColoring || isLeavingColoring || Boolean(coloringVendorName.trim())) && (
+                <div
+                  className={`rounded-xl border p-3.5 space-y-2 ${
+                    isEnteringColoring
+                      ? 'border-teal-300 bg-teal-50/50 ring-1 ring-teal-200/70'
+                      : 'border-teal-200 bg-teal-50/30'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-teal-950 flex items-center gap-1.5">
+                      🏭 Coloring Vendor / Job-Worker
+                      {isEnteringColoring && <span className="text-rose-600 font-extrabold text-sm">*</span>}
+                    </span>
+                    {isEnteringColoring ? (
+                      <Badge label="Mandatory" variant="rose" size="sm" />
+                    ) : (
+                      <span className="text-[10px] font-bold text-teal-700 bg-teal-100/80 px-2 py-0.5 rounded-md border border-teal-200">
+                        Preserved / Editable
+                      </span>
+                    )}
+                  </div>
+                  <ColoringVendorField
+                    suppliers={suppliers}
+                    vendorId={coloringVendorId}
+                    vendorName={coloringVendorName}
+                    onChange={(nextId, nextName) => {
+                      setColoringVendorId(nextId);
+                      setColoringVendorName(nextName);
+                    }}
+                    disabled={submitting}
+                    required={isEnteringColoring}
+                    hasError={isEnteringColoring}
+                    idPrefix="quick-coloring-vendor"
+                  />
+                  {isEnteringColoring && !coloringVendorId && !coloringVendorName.trim() && (
+                    <div className="text-[11px] font-semibold text-rose-600 flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Coloring vendor or In-House selection is required when sending stock to Coloring.</span>
+                    </div>
+                  )}
                 </div>
               )}
 
