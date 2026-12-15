@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { Card } from '@/components/ui';
-import { getTodayDateString } from '@/lib/utils';
+import { addDaysToIsoDate, getTodayDateString } from '@/lib/utils';
 import { OrdersView } from '../../OrdersView';
 import { BomAllocationRow } from '../BomAllocationRow';
 import type { ReceiveModalTarget } from '../useUnifiedOrdersData';
@@ -1266,8 +1266,9 @@ describe('OrdersView', () => {
     });
   });
 
-  it('auto-fills Order Date with today, requires Target Due Date on creation, and preserves optional due date on edit', async () => {
+  it('auto-fills Order Date with today and Target Due Date +45 days ahead, syncs on Order Date change, and preserves optional due date on edit', async () => {
     const today = getTodayDateString();
+    const expectedDefaultDue = addDaysToIsoDate(today, 45);
     const order = makeOrder({ order_date: '2026-12-01', due_date: null });
     const hookVal = {
       ...buildHookValue([order]),
@@ -1283,7 +1284,7 @@ describe('OrdersView', () => {
 
     expect(await screen.findByText(/Order Date:/i)).toBeInTheDocument();
 
-    // 1. Open New Orders modal and verify Order Date auto-fill & required Target Due Date
+    // 1. Open New Orders modal and verify Order Date auto-fill & Target Due Date pre-filled +45 days
     fireEvent.click(screen.getByRole('button', { name: /New Orders/i }));
     const createDialog = await screen.findByRole('dialog');
 
@@ -1293,9 +1294,19 @@ describe('OrdersView', () => {
     expect(orderDateInput).toBeRequired();
     expect(within(createDialog).getByText('Auto-filled (Today)')).toBeInTheDocument();
     expect(dueDateInput).toBeRequired();
-    expect(dueDateInput.value).toBe('');
+    expect(dueDateInput.value).toBe(expectedDefaultDue);
+    expect(within(createDialog).getByText('Auto-filled (+45 days)')).toBeInTheDocument();
+    expect(within(createDialog).queryByRole('button', { name: /Reset Form/i })).not.toBeInTheDocument();
 
-    // Select client & fill product/qty without Target Due Date -> blocked
+    // Adding another line also pre-fills Target Due Date (+45 days), then remove it
+    fireEvent.click(within(createDialog).getByRole('button', { name: /Add Another Order Line/i }));
+    const allDueInputs = within(createDialog).getAllByLabelText(/Target Due Date/i) as HTMLInputElement[];
+    expect(allDueInputs).toHaveLength(2);
+    expect(allDueInputs[1].value).toBe(expectedDefaultDue);
+    const removeButtons = within(createDialog).getAllByRole('button', { name: /Remove/i });
+    fireEvent.click(removeButtons[1]);
+
+    // Select client & fill product/qty, then clear Target Due Date -> blocked
     fireEvent.click(within(createDialog).getByRole('button', { name: /Select Client/i }));
     const clientListbox = await screen.findByRole('listbox');
     fireEvent.click(within(clientListbox).getByRole('option', { name: /Aurora Perfumes/i }));
@@ -1305,23 +1316,32 @@ describe('OrdersView', () => {
     fireEvent.change(within(createDialog).getByPlaceholderText(/e\.g\. 5000/i), {
       target: { value: '500' },
     });
+    fireEvent.change(dueDateInput, { target: { value: '' } });
 
     fireEvent.submit(createDialog.querySelector('form')!);
     expect(toastMock.error).toHaveBeenCalledWith('Order Line #1: Target due date is required');
     expect(hookVal.handleCreateBatchOrders).not.toHaveBeenCalled();
 
-    // Editing Order Date away from today hides Auto-filled (Today) and rejects earlier Target Due Date
+    // Editing Order Date away from today hides Auto-filled (Today) and syncs Target Due Date to +45 days
     fireEvent.change(orderDateInput, { target: { value: '2025-01-15' } });
     expect(within(createDialog).queryByText('Auto-filled (Today)')).not.toBeInTheDocument();
+    expect(dueDateInput.value).toBe('2025-03-01');
+    expect(within(createDialog).getByText('Auto-filled (+45 days)')).toBeInTheDocument();
+
+    // Rejects earlier Target Due Date when manually set before Order Date
     fireEvent.change(dueDateInput, { target: { value: '2025-01-14' } });
+    expect(within(createDialog).queryByText('Auto-filled (+45 days)')).not.toBeInTheDocument();
     fireEvent.submit(createDialog.querySelector('form')!);
     expect(toastMock.error).toHaveBeenCalledWith(
       'Order Line #1: Target due date cannot be earlier than order date'
     );
     expect(hookVal.handleCreateBatchOrders).not.toHaveBeenCalled();
 
-    // Fill valid Target Due Date & submit -> passes both edited order_date and due_date
+    // Fill valid custom Target Due Date -> preserves it even if Order Date changes slightly, and submits
     fireEvent.change(dueDateInput, { target: { value: '2099-12-31' } });
+    fireEvent.change(orderDateInput, { target: { value: '2025-01-16' } });
+    expect(dueDateInput.value).toBe('2099-12-31');
+    fireEvent.change(orderDateInput, { target: { value: '2025-01-15' } });
     fireEvent.submit(createDialog.querySelector('form')!);
 
     await waitFor(() => {

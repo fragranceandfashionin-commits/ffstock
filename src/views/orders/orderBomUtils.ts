@@ -1,9 +1,18 @@
 import type { SearchSelectOption } from '@/components/ui';
 import { ITEM_CATEGORIES } from '@/lib/constants';
 import type { Item, MaterialAllocation, PrintingBottleEntry, PrintingVariantEntry, Supplier } from '@/lib/types/database';
-import { isValidIsoDateString } from '@/lib/utils';
+import { addDaysToIsoDate, isValidIsoDateString } from '@/lib/utils';
 
 export const PRESET_SIZES = ['30ml', '50ml', '100ml', '200ml'] as const;
+export const DEFAULT_TARGET_DUE_DATE_OFFSET_DAYS = 45;
+
+/**
+ * Returns the default Target Due Date (45 days after `orderDate`) as YYYY-MM-DD,
+ * or `''` if `orderDate` is not a valid ISO calendar date.
+ */
+export function getDefaultDueDateFromOrderDate(orderDate: string): string {
+  return addDaysToIsoDate(orderDate.trim(), DEFAULT_TARGET_DUE_DATE_OFFSET_DAYS);
+}
 
 export type PrintingTrackEntry = {
   inFlight: string | null;

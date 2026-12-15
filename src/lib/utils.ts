@@ -41,6 +41,21 @@ export function isValidIsoDateString(value: string): boolean {
 }
 
 /**
+ * Adds `days` calendar days to a valid YYYY-MM-DD date string using UTC
+ * arithmetic so timezone/DST boundaries never shift the resulting day.
+ * Returns `''` when `isoDate` is invalid or `days` is not an integer.
+ */
+export function addDaysToIsoDate(isoDate: string, days: number): string {
+  if (!Number.isInteger(days) || !isValidIsoDateString(isoDate)) return '';
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const year = String(dt.getUTCFullYear()).padStart(4, '0');
+  const month = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(dt.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
  * Maps common Supabase/PostgREST errors to human-readable, actionable
  * messages so the UI never shows a raw API error. Falls back to the original
  * error message (or `fallback`) when the error is unknown.

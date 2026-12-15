@@ -11,7 +11,12 @@ import {
 } from '@/components/ui';
 import type { Client } from '@/lib/types/database';
 import { classNames, getTodayDateString } from '@/lib/utils';
-import { PRESET_SIZES, type BatchOrderLineDraft } from './orderBomUtils';
+import {
+  DEFAULT_TARGET_DUE_DATE_OFFSET_DAYS,
+  PRESET_SIZES,
+  getDefaultDueDateFromOrderDate,
+  type BatchOrderLineDraft,
+} from './orderBomUtils';
 
 export type CreateOrderBatchModalProps = {
   isOpen: boolean;
@@ -65,6 +70,7 @@ export function CreateOrderBatchModal({
   );
 
   const todayDate = getTodayDateString();
+  const defaultDueDate = getDefaultDueDateFromOrderDate(todayDate);
   const hasDirtyLines =
     batchItems.length > 1 ||
     batchItems.some(
@@ -74,7 +80,7 @@ export function CreateOrderBatchModal({
         it.variants.length > 0 ||
         it.variantInput.trim() ||
         it.order_date !== todayDate ||
-        it.due_date ||
+        it.due_date !== defaultDueDate ||
         it.notes.trim()
     );
 
@@ -395,13 +401,26 @@ export function CreateOrderBatchModal({
                         required
                         className={inputClass}
                         value={item.order_date}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const nextOrderDate = e.target.value;
                           onBatchItemsChange((prev) =>
-                            prev.map((it, i) =>
-                              i === idx ? { ...it, order_date: e.target.value } : it
-                            )
-                          )
-                        }
+                            prev.map((it, i) => {
+                              if (i !== idx) return it;
+                              const prevDefaultDueDate = getDefaultDueDateFromOrderDate(
+                                it.order_date
+                              );
+                              const shouldSyncDueDate =
+                                !it.due_date || it.due_date === prevDefaultDueDate;
+                              const nextDefaultDueDate =
+                                getDefaultDueDateFromOrderDate(nextOrderDate);
+                              return {
+                                ...it,
+                                order_date: nextOrderDate,
+                                due_date: shouldSyncDueDate ? nextDefaultDueDate : it.due_date,
+                              };
+                            })
+                          );
+                        }}
                       />
                     </Field>
                     {item.order_date === todayDate && (
@@ -410,27 +429,40 @@ export function CreateOrderBatchModal({
                       </p>
                     )}
                   </div>
-                  <Field
-                    label="Target Due Date"
-                    htmlFor={`batch-due-date-${item.tempId}`}
-                    required
-                  >
-                    <input
-                      id={`batch-due-date-${item.tempId}`}
-                      type="date"
+                  <div>
+                    <Field
+                      label="Target Due Date"
+                      htmlFor={`batch-due-date-${item.tempId}`}
                       required
-                      min={item.order_date || undefined}
-                      className={inputClass}
-                      value={item.due_date}
-                      onChange={(e) =>
-                        onBatchItemsChange((prev) =>
-                          prev.map((it, i) =>
-                            i === idx ? { ...it, due_date: e.target.value } : it
+                    >
+                      <input
+                        id={`batch-due-date-${item.tempId}`}
+                        type="date"
+                        required
+                        min={item.order_date || undefined}
+                        className={inputClass}
+                        value={item.due_date}
+                        onChange={(e) =>
+                          onBatchItemsChange((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, due_date: e.target.value } : it
+                            )
                           )
+                        }
+                      />
+                    </Field>
+                    {(() => {
+                      const lineDefaultDueDate = getDefaultDueDateFromOrderDate(item.order_date);
+                      return (
+                        lineDefaultDueDate &&
+                        item.due_date === lineDefaultDueDate && (
+                          <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                            Auto-filled (+{DEFAULT_TARGET_DUE_DATE_OFFSET_DAYS} days)
+                          </p>
                         )
-                      }
-                    />
-                  </Field>
+                      );
+                    })()}
+                  </div>
                   <Field label="Production Notes" htmlFor={`batch-notes-${item.tempId}`}>
                     <input
                       id={`batch-notes-${item.tempId}`}

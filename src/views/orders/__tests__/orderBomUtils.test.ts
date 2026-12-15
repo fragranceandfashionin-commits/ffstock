@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   commitVariantTokens,
   formatPrintingSummary,
+  getDefaultDueDateFromOrderDate,
   getSpecPlaceholderForComponent,
   isPrintingComponent,
   mapFailedBatchOrderLines,
@@ -28,6 +29,13 @@ function makeLine(overrides: Partial<BatchOrderLineDraft> = {}): BatchOrderLineD
 }
 
 describe('orderBomUtils batch validation & helpers', () => {
+  it('computes default Target Due Date 45 days after Order Date', () => {
+    expect(getDefaultDueDateFromOrderDate('2026-12-15')).toBe('2027-01-29');
+    expect(getDefaultDueDateFromOrderDate(' 2025-01-15 ')).toBe('2025-03-01');
+    expect(getDefaultDueDateFromOrderDate('')).toBe('');
+    expect(getDefaultDueDateFromOrderDate('2026-02-30')).toBe('');
+  });
+
   it('commits comma-separated variant tokens cleanly without duplicates', () => {
     expect(commitVariantTokens(['30ml'], '50ml, 100ml, 30ml, ')).toEqual([
       '30ml',

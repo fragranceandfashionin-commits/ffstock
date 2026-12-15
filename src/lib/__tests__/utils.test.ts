@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  addDaysToIsoDate,
   classNames,
   formatDate,
   formatNumber,
@@ -48,6 +49,21 @@ describe('utils.ts', () => {
     it('returns a valid YYYY-MM-DD date string', () => {
       const today = getTodayDateString();
       expect(today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    });
+  });
+
+  describe('addDaysToIsoDate', () => {
+    it('adds days across month and year boundaries accurately', () => {
+      expect(addDaysToIsoDate('2026-12-15', 45)).toBe('2027-01-29');
+      expect(addDaysToIsoDate('2024-02-01', 45)).toBe('2024-03-17');
+      expect(addDaysToIsoDate('2025-02-01', 45)).toBe('2025-03-18');
+    });
+
+    it('returns empty string for invalid dates or non-integer offsets', () => {
+      expect(addDaysToIsoDate('', 45)).toBe('');
+      expect(addDaysToIsoDate('2026-02-30', 45)).toBe('');
+      expect(addDaysToIsoDate('2026-12-15', Number.NaN)).toBe('');
+      expect(addDaysToIsoDate('2026-12-15', 1.5)).toBe('');
     });
   });
 

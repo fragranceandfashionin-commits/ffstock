@@ -41,6 +41,7 @@ import {
   buildSkuOptionsByCategoryMap,
   buildSupplierOptions,
   commitVariantTokens,
+  getDefaultDueDateFromOrderDate,
   hasPendingBottles,
   isServiceComponent,
   type PrintingTrackEntry,
@@ -70,17 +71,20 @@ export type OrderBatchItem = BatchOrderLineDraft;
 
 export type OrdersWorkspaceMode = 'orders' | 'by-component' | 'supplier-pending' | 'recent-inward';
 
-const createEmptyBatchItem = (): OrderBatchItem => ({
-  tempId: crypto.randomUUID(),
-  product_name: '',
-  total_qty: '',
-  variants: [],
-  variantInput: '',
-  order_date: getTodayDateString(),
-  due_date: '',
-  notes: '',
-  status: 'idle',
-});
+const createEmptyBatchItem = (): OrderBatchItem => {
+  const orderDate = getTodayDateString();
+  return {
+    tempId: crypto.randomUUID(),
+    product_name: '',
+    total_qty: '',
+    variants: [],
+    variantInput: '',
+    order_date: orderDate,
+    due_date: getDefaultDueDateFromOrderDate(orderDate),
+    notes: '',
+    status: 'idle',
+  };
+};
 
 const DEFAULT_ORDER_CARD_UI: OrderCardUiState = {
   actionNeededOnly: false,
@@ -1164,6 +1168,7 @@ export function OrdersView({
         setBatchClientId(initialClientId);
       }
     }
+    const currentToday = getTodayDateString();
     if (batchItems.length === 0) {
       setBatchItems([createEmptyBatchItem()]);
     } else if (
@@ -1172,9 +1177,10 @@ export function OrdersView({
       batchItems[0].total_qty === '' &&
       batchItems[0].variants.length === 0 &&
       !batchItems[0].variantInput.trim() &&
-      !batchItems[0].due_date &&
+      (!batchItems[0].due_date ||
+        batchItems[0].due_date === getDefaultDueDateFromOrderDate(batchItems[0].order_date)) &&
       !batchItems[0].notes.trim() &&
-      batchItems[0].order_date !== today
+      batchItems[0].order_date !== currentToday
     ) {
       setBatchItems([createEmptyBatchItem()]);
     }
