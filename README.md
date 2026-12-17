@@ -64,20 +64,11 @@ If `.env` is missing or misconfigured, the app shows a readable error screen exp
 
 ## Security model
 
-- **Authenticated Row Level Security is enforced on every table and view.** Migration `20261206000000_orders_rbac_stock_and_rls_hardening.sql` revokes `anon` read/write access on operational tables and views, requiring authenticated Supabase sessions with role-scoped RLS across 10 workstation roles. Server maintenance scripts (`scripts/backup.js`) prefer `SUPABASE_SERVICE_ROLE_KEY` (server-side only, never exposed to `VITE_*`).
-- **Least privilege.** Policies grant the anon role exactly what the UI does and nothing more:
-
-  | table                           | anon / authenticated                                                                            |
-  | ------------------------------- | ----------------------------------------------------------------------------------------------- |
-  | `stages`                        | SELECT                                                                                          |
-  | `suppliers`, `items`            | SELECT, INSERT, DELETE                                                                          |
-  | `inward_batches`                | SELECT, INSERT, DELETE (only while the batch has no movements/dispatches — enforced by trigger) |
-  | `stage_movements`, `dispatches` | SELECT, INSERT                                                                                  |
-
-- **Append-only ledger.** `inward_batches`, `stage_movements`, and `dispatches` reject `UPDATE` at the database level — recorded history cannot be silently altered, which is what makes the computed stock trustworthy. A batch can be `DELETE`d only while it has no movements or dispatches (a typo caught before any stock moves); once it has history it is locked, and corrections are made by inserting a **reversal movement** (SQL pattern is in the migration file).
+- **Authenticated Row Level Security is enforced on every table and view.** Migration `20261206000000_orders_rbac_stock_and_rls_hardening.sql` revokes `anon` read/write access on operational tables and views, requiring authenticated Supabase sessions with role-scoped RLS across 10 workstation roles (`admin`, `inward_manager`, `coloring_operator`, `printing_operator`, `filling_operator`, `packaging_operator`, `stock_manager`, `dispatch_manager`, `vendor_manager`, `viewer`).
+- **Append-only ledger.** `inward_batches`, `stage_movements`, `dispatches`, and `item_stock_receipts` reject `UPDATE` at the database level — recorded history cannot be silently altered, which is what makes the computed stock trustworthy. A batch can be `DELETE`d only while it has no movements or dispatches; once it has history it is locked, and corrections are made by inserting a **reversal movement** via `insertReversalMovement`.
 - **Quantity integrity.** Positive-integer checks on every quantity column, and `BEFORE INSERT` triggers reject movements/dispatches that exceed available stock for the batch.
-- **No secrets in the repo.** `.env` is gitignored; `.env.example` documents the variables with placeholders only. `service_role` is never used.
-- **Strict tooling.** `strict` TypeScript with `noUnusedLocals`/`noUnusedParameters`, ESLint, and an error boundary that surfaces configuration failures instead of a blank page.
+- **No secrets in the client bundle.** `.env` is gitignored; `.env.example` documents placeholders only. `VITE_*` variables use only the public `anon` key; server-side maintenance scripts (`scripts/backup.js`, `scripts/seed-workstations.js`) optionally use `SUPABASE_SERVICE_ROLE_KEY` via Node environment variables outside the browser.
+- **Strict tooling.** `strict` TypeScript with `noUnusedLocals`/`noUnusedParameters`, ESLint (`--max-warnings=0`), and an error boundary that surfaces configuration failures instead of a blank page.
 
 ## Deployment
 
@@ -92,17 +83,18 @@ Any static host works — the app is a pure client-side bundle.
 
 ```
 src/
-  components/       UI shell, shared primitives, error boundary
+  components/       UI shell, shared primitives, modals, error boundary
   lib/
-    supabase.ts     Supabase client + config validation + shared row types
-    queries.ts      Data access (stages, batches, stock calculations)
-    types.ts        App-level types
-    utils.ts        Formatting helpers
+    auth/           Supabase Auth provider & 10-role RBAC permission helpers
+    queries/        Domain data access modules (batches, movements, orders, stock)
+    supabase.ts     Supabase client + config validation + shared exports
+    types/          App, auth, and database domain types
+    utils.ts        Formatting & search helpers
   views/            7 primary navigation views (dashboard, orders, clients, items, suppliers, outward, order-history)
 supabase/migrations/  Database schema + security hardening (apply in order)
 ```
 
-See [IMPLEMENTATION_PLAN_FINAL.md](IMPLEMENTATION_PLAN_FINAL.md), [DEPLOYMENT.md](DEPLOYMENT.md), [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md), [TESTING.md](TESTING.md), and [CHANGELOG.md](CHANGELOG.md) for operational details.
+See [ARCHITECTURE.md](ARCHITECTURE.md), [DEPLOYMENT.md](DEPLOYMENT.md), [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md), [TESTING.md](TESTING.md), and [CHANGELOG.md](CHANGELOG.md) for operational details.
 
 ## FAQ
 
@@ -110,7 +102,7 @@ See [IMPLEMENTATION_PLAN_FINAL.md](IMPLEMENTATION_PLAN_FINAL.md), [DEPLOYMENT.md
 Storing running totals invites drift and desync. Computing from the append-only ledger means any two queries always agree, and every unit is traceable to an inward batch.
 
 **I made a typo in a movement — how do I fix it?**
-You don't edit it — you record the reversal. See the SQL pattern at the bottom of `supabase/migrations/20260813120000_harden_rls_and_ledger_integrity.sql`.
+You don't edit it — record a compensating reversal movement from the Dashboard or Outward Reversal modal (`insertReversalMovement`).
 
-**Can I add login/roles later?**
-Yes — the migrations already reference an `authenticated` role. Add Supabase Auth, a sign-in screen, and tighten the policies per role without changing the schema.
+**How are workstation logins and permissions managed?**
+The app uses Supabase Auth (`user_profiles`) with 10 workstation roles (`admin` through `viewer`) enforced both in the UI (`src/lib/auth/`) and via PostgreSQL RLS policies. See `scripts/seed-workstations.js` for standard workstation account provisioning.

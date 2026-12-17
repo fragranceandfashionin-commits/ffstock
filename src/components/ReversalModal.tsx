@@ -1,52 +1,111 @@
-import React from 'react';
-import { Undo2, AlertTriangle, CheckCircle } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { AlertTriangle, CheckCircle, ShieldAlert } from 'lucide-react';
 import { Modal, Field, inputClass, Button, ErrorBanner, QuantityInput } from '@/components/ui';
-import type { MovementWithRelations, BatchWithRelations } from '@/lib/supabase';
-import type { BatchStock } from '@/lib/types';
-import { formatNumber } from '@/lib/utils';
+import { useToast } from '@/components/Toast';
+import type { MovementWithRelations } from '@/lib/supabase';
+import { insertReversalMovement } from '@/lib/queries';
+import { formatNumber, getErrorMessage } from '@/lib/utils';
+import { useAuth } from '@/lib/auth';
 
 export type ReversalModalProps = {
   isOpen: boolean;
   onClose: () => void;
   reversalTarget: MovementWithRelations | null;
-  selectedBatch?: BatchWithRelations | null;
-  stock: BatchStock[];
-  reversalQty: string;
-  setReversalQty: (val: string) => void;
-  reversalReason: string;
-  setReversalReason: (val: string) => void;
-  reversalDoneBy: string;
-  setReversalDoneBy: (val: string) => void;
-  reversalError: string | null;
-  reversalSubmitting: boolean;
-  onSubmit: (e: React.FormEvent) => void;
-  unitLabel: string;
+  batchLabel: string;
+  availableInStage: number;
+  unitLabel?: string;
+  defaultReason?: string;
+  onSuccess: () => Promise<void>;
 };
 
 export function ReversalModal({
   isOpen,
   onClose,
   reversalTarget,
-  selectedBatch,
-  stock,
-  reversalQty,
-  setReversalQty,
-  reversalReason,
-  setReversalReason,
-  reversalDoneBy,
-  setReversalDoneBy,
-  reversalError,
-  reversalSubmitting,
-  onSubmit,
-  unitLabel,
+  batchLabel,
+  availableInStage,
+  unitLabel = 'units',
+  defaultReason = '',
+  onSuccess,
 }: ReversalModalProps) {
+  const { operatorName, canPerform, role, roleDefinition } = useAuth();
+  const toast = useToast();
+  const [reversalQty, setReversalQty] = useState('');
+  const [reversalReason, setReversalReason] = useState('');
+  const [reversalDoneBy, setReversalDoneBy] = useState(operatorName || '');
+  const [reversalSubmitting, setReversalSubmitting] = useState(false);
+  const [reversalError, setReversalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen && reversalTarget) {
+      const initialQty = Math.min(reversalTarget.qty_moved, Math.max(0, availableInStage));
+      setReversalQty(initialQty > 0 ? String(initialQty) : '');
+      setReversalReason(defaultReason);
+      setReversalDoneBy(operatorName || '');
+      setReversalError(null);
+    }
+  }, [isOpen, reversalTarget, availableInStage, defaultReason, operatorName]);
+
   if (!isOpen || !reversalTarget) return null;
 
-  const availableInStage = stock.find((s) => s.stage_id === reversalTarget.to_stage_id)?.qty ?? 0;
   const maxReversible = Math.min(reversalTarget.qty_moved, Math.max(0, availableInStage));
   const isFullyAvailable = availableInStage >= reversalTarget.qty_moved;
   const isPartiallyAvailable = availableInStage > 0 && availableInStage < reversalTarget.qty_moved;
   const isZeroAvailable = availableInStage <= 0;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReversalError(null);
+
+    if (role !== 'admin' && !canPerform('reverse_allocation')) {
+      const roleLabel = roleDefinition?.name || role;
+      setReversalError(`Your role (${roleLabel}) is not authorized to reverse stage movements.`);
+      return;
+    }
+
+    const qtyNum = Number(reversalQty);
+    if (!Number.isInteger(qtyNum) || qtyNum <= 0) {
+      setReversalError('Quantity must be a positive whole number.');
+      return;
+    }
+    if (qtyNum > maxReversible) {
+      setReversalError(
+        `Cannot reverse ${formatNumber(qtyNum)} ${unitLabel}. Only ${formatNumber(maxReversible)} ${unitLabel} are currently available.`
+      );
+      return;
+    }
+    if (!reversalReason.trim()) {
+      setReversalError('Please provide a justification for this reversal.');
+      return;
+    }
+
+    setReversalSubmitting(true);
+    try {
+      await insertReversalMovement(
+        reversalTarget,
+        reversalReason.trim(),
+        reversalDoneBy.trim() || undefined,
+        qtyNum
+      );
+
+      toast.success(
+        `Ledger Reversal of ${formatNumber(qtyNum)} ${unitLabel} logged successfully.`,
+        'Reversal Recorded'
+      );
+      onClose();
+      try {
+        await onSuccess();
+      } catch (refreshErr) {
+        toast.warning(getErrorMessage(refreshErr, 'Reversal saved, but view refresh failed.'));
+      }
+    } catch (err) {
+      const msg = getErrorMessage(err, 'Failed to record compensating reversal');
+      setReversalError(msg);
+      toast.error(msg, 'Reversal Failed');
+    } finally {
+      setReversalSubmitting(false);
+    }
+  };
 
   return (
     <Modal
@@ -54,16 +113,14 @@ export function ReversalModal({
       onClose={onClose}
       title="↩️ Record Ledger Reversal Entry"
     >
-      <form onSubmit={onSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-4">
         <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-2">
           <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
-            <Undo2 className="h-4 w-4 text-amber-700" />
-            Compensating Ledger Reversal
+            <ShieldAlert className="h-4 w-4 text-amber-600" />
+            Compensating Ledger Transaction
           </div>
           <p className="text-xs text-amber-800 leading-relaxed">
-            You are recording a corrective reverse transfer for movement{' '}
-            <strong className="font-mono bg-white/70 px-1 py-0.5 rounded border border-amber-200">{reversalTarget.id.slice(0, 8)}</strong>{' '}
-            from <strong>{reversalTarget.to_stage?.name}</strong> back to <strong>{reversalTarget.from_stage?.name}</strong>.
+            In an append-only inventory ledger, past movements cannot be edited or erased. This action records an equal and opposite movement to restore stock balance safely.
           </p>
         </div>
 
@@ -71,15 +128,19 @@ export function ReversalModal({
         <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-slate-500 font-medium">Batch / Item:</span>
-            <span className="font-bold text-slate-900">{selectedBatch?.batch_no} ({selectedBatch?.item?.name ?? 'Item'})</span>
+            <span className="font-bold text-slate-900">{batchLabel}</span>
           </div>
           <div className="flex items-center justify-between">
             <span className="text-slate-500 font-medium">Original Movement:</span>
-            <span className="font-bold text-slate-800">{reversalTarget.from_stage?.name ?? '—'} ➔ {reversalTarget.to_stage?.name ?? '—'}</span>
+            <span className="font-bold text-slate-800">
+              {reversalTarget.from_stage?.name ?? '—'} ➔ {reversalTarget.to_stage?.name ?? '—'}
+            </span>
           </div>
           <div className="flex items-center justify-between">
             <span className="text-slate-500 font-medium">Original Quantity Moved:</span>
-            <span className="font-black text-slate-900">{formatNumber(reversalTarget.qty_moved)} {unitLabel}</span>
+            <span className="font-black text-slate-900">
+              {formatNumber(reversalTarget.qty_moved)} {unitLabel}
+            </span>
           </div>
           <div className="flex items-center justify-between">
             <span className="text-slate-500 font-medium">Reversal Pathway:</span>
@@ -88,7 +149,9 @@ export function ReversalModal({
             </span>
           </div>
           <div className="flex items-center justify-between pt-1 border-t border-slate-200">
-            <span className="text-slate-600 font-bold">Current Stock in {reversalTarget.to_stage?.name ?? 'Stage'}:</span>
+            <span className="text-slate-600 font-bold">
+              Current Stock in {reversalTarget.to_stage?.name ?? 'Stage'}:
+            </span>
             <span className={`font-black text-sm ${availableInStage > 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
               {formatNumber(availableInStage)} {unitLabel}
             </span>
@@ -135,7 +198,11 @@ export function ReversalModal({
         <Field
           label="Quantity to Reverse"
           required
-          hint={maxReversible > 0 ? `Max currently reversible: ${formatNumber(maxReversible)} ${unitLabel}` : `No ${unitLabel} currently available in this stage`}
+          hint={
+            maxReversible > 0
+              ? `Max currently reversible: ${formatNumber(maxReversible)} ${unitLabel}`
+              : `No ${unitLabel} currently available in this stage`
+          }
         >
           <div className="relative flex items-center gap-2">
             <QuantityInput
@@ -163,7 +230,7 @@ export function ReversalModal({
             type="text"
             value={reversalReason}
             onChange={(e) => setReversalReason(e.target.value)}
-            placeholder="e.g. Stage selection error during physical transfer"
+            placeholder="e.g. Data entry mistake - incorrect stage selected"
             className={inputClass}
             required
           />
@@ -184,6 +251,7 @@ export function ReversalModal({
             variant="outline"
             type="button"
             onClick={onClose}
+            className="cursor-pointer"
           >
             Cancel
           </Button>
@@ -192,7 +260,7 @@ export function ReversalModal({
             type="submit"
             loading={reversalSubmitting}
             disabled={isZeroAvailable || maxReversible <= 0}
-            className="bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50"
+            className="bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 cursor-pointer"
           >
             Confirm Ledger Reversal
           </Button>
@@ -201,3 +269,4 @@ export function ReversalModal({
     </Modal>
   );
 }
+

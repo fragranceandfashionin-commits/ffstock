@@ -15,7 +15,6 @@ import {
   insertStageMovement,
   insertScrapMovement,
   insertDispatch,
-  insertReversalMovement,
   insertSplitStageMovementAndScrap,
   insertMultiVariantStageMovements,
   insertMultiVariantDispatches,
@@ -38,7 +37,7 @@ import { ScrapForm } from './outward/ScrapForm';
 import { DispatchForm } from './outward/DispatchForm';
 import { type BatchAllocationItem } from './outward/BatchLocationAllocationGrid';
 import { MovementAuditTrail } from './outward/MovementAuditTrail';
-import { ReversalModal } from './outward/ReversalModal';
+import { ReversalModal } from '@/components/ReversalModal';
 import { useAuth } from '@/lib/auth';
 import { useOutwardData } from './outward/useOutwardData';
 import { useOutwardFormState } from './outward/useOutwardFormState';
@@ -260,11 +259,6 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
   // Reversal Modal state
   const [reversalModalOpen, setReversalModalOpen] = useState(false);
   const [reversalTarget, setReversalTarget] = useState<MovementWithRelations | null>(null);
-  const [reversalQty, setReversalQty] = useState('');
-  const [reversalReason, setReversalReason] = useState('');
-  const [reversalDoneBy, setReversalDoneBy] = useState('');
-  const [reversalError, setReversalError] = useState<string | null>(null);
-  const [reversalSubmitting, setReversalSubmitting] = useState(false);
 
   // Delivery Challan modal
   const [challanModalOpen, setChallanModalOpen] = useState(false);
@@ -1376,77 +1370,7 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
   // Reversal Handlers
   const openReversalModal = (m: MovementWithRelations) => {
     setReversalTarget(m);
-    const targetBatch = batchMap.get(m.batch_id || '') || selectedBatch;
-    setReversalReason(`Correction of movement in Batch ${targetBatch?.batch_no || ''}`.trim());
-    setReversalDoneBy(profile?.display_name || profile?.email || roleDefinition.name);
-    setReversalError(null);
-
-    const bStocks = perBatchStock.get(m.batch_id || '') || stock;
-    const availableInStage = bStocks.find((s) => s.stage_id === m.to_stage_id)?.qty ?? 0;
-    const maxReversible = Math.min(m.qty_moved, Math.max(0, availableInStage));
-
-    setReversalQty(maxReversible > 0 ? String(maxReversible) : String(m.qty_moved));
     setReversalModalOpen(true);
-  };
-
-  const handleReversalSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reversalTarget) return;
-    setReversalError(null);
-
-    if (!canPerform('reverse_allocation') && role !== 'admin') {
-      setReversalError(`Your role (${roleDefinition.name}) is not authorized to reverse stage movements.`);
-      return;
-    }
-
-    if (!reversalReason.trim()) {
-      setReversalError('Please provide a reason for reversing this transaction.');
-      return;
-    }
-
-    const qtyNum = Number(reversalQty);
-    if (isNaN(qtyNum) || qtyNum <= 0) {
-      setReversalError('Please enter a valid positive quantity to reverse.');
-      return;
-    }
-
-    const bStocks = perBatchStock.get(reversalTarget.batch_id || '') || stock;
-    const availableInStage = bStocks.find((s) => s.stage_id === reversalTarget.to_stage_id)?.qty ?? 0;
-    if (availableInStage <= 0) {
-      setReversalError(`Cannot reverse: 0 units currently remain in ${reversalTarget.to_stage?.name ?? 'the current stage'} for this specific batch.`);
-      return;
-    }
-    if (qtyNum > availableInStage) {
-      setReversalError(`Cannot reverse ${qtyNum} units: Only ${availableInStage} units are currently available in ${reversalTarget.to_stage?.name ?? 'the current stage'} for this batch.`);
-      return;
-    }
-    if (qtyNum > reversalTarget.qty_moved) {
-      setReversalError(`Cannot reverse more than the original movement quantity (${reversalTarget.qty_moved} ${unitLabel}).`);
-      return;
-    }
-
-    setReversalSubmitting(true);
-    try {
-      await insertReversalMovement(
-        reversalTarget,
-        reversalReason.trim(),
-        reversalDoneBy.trim() || undefined,
-        qtyNum
-      );
-      toast.success(`Ledger Reversal of ${formatNumber(qtyNum)} ${unitLabel} logged successfully.`, 'Reversal Recorded');
-      setReversalModalOpen(false);
-      setReversalTarget(null);
-      setReversalReason('');
-      setReversalDoneBy('');
-      setReversalQty('');
-      await refreshBatchData();
-    } catch (err) {
-      const msg = getErrorMessage(err, 'Failed to execute ledger reversal');
-      setReversalError(msg);
-      toast.error(msg, 'Reversal Failed');
-    } finally {
-      setReversalSubmitting(false);
-    }
   };
 
   useEffect(() => {
@@ -1975,26 +1899,26 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
       )}
 
       {/* Reversal Modal */}
-      <ReversalModal
-        isOpen={reversalModalOpen}
-        onClose={() => {
-          setReversalModalOpen(false);
-          setReversalTarget(null);
-        }}
-        reversalTarget={reversalTarget}
-        selectedBatch={reversalTarget?.batch_id ? batchMap.get(reversalTarget.batch_id) || selectedBatch : selectedBatch}
-        stock={reversalTarget?.batch_id ? perBatchStock.get(reversalTarget.batch_id) ?? [] : stock}
-        reversalQty={reversalQty}
-        setReversalQty={setReversalQty}
-        reversalReason={reversalReason}
-        setReversalReason={setReversalReason}
-        reversalDoneBy={reversalDoneBy}
-        setReversalDoneBy={setReversalDoneBy}
-        reversalError={reversalError}
-        reversalSubmitting={reversalSubmitting}
-        onSubmit={handleReversalSubmit}
-        unitLabel={unitLabel}
-      />
+      {reversalModalOpen && reversalTarget && (() => {
+        const reversalBatch = reversalTarget.batch_id ? batchMap.get(reversalTarget.batch_id) || selectedBatch : selectedBatch;
+        const reversalBatchStock = reversalTarget.batch_id ? perBatchStock.get(reversalTarget.batch_id) ?? [] : stock;
+        const reversalAvailableInStage = reversalBatchStock.find((s) => s.stage_id === reversalTarget.to_stage_id)?.qty ?? 0;
+        return (
+          <ReversalModal
+            isOpen={reversalModalOpen}
+            onClose={() => {
+              setReversalModalOpen(false);
+              setReversalTarget(null);
+            }}
+            reversalTarget={reversalTarget}
+            batchLabel={`${reversalBatch?.batch_no ?? ''} (${reversalBatch?.item?.name ?? 'Item'})`}
+            availableInStage={reversalAvailableInStage}
+            unitLabel={unitLabel}
+            defaultReason={`Correction of movement in Batch ${reversalBatch?.batch_no || ''}`.trim()}
+            onSuccess={refreshBatchData}
+          />
+        );
+      })()}
 
       {/* Delivery Challan Modal */}
       <DeliveryChallanModal

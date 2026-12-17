@@ -1,5 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import {
   UNIFIED_ORDER_ARCHIVE_LIMIT,
   UNIFIED_ORDER_CHUNK_SIZE,
@@ -20,6 +19,30 @@ vi.mock('../supabase', () => ({
     from: vi.fn(),
   },
 }));
+
+type QueryResult<T = unknown> = { data: T | null; error: { code?: string; message: string } | null };
+
+type QueryChain = {
+  select: Mock<(columns?: string) => QueryChain>;
+  in: Mock<(column: string, values: string[]) => QueryChain>;
+  eq: Mock<(column: string, value: unknown) => QueryChain>;
+  order: Mock<(column: string, opts?: { ascending?: boolean }) => QueryChain | Promise<QueryResult>>;
+  limit: Mock<(count: number) => QueryChain | Promise<QueryResult>>;
+  maybeSingle: Mock<() => Promise<QueryResult>>;
+};
+
+function createChain(): QueryChain {
+  const chain = {} as QueryChain;
+  chain.select = vi.fn(() => chain);
+  chain.in = vi.fn(() => chain);
+  chain.eq = vi.fn(() => chain);
+  chain.order = vi.fn(() => chain);
+  chain.limit = vi.fn(() => chain);
+  chain.maybeSingle = vi.fn(() => Promise.resolve({ data: null, error: null }));
+  return chain;
+}
+
+const mockFrom = supabase.from as unknown as Mock<(table: string) => Partial<QueryChain>>;
 
 function makeOrder(
   id: string,
@@ -110,11 +133,9 @@ describe('orders-unified query layer', () => {
   });
 
   it('short-circuits cleanly when zero orders exist without querying child tables', async () => {
-    const orderChain: any = {};
-    orderChain.select = vi.fn().mockReturnValue(orderChain);
-    orderChain.in = vi.fn().mockReturnValue(orderChain);
+    const orderChain = createChain();
     orderChain.order = vi.fn().mockResolvedValue({ data: [], error: null });
-    (supabase.from as any).mockReturnValue(orderChain);
+    mockFrom.mockReturnValue(orderChain);
 
     const res = await fetchUnifiedOrders();
     expect(res).toEqual([]);
@@ -128,19 +149,16 @@ describe('orders-unified query layer', () => {
     const stepChunks: string[][] = [];
     const batchChunks: string[][] = [];
 
-    (supabase.from as any).mockImplementation((table: string) => {
+    mockFrom.mockImplementation((table: string) => {
       if (table === 'production_orders') {
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
-        chain.in = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.order = vi.fn().mockResolvedValue({ data: orders, error: null });
         return chain;
       }
       if (table === 'material_allocations') {
         let capturedChunk: string[] = [];
         let orderCalls = 0;
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.in = vi.fn((_col: string, chunk: string[]) => {
           capturedChunk = chunk;
           allocChunks.push(chunk);
@@ -160,8 +178,7 @@ describe('orders-unified query layer', () => {
       }
       if (table === 'order_follow_up_steps') {
         let capturedChunk: string[] = [];
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.in = vi.fn((_col: string, chunk: string[]) => {
           capturedChunk = chunk;
           stepChunks.push(chunk);
@@ -178,8 +195,7 @@ describe('orders-unified query layer', () => {
       if (table === 'order_batch_details') {
         let capturedChunk: string[] = [];
         let orderCalls = 0;
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.in = vi.fn((_col: string, chunk: string[]) => {
           capturedChunk = chunk;
           batchChunks.push(chunk);
@@ -216,19 +232,15 @@ describe('orders-unified query layer', () => {
 
   it('falls back to empty batch_details when order_batch_details returns PGRST205', async () => {
     const activeOrd = makeOrder('act-pgrst');
-    (supabase.from as any).mockImplementation((table: string) => {
+    mockFrom.mockImplementation((table: string) => {
       if (table === 'production_orders') {
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
-        chain.in = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.order = vi.fn().mockResolvedValue({ data: [activeOrd], error: null });
         return chain;
       }
       if (table === 'material_allocations') {
         let orderCalls = 0;
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
-        chain.in = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.order = vi.fn(() => {
           orderCalls += 1;
           return orderCalls >= 2 ? Promise.resolve({ data: [], error: null }) : chain;
@@ -236,17 +248,13 @@ describe('orders-unified query layer', () => {
         return chain;
       }
       if (table === 'order_follow_up_steps') {
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
-        chain.in = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.order = vi.fn().mockResolvedValue({ data: [], error: null });
         return chain;
       }
       if (table === 'order_batch_details') {
         let orderCalls = 0;
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
-        chain.in = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.order = vi.fn(() => {
           orderCalls += 1;
           return orderCalls >= 2
@@ -271,14 +279,11 @@ describe('orders-unified query layer', () => {
     let orderCallIdx = 0;
     let capturedLimit = 0;
 
-    (supabase.from as any).mockImplementation((table: string) => {
+    mockFrom.mockImplementation((table: string) => {
       if (table === 'production_orders') {
         orderCallIdx += 1;
         const callNum = orderCallIdx;
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
-        chain.in = vi.fn().mockReturnValue(chain);
-        chain.eq = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.limit = vi.fn((lim: number) => {
           capturedLimit = lim;
           return Promise.resolve({ data: [archivedOrd], error: null });
@@ -294,9 +299,7 @@ describe('orders-unified query layer', () => {
       }
       if (table === 'material_allocations') {
         let orderCalls = 0;
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
-        chain.in = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.order = vi.fn(() => {
           orderCalls += 1;
           return orderCalls >= 2
@@ -306,17 +309,13 @@ describe('orders-unified query layer', () => {
         return chain;
       }
       if (table === 'order_follow_up_steps') {
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
-        chain.in = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.order = vi.fn().mockResolvedValue({ data: [makeStep('act-1', 1)], error: null });
         return chain;
       }
       if (table === 'order_batch_details') {
         let orderCalls = 0;
-        const chain: any = {};
-        chain.select = vi.fn().mockReturnValue(chain);
-        chain.in = vi.fn().mockReturnValue(chain);
+        const chain = createChain();
         chain.order = vi.fn(() => {
           orderCalls += 1;
           return orderCalls >= 2
@@ -338,13 +337,13 @@ describe('orders-unified query layer', () => {
   });
 
   it('checkOrdersSchemaReadiness detects missing printing_details, order_date, and order_batch_details even with zero rows', async () => {
-    const makeProbeChain = (err: unknown) => ({
-      select: vi.fn().mockReturnValue({
-        limit: vi.fn().mockResolvedValue({ data: [], error: err }),
-      }),
-    });
+    const makeProbeChain = (err: { code?: string; message: string } | null): Partial<QueryChain> => {
+      const chain = createChain();
+      chain.limit = vi.fn().mockResolvedValue({ data: [], error: err });
+      return chain;
+    };
 
-    (supabase.from as any).mockImplementation((table: string) => {
+    mockFrom.mockImplementation((table: string) => {
       if (table === 'material_allocations') {
         return makeProbeChain({ code: 'PGRST204', message: "Could not find the 'printing_details' column" });
       }
@@ -364,7 +363,7 @@ describe('orders-unified query layer', () => {
       missingBatchDetails: true,
     });
 
-    (supabase.from as any).mockImplementation(() => makeProbeChain(null));
+    mockFrom.mockImplementation(() => makeProbeChain(null));
     const ready = await checkOrdersSchemaReadiness();
     expect(ready).toEqual({
       missingPrintingDetails: false,

@@ -1,5 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { fetchPagedRows } from '../queries/core';
 import { supabase } from '../supabase';
 
@@ -8,6 +7,21 @@ vi.mock('../supabase', () => ({
     from: vi.fn(),
   },
 }));
+
+type QueryResult<T = unknown> = { data: T | null; error: Error | null };
+
+type PagedQueryChain = {
+  select: Mock<(columns?: string) => PagedQueryChain>;
+  range: Mock<(from: number, to: number) => PagedQueryChain>;
+  order: Mock<(column: string, opts?: { ascending?: boolean }) => PagedQueryChain>;
+  eq: Mock<(column: string, value: unknown) => PagedQueryChain>;
+  not: Mock<(column: string, operator: string, value: unknown) => PagedQueryChain>;
+  then: <TResult>(
+    resolve: (val: QueryResult<Array<{ id: string }>>) => TResult | PromiseLike<TResult>
+  ) => Promise<TResult>;
+};
+
+const mockFrom = supabase.from as unknown as Mock<(table: string) => Partial<PagedQueryChain>>;
 
 describe('queries/core fetchPagedRows', () => {
   beforeEach(() => {
@@ -20,10 +34,10 @@ describe('queries/core fetchPagedRows', () => {
     const ranges: Array<[number, number]> = [];
     const orders: Array<[string, boolean]> = [];
 
-    (supabase.from as any).mockImplementation(() => {
+    mockFrom.mockImplementation(() => {
       let currentRange: [number, number] = [0, 999];
-      const chain: any = {
-        select: vi.fn().mockReturnThis(),
+      const chain: PagedQueryChain = {
+        select: vi.fn(() => chain),
         range: vi.fn((from: number, to: number) => {
           currentRange = [from, to];
           ranges.push(currentRange);
@@ -33,9 +47,9 @@ describe('queries/core fetchPagedRows', () => {
           orders.push([col, opts?.ascending ?? true]);
           return chain;
         }),
-        eq: vi.fn().mockReturnThis(),
-        not: vi.fn().mockReturnThis(),
-        then: (resolve: (val: any) => void) => {
+        eq: vi.fn(() => chain),
+        not: vi.fn(() => chain),
+        then: (resolve) => {
           const data = currentRange[0] === 0 ? page1 : page2;
           return Promise.resolve({ data, error: null }).then(resolve);
         },
@@ -67,16 +81,16 @@ describe('queries/core fetchPagedRows', () => {
   });
 
   it('stops cleanly when limit cap is reached and propagates Supabase errors', async () => {
-    (supabase.from as any).mockImplementation(() => {
+    mockFrom.mockImplementation(() => {
       let requestedCount = 1000;
-      const chain: any = {
-        select: vi.fn().mockReturnThis(),
+      const chain: Pick<PagedQueryChain, 'select' | 'range' | 'order' | 'then'> = {
+        select: vi.fn(() => chain as PagedQueryChain),
         range: vi.fn((from: number, to: number) => {
           requestedCount = Math.max(0, to - from + 1);
-          return chain;
+          return chain as PagedQueryChain;
         }),
-        order: vi.fn().mockReturnThis(),
-        then: (resolve: (val: any) => void) =>
+        order: vi.fn(() => chain as PagedQueryChain),
+        then: (resolve) =>
           Promise.resolve({
             data: Array.from({ length: requestedCount }, (_, i) => ({ id: `r-${i}` })),
             error: null,
@@ -88,11 +102,11 @@ describe('queries/core fetchPagedRows', () => {
     const capped = await fetchPagedRows<{ id: string }>('items', { limit: 1500 });
     expect(capped).toHaveLength(1500);
 
-    (supabase.from as any).mockImplementationOnce(() => {
-      const chain: any = {
-        select: vi.fn().mockReturnThis(),
-        range: vi.fn().mockReturnThis(),
-        then: (resolve: (val: any) => void) =>
+    mockFrom.mockImplementationOnce(() => {
+      const chain: Pick<PagedQueryChain, 'select' | 'range' | 'then'> = {
+        select: vi.fn(() => chain as PagedQueryChain),
+        range: vi.fn(() => chain as PagedQueryChain),
+        then: (resolve) =>
           Promise.resolve({ data: null, error: new Error('RLS denied') }).then(resolve),
       };
       return chain;

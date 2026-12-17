@@ -5,8 +5,8 @@ See [docs/08-testing-strategy.md](docs/08-testing-strategy.md) (archived follow-
 ## Automated Commands
 
 ```bash
-npm run typecheck   # tsc --noEmit -p tsconfig.app.json
-npm run lint        # eslint .
+npm run typecheck   # tsc --noEmit across tsconfig.app.json, tsconfig.node.json, tsconfig.e2e.json
+npm run lint        # eslint . --max-warnings=0
 npm run test        # vitest run (node unit tests + jsdom React Testing Library UI suites)
 npm run test:e2e    # playwright test (Chromium desktop, tablet, mobile responsive smoke checks)
 npm run build       # vite build -> dist/
@@ -15,10 +15,11 @@ npm run check       # runs typecheck + lint + test + build sequentially
 
 ## Current Automated Coverage
 
-- **Unit, Query & Component UI Tests (Vitest + RTL):** 22 test files, 210 tests covering:
+- **Unit, Query & Component UI Tests (Vitest + RTL):** Run `npm run test` for live suite and test counts covering:
+  - `src/components/__tests__/ReversalModal.test.tsx` (`jsdom` RTL): unified reversal modal validation, RBAC enforcement, `insertReversalMovement` submission, and safe modal-close on refresh error.
   - `src/views/orders/__tests__/BatchDetailsPanel.test.tsx` (`jsdom` RTL): `+ Add Fragrance` draft with Party Name auto-default, `+ Add Variant` & quick preset chips, subtotal math, validation (blank fragrance, duplicate variants, invalid qty), persisted row blur-commit & delete, and read-only lock.
   - `src/views/orders/__tests__/OrderPrintSheet.test.tsx` (`jsdom` RTL): `combined` (`orderConfirmationStep` + interleaved `orderedSlots` + `Batch Details`), `job_card` (section-grouped BOM + `Batch Details`), `follow_up` (gate + canonical 9 steps), and exclusion of all deprecated step keys.
-  - `src/views/orders/__tests__/OrdersView.test.tsx` (`jsdom` RTL): `Overdue Vendor` KPI deep-link filtering, unconfirmed follow-up warnings on `Complete Order`, `Edit Order` BOM quantity sync toggle, `OD-03` finishing confirmation warning, DOM ordering (`1,5,2,7,8,3` in Section 1; `2,3,4,1` in Section 2; `Sticker Dimension to Party` → `Sticker Design Received` → `Sticker` in Section 4; `Raw Material` → `Batch Details` in Section 6), and exclusion of all 8 deprecated step keys.
+  - `src/views/orders/__tests__/OrdersFilterAndKpi.test.tsx`, `OrdersSectionOrdering.test.tsx`, & `OrdersComponentMode.test.tsx` (`jsdom` RTL): `Overdue Vendor` KPI deep-link filtering, unconfirmed follow-up warnings on `Complete Order`, `Edit Order` BOM quantity sync toggle, `OD-03` finishing confirmation warning, DOM ordering (`1,5,2,7,8,3` in Section 1; `2,3,4,1` in Section 2; `Sticker Dimension to Party` → `Sticker Design Received` → `Sticker` in Section 4; `Raw Material` → `Batch Details` in Section 6), By Component mode, Checklist Matrix popover, and exclusion of all 8 deprecated step keys.
   - `src/views/orders/__tests__/OrderHistoryView.test.tsx` (`jsdom` RTL): `order.notes`, follow-up progress pill, read-only `Batch Details` summary, SKU/vendor metadata, clickable `batch_no` deep-linking, `Reopen Order Instead` protection guard on received/linked orders, and clean deletion for zero-received orders.
   - `src/views/orders/__tests__/ReceiveAllocationModal.test.tsx` (`jsdom` RTL): quantity Backspace clearing/validation, unassigned warehouse bottle batch fetching & submission (`inwardBatchId`), `OD-02` ledger-pure stock verification copy & reserved qty, LIFO Escape close.
   - `src/lib/__tests__/backup-script.test.ts`: verifies `scripts/backup.js` exports all 16 operational tables (including `order_batch_details`), 4 analytical stock views, and DDL coverage.

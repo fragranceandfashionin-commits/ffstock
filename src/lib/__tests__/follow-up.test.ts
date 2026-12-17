@@ -1,5 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import {
   FOLLOW_UP_ARCHIVE_LIMIT,
   FOLLOW_UP_STEP_CHUNK_SIZE,
@@ -19,10 +18,41 @@ vi.mock('../supabase', () => ({
 }));
 
 vi.mock('../cache', () => ({
-  fetchWithCache: vi.fn((_key, fn) => fn()),
+  fetchWithCache: vi.fn((_key: string, fn: () => unknown) => fn()),
   invalidateCache: vi.fn(),
   CACHE_TTL: { SHORT: 1000, STAGES: 5000 },
 }));
+
+type QueryResult<T = unknown> = { data: T | null; error: { code?: string; message: string } | null };
+
+type QueryChain = {
+  select: Mock<(columns?: string) => QueryChain>;
+  update: Mock<(payload: Record<string, unknown>) => QueryChain>;
+  eq: Mock<(column: string, value: unknown) => QueryChain>;
+  in: Mock<(column: string, values: string[]) => QueryChain>;
+  order: Mock<(column: string, opts?: { ascending?: boolean }) => QueryChain | Promise<QueryResult>>;
+  limit: Mock<(count: number) => QueryChain | Promise<QueryResult>>;
+  single: Mock<() => Promise<QueryResult>>;
+  maybeSingle: Mock<() => Promise<QueryResult>>;
+};
+
+function createChain(): QueryChain {
+  const chain = {} as QueryChain;
+  chain.select = vi.fn(() => chain);
+  chain.update = vi.fn(() => chain);
+  chain.eq = vi.fn(() => chain);
+  chain.in = vi.fn(() => chain);
+  chain.order = vi.fn(() => chain);
+  chain.limit = vi.fn(() => chain);
+  chain.single = vi.fn(() => Promise.resolve({ data: null, error: null }));
+  chain.maybeSingle = vi.fn(() => Promise.resolve({ data: null, error: null }));
+  return chain;
+}
+
+const mockFrom = supabase.from as unknown as Mock<(table: string) => QueryChain>;
+const mockRpc = supabase.rpc as unknown as Mock<
+  (fn: string, params?: Record<string, unknown>) => Promise<QueryResult>
+>;
 
 function makeOrder(
   id: string,
@@ -92,11 +122,9 @@ describe('follow-up query layer', () => {
         },
       ];
 
-      const chain: any = {};
-      chain.select = vi.fn().mockReturnValue(chain);
-      chain.eq = vi.fn().mockReturnValue(chain);
+      const chain = createChain();
       chain.order = vi.fn().mockResolvedValue({ data: mockStages, error: null });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       const stages = await fetchFollowUpStages();
       expect(supabase.from).toHaveBeenCalledWith('follow_up_stages');
@@ -169,11 +197,9 @@ describe('follow-up query layer', () => {
         },
       ];
 
-      const chain: any = {};
-      chain.select = vi.fn().mockReturnValue(chain);
-      chain.eq = vi.fn().mockReturnValue(chain);
+      const chain = createChain();
       chain.order = vi.fn().mockResolvedValue({ data: mockStages, error: null });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       const stages = await fetchFollowUpStages();
       expect(stages.map((s) => [s.step_key, s.sort_order])).toEqual([
@@ -183,14 +209,12 @@ describe('follow-up query layer', () => {
     });
 
     it('propagates PGRST205 migration errors clearly', async () => {
-      const chain: any = {};
-      chain.select = vi.fn().mockReturnValue(chain);
-      chain.eq = vi.fn().mockReturnValue(chain);
+      const chain = createChain();
       chain.order = vi.fn().mockResolvedValue({
         data: null,
         error: { code: 'PGRST205', message: "Could not find table 'follow_up_stages'" },
       });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       await expect(fetchFollowUpStages()).rejects.toThrow('20261130000000_add_order_follow_ups.sql');
     });
@@ -198,11 +222,9 @@ describe('follow-up query layer', () => {
 
   describe('fetchOrdersWithFollowUps', () => {
     it('short-circuits and returns empty array without calling .in() when no orders exist', async () => {
-      const orderChain: any = {};
-      orderChain.select = vi.fn().mockReturnValue(orderChain);
-      orderChain.in = vi.fn().mockReturnValue(orderChain);
+      const orderChain = createChain();
       orderChain.order = vi.fn().mockResolvedValue({ data: [], error: null });
-      (supabase.from as any).mockReturnValue(orderChain);
+      mockFrom.mockReturnValue(orderChain);
 
       const res = await fetchOrdersWithFollowUps();
       expect(res).toEqual([]);
@@ -220,18 +242,15 @@ describe('follow-up query layer', () => {
 
       const stepInCalls: string[][] = [];
 
-      (supabase.from as any).mockImplementation((table: string) => {
+      mockFrom.mockImplementation((table: string) => {
         if (table === 'production_orders') {
-          const chain: any = {};
-          chain.select = vi.fn().mockReturnValue(chain);
-          chain.in = vi.fn().mockReturnValue(chain);
+          const chain = createChain();
           chain.order = vi.fn().mockResolvedValue({ data: orders, error: null });
           return chain;
         }
         if (table === 'order_follow_up_steps') {
           let currentChunk: string[] = [];
-          const chain: any = {};
-          chain.select = vi.fn().mockReturnValue(chain);
+          const chain = createChain();
           chain.in = vi.fn((_col: string, ids: string[]) => {
             currentChunk = ids;
             stepInCalls.push(ids);
@@ -271,11 +290,10 @@ describe('follow-up query layer', () => {
 
       const orderQueries: Array<{ statuses: string[]; limitCalled: number | null }> = [];
 
-      (supabase.from as any).mockImplementation((table: string) => {
+      mockFrom.mockImplementation((table: string) => {
         if (table === 'production_orders') {
           const state = { statuses: [] as string[], limitCalled: null as number | null };
-          const chain: any = {};
-          chain.select = vi.fn().mockReturnValue(chain);
+          const chain = createChain();
           chain.in = vi.fn((_col: string, statuses: string[]) => {
             state.statuses = statuses;
             return chain;
@@ -295,9 +313,7 @@ describe('follow-up query layer', () => {
           return chain;
         }
         if (table === 'order_follow_up_steps') {
-          const chain: any = {};
-          chain.select = vi.fn().mockReturnValue(chain);
-          chain.in = vi.fn().mockReturnValue(chain);
+          const chain = createChain();
           chain.order = vi.fn().mockResolvedValue({ data: [], error: null });
           return chain;
         }
@@ -321,12 +337,9 @@ describe('follow-up query layer', () => {
       const activeOrder = makeOrder('active-1');
       let maybeSingleCalls = 0;
 
-      (supabase.from as any).mockImplementation((table: string) => {
+      mockFrom.mockImplementation((table: string) => {
         if (table === 'production_orders') {
-          const chain: any = {};
-          chain.select = vi.fn().mockReturnValue(chain);
-          chain.in = vi.fn().mockReturnValue(chain);
-          chain.eq = vi.fn().mockReturnValue(chain);
+          const chain = createChain();
           chain.order = vi.fn().mockResolvedValue({ data: [activeOrder], error: null });
           chain.maybeSingle = vi.fn(() => {
             maybeSingleCalls += 1;
@@ -334,9 +347,7 @@ describe('follow-up query layer', () => {
           });
           return chain;
         }
-        const stepChain: any = {};
-        stepChain.select = vi.fn().mockReturnValue(stepChain);
-        stepChain.in = vi.fn().mockReturnValue(stepChain);
+        const stepChain = createChain();
         stepChain.order = vi.fn().mockResolvedValue({ data: [], error: null });
         return stepChain;
       });
@@ -355,11 +366,10 @@ describe('follow-up query layer', () => {
     it('deduplicates pinnedOrderId when returned alongside archive orders', async () => {
       const compOrder = makeOrder('comp-1', { status: 'completed' });
 
-      (supabase.from as any).mockImplementation((table: string) => {
+      mockFrom.mockImplementation((table: string) => {
         if (table === 'production_orders') {
           let isArchive = false;
-          const chain: any = {};
-          chain.select = vi.fn().mockReturnValue(chain);
+          const chain = createChain();
           chain.in = vi.fn((_col: string, statuses: string[]) => {
             isArchive = statuses.includes('completed');
             return chain;
@@ -369,13 +379,10 @@ describe('follow-up query layer', () => {
             return chain;
           });
           chain.limit = vi.fn().mockResolvedValue({ data: [compOrder], error: null });
-          chain.eq = vi.fn().mockReturnValue(chain);
           chain.maybeSingle = vi.fn().mockResolvedValue({ data: compOrder, error: null });
           return chain;
         }
-        const stepChain: any = {};
-        stepChain.select = vi.fn().mockReturnValue(stepChain);
-        stepChain.in = vi.fn().mockReturnValue(stepChain);
+        const stepChain = createChain();
         stepChain.order = vi.fn().mockResolvedValue({ data: [makeStep('comp-1', 1)], error: null });
         return stepChain;
       });
@@ -392,7 +399,7 @@ describe('follow-up query layer', () => {
   describe('initOrderFollowUp', () => {
     it('calls init_order_follow_up RPC and returns steps', async () => {
       const steps = [makeStep('ord-1', 1)];
-      (supabase.rpc as any).mockResolvedValueOnce({ data: steps, error: null });
+      mockRpc.mockResolvedValueOnce({ data: steps, error: null });
 
       const res = await initOrderFollowUp('ord-1');
       expect(supabase.rpc).toHaveBeenCalledWith('init_order_follow_up', { p_order_id: 'ord-1' });
@@ -417,15 +424,13 @@ describe('follow-up query layer', () => {
       };
 
       let sentPayload: Record<string, unknown> | null = null;
-      const chain: any = {};
+      const chain = createChain();
       chain.update = vi.fn((payload: Record<string, unknown>) => {
         sentPayload = payload;
         return chain;
       });
-      chain.eq = vi.fn().mockReturnValue(chain);
-      chain.select = vi.fn().mockReturnValue(chain);
       chain.single = vi.fn().mockResolvedValue({ data: savedStep, error: null });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       const res = await updateFollowUpStep('step-1', {
         status: 'yes',
@@ -448,15 +453,13 @@ describe('follow-up query layer', () => {
       };
 
       let sentPayload: Record<string, unknown> | null = null;
-      const chain: any = {};
+      const chain = createChain();
       chain.update = vi.fn((payload: Record<string, unknown>) => {
         sentPayload = payload;
         return chain;
       });
-      chain.eq = vi.fn().mockReturnValue(chain);
-      chain.select = vi.fn().mockReturnValue(chain);
       chain.single = vi.fn().mockResolvedValue({ data: savedStep, error: null });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       await updateFollowUpStep('step-1', {
         custom_message: '  Shade approved by party  ',
@@ -468,15 +471,12 @@ describe('follow-up query layer', () => {
     });
 
     it('translates PGRST116 and 42501 RLS rejections into actionable dual-cause messages', async () => {
-      const chain: any = {};
-      chain.update = vi.fn().mockReturnValue(chain);
-      chain.eq = vi.fn().mockReturnValue(chain);
-      chain.select = vi.fn().mockReturnValue(chain);
+      const chain = createChain();
       chain.single = vi
         .fn()
         .mockResolvedValueOnce({ data: null, error: { code: 'PGRST116', message: '0 rows' } })
         .mockResolvedValueOnce({ data: null, error: { code: '42501', message: 'permission denied' } });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       await expect(updateFollowUpStep('step-1', { status: 'yes' })).rejects.toThrow(
         'archived (completed/cancelled)'

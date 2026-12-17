@@ -1,5 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import * as vendorPortal from '../queries/vendor-portal';
 import { supabase } from '../supabase';
 import { invalidateCache } from '../cache';
@@ -12,10 +11,50 @@ vi.mock('../supabase', () => ({
 }));
 
 vi.mock('../cache', () => ({
-  fetchWithCache: vi.fn((_key, fn) => fn()),
+  fetchWithCache: vi.fn((_key: string, fn: () => unknown) => fn()),
   invalidateCache: vi.fn(),
   CACHE_TTL: { SHORT: 1000, STAGES: 5000 },
 }));
+
+type QueryResult<T = unknown> = {
+  data: T | null;
+  error: { code?: string; message: string } | Error | null;
+};
+
+type QueryChain = {
+  select: Mock<(columns?: string) => QueryChain>;
+  insert: Mock<(payload: Record<string, unknown>) => QueryChain>;
+  update: Mock<(payload: Record<string, unknown>) => QueryChain>;
+  delete: Mock<() => QueryChain>;
+  eq: Mock<(column: string, value: unknown) => QueryChain | Promise<QueryResult>>;
+  in: Mock<(column: string, values: string[]) => QueryChain | Promise<QueryResult>>;
+  is: Mock<(column: string, value: unknown) => QueryChain>;
+  order: Mock<(column: string, opts?: { ascending?: boolean }) => QueryChain | Promise<QueryResult>>;
+  limit: Mock<(count: number) => QueryChain | Promise<QueryResult>>;
+  single: Mock<() => Promise<QueryResult>>;
+  maybeSingle: Mock<() => Promise<QueryResult>>;
+};
+
+function createChain(): QueryChain {
+  const chain = {} as QueryChain;
+  chain.select = vi.fn(() => chain);
+  chain.insert = vi.fn(() => chain);
+  chain.update = vi.fn(() => chain);
+  chain.delete = vi.fn(() => chain);
+  chain.eq = vi.fn(() => chain);
+  chain.in = vi.fn(() => chain);
+  chain.is = vi.fn(() => chain);
+  chain.order = vi.fn(() => chain);
+  chain.limit = vi.fn(() => chain);
+  chain.single = vi.fn(() => Promise.resolve({ data: null, error: null }));
+  chain.maybeSingle = vi.fn(() => Promise.resolve({ data: null, error: null }));
+  return chain;
+}
+
+const mockFrom = supabase.from as unknown as Mock<(table: string) => Partial<QueryChain>>;
+const mockRpc = supabase.rpc as unknown as Mock<
+  (fn: string, params?: Record<string, unknown>) => Promise<QueryResult>
+>;
 
 describe('vendor-portal query functions', () => {
   beforeEach(() => {
@@ -27,7 +66,7 @@ describe('vendor-portal query functions', () => {
       const mockOrder1 = { id: 'ord-1', order_no: 'PO-2026-001', product_name: 'Product 1' };
       const mockOrder2 = { id: 'ord-2', order_no: 'PO-2026-002', product_name: 'Product 2' };
 
-      (supabase.rpc as any)
+      mockRpc
         .mockResolvedValueOnce({ data: mockOrder1, error: null })
         .mockResolvedValueOnce({ data: mockOrder2, error: null });
 
@@ -55,7 +94,7 @@ describe('vendor-portal query functions', () => {
     it('handles partial failures gracefully without throwing', async () => {
       const mockOrder1 = { id: 'ord-1', order_no: 'PO-2026-001', product_name: 'Product 1' };
 
-      (supabase.rpc as any)
+      mockRpc
         .mockResolvedValueOnce({ data: mockOrder1, error: null })
         .mockResolvedValueOnce({ data: null, error: new Error('PostgreSQL RPC Constraint Error') });
 
@@ -83,7 +122,7 @@ describe('vendor-portal query functions', () => {
         order_date: '2026-12-09',
         due_date: '2026-12-24',
       };
-      (supabase.rpc as any).mockResolvedValueOnce({ data: mockOrder, error: null });
+      mockRpc.mockResolvedValueOnce({ data: mockOrder, error: null });
 
       const created = await vendorPortal.createProductionOrder({
         client_id: 'cli-1',
@@ -143,7 +182,7 @@ describe('vendor-portal query functions', () => {
         })
       ).rejects.toThrow('Target due date cannot be earlier than order date.');
 
-      (supabase.rpc as any).mockResolvedValueOnce({
+      mockRpc.mockResolvedValueOnce({
         data: null,
         error: {
           code: 'PGRST202',
@@ -172,7 +211,7 @@ describe('vendor-portal query functions', () => {
         inward_batch_id: 'batch-1',
         order_status: 'planning',
       };
-      (supabase.rpc as any).mockResolvedValueOnce({ data: mockResponse, error: null });
+      mockRpc.mockResolvedValueOnce({ data: mockResponse, error: null });
 
       const res = await vendorPortal.markAllocationReceived('alloc-1', {
         stockItemId: 'item-1',
@@ -199,7 +238,7 @@ describe('vendor-portal query functions', () => {
   describe('revertAllocationToPending', () => {
     it('invokes revert_material_allocation_rpc', async () => {
       const mockResponse = { success: true, allocation_id: 'alloc-1', status: 'pending', order_status: 'planning' };
-      (supabase.rpc as any).mockResolvedValueOnce({ data: mockResponse, error: null });
+      mockRpc.mockResolvedValueOnce({ data: mockResponse, error: null });
 
       const res = await vendorPortal.revertAllocationToPending('alloc-1');
 
@@ -227,7 +266,7 @@ describe('vendor-portal query functions', () => {
         batch_numbers: ['BAT-2026-001'],
         allocations: [{ allocation_id: 'alloc-1', batch_no: 'BAT-2026-001' }],
       };
-      (supabase.rpc as any).mockResolvedValueOnce({ data: mockRpcResponse, error: null });
+      mockRpc.mockResolvedValueOnce({ data: mockRpcResponse, error: null });
 
       const res = await vendorPortal.batchMarkAllocationsReceived(
         ['alloc-1', 'alloc-2'],
@@ -251,12 +290,9 @@ describe('vendor-portal query functions', () => {
   describe('cancelProductionOrder & reopenProductionOrder', () => {
     it('cancels an order and clears completed_at without invalidating clients cache', async () => {
       const mockCancelled = { id: 'ord-1', status: 'cancelled', completed_at: null };
-      const chain: any = {};
-      chain.update = vi.fn().mockReturnValue(chain);
-      chain.eq = vi.fn().mockReturnValue(chain);
-      chain.select = vi.fn().mockReturnValue(chain);
+      const chain = createChain();
       chain.single = vi.fn().mockResolvedValue({ data: mockCancelled, error: null });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       const res = await vendorPortal.cancelProductionOrder('ord-1');
 
@@ -269,7 +305,7 @@ describe('vendor-portal query functions', () => {
 
     it('reopens an order via reopen_production_order_rpc without invalidating clients cache', async () => {
       const mockReopened = { id: 'ord-1', status: 'planning', completed_at: null };
-      (supabase.rpc as any).mockResolvedValueOnce({ data: mockReopened, error: null });
+      mockRpc.mockResolvedValueOnce({ data: mockReopened, error: null });
 
       const res = await vendorPortal.reopenProductionOrder('ord-1');
 
@@ -289,7 +325,7 @@ describe('vendor-portal query functions', () => {
 
     it('invokes batch_revert_material_allocations_rpc with parameters', async () => {
       const mockRpcResponse = { success: true, reverted_count: 1 };
-      (supabase.rpc as any).mockResolvedValueOnce({ data: mockRpcResponse, error: null });
+      mockRpc.mockResolvedValueOnce({ data: mockRpcResponse, error: null });
 
       const res = await vendorPortal.batchRevertAllocationsToPending(['alloc-1']);
 
@@ -319,12 +355,9 @@ describe('vendor-portal query functions', () => {
         },
       ];
 
-      const chain: any = {};
-      chain.select = vi.fn().mockReturnValue(chain);
-      chain.eq = vi.fn().mockReturnValue(chain);
-      chain.in = vi.fn().mockReturnValue(chain);
+      const chain = createChain();
       chain.order = vi.fn().mockResolvedValue({ data: mockRows, error: null });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       const res = await vendorPortal.fetchVendorPendingList();
 
@@ -349,12 +382,9 @@ describe('vendor-portal query functions', () => {
         },
       ];
 
-      const chain: any = {};
-      chain.select = vi.fn().mockReturnValue(chain);
-      chain.eq = vi.fn().mockReturnValue(chain);
-      chain.order = vi.fn().mockReturnValue(chain);
+      const chain = createChain();
       chain.limit = vi.fn().mockResolvedValue({ data: mockData, error: null });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       const res = await vendorPortal.fetchRecentlyReceivedAllocations('vendor', 10);
 
@@ -371,17 +401,13 @@ describe('vendor-portal query functions', () => {
   describe('updateProductionOrder', () => {
     it('syncs pending BOM quantities when syncPendingBomQty is enabled', async () => {
       const updatedOrder = { id: 'ord-1', order_no: 'PO-2026-001', product_name: 'Oud', total_qty: 1200 };
-      const orderChain: any = {};
-      orderChain.update = vi.fn().mockReturnValue(orderChain);
-      orderChain.eq = vi.fn().mockReturnValue(orderChain);
-      orderChain.select = vi.fn().mockReturnValue(orderChain);
+      const orderChain = createChain();
       orderChain.single = vi.fn().mockResolvedValue({ data: updatedOrder, error: null });
 
-      const allocChain: any = {};
-      allocChain.update = vi.fn().mockReturnValue(allocChain);
-      allocChain.eq = vi.fn().mockReturnValueOnce(allocChain).mockResolvedValueOnce({ error: null });
+      const allocChain = createChain();
+      allocChain.eq = vi.fn().mockReturnValueOnce(allocChain).mockResolvedValueOnce({ data: null, error: null });
 
-      (supabase.from as any).mockImplementation((table: string) =>
+      mockFrom.mockImplementation((table: string) =>
         table === 'production_orders' ? orderChain : allocChain
       );
 
@@ -398,14 +424,12 @@ describe('vendor-portal query functions', () => {
     });
 
     it('validates partial updates where only due_date or order_date is provided', async () => {
-      const selectChain: any = {};
-      selectChain.select = vi.fn().mockReturnValue(selectChain);
-      selectChain.eq = vi.fn().mockReturnValue(selectChain);
+      const selectChain = createChain();
       selectChain.maybeSingle = vi.fn().mockResolvedValue({
         data: { order_date: '2026-12-10', due_date: '2026-12-12' },
         error: null,
       });
-      (supabase.from as any).mockReturnValue(selectChain);
+      mockFrom.mockReturnValue(selectChain);
 
       await expect(
         vendorPortal.updateProductionOrder('ord-1', { due_date: '2026-12-09' })
@@ -423,19 +447,18 @@ describe('vendor-portal query functions', () => {
         { id: 'b-pristine', batch_no: 'BAT-2026-001', item_id: 'item-1', qty_received: 500 },
         { id: 'b-moved', batch_no: 'BAT-2026-002', item_id: 'item-1', qty_received: 500 },
       ];
-      const batchChain: any = {};
-      batchChain.select = vi.fn().mockReturnValue(batchChain);
-      batchChain.eq = vi.fn().mockReturnValue(batchChain);
-      batchChain.is = vi.fn().mockReturnValue(batchChain);
+      const batchChain = createChain();
       batchChain.order = vi.fn().mockResolvedValue({ data: candidates, error: null });
 
-      const makeInChain = (rows: unknown[]) => ({
-        select: vi.fn().mockReturnValue({
-          in: vi.fn().mockResolvedValue({ data: rows, error: null }),
+      const makeInChain = (rows: unknown[]): Pick<QueryChain, 'select'> => ({
+        select: vi.fn(() => {
+          const inner = createChain();
+          inner.in = vi.fn().mockResolvedValue({ data: rows, error: null });
+          return inner;
         }),
       });
 
-      (supabase.from as any).mockImplementation((table: string) => {
+      mockFrom.mockImplementation((table: string) => {
         if (table === 'inward_batches') return batchChain;
         if (table === 'stage_movements') return makeInChain([{ batch_id: 'b-moved' }]);
         return makeInChain([]);
@@ -452,15 +475,10 @@ describe('vendor-portal query functions', () => {
       const mockOrders = [
         { id: 'ord-1', order_no: 'PO-2026-001', status: 'completed', client: { id: 'c1', name: 'Brand' } },
       ];
-      const ordersChain: any = {};
-      ordersChain.select = vi.fn().mockReturnValue(ordersChain);
-      ordersChain.eq = vi.fn().mockReturnValue(ordersChain);
-      ordersChain.order = vi.fn().mockReturnValue(ordersChain);
+      const ordersChain = createChain();
       ordersChain.limit = vi.fn().mockResolvedValue({ data: mockOrders, error: null });
 
-      const allocChain: any = {};
-      allocChain.select = vi.fn().mockReturnValue(allocChain);
-      allocChain.in = vi.fn().mockReturnValue(allocChain);
+      const allocChain = createChain();
       allocChain.order = vi.fn().mockReturnValueOnce(allocChain).mockResolvedValueOnce({
         data: [
           {
@@ -475,9 +493,7 @@ describe('vendor-portal query functions', () => {
         error: null,
       });
 
-      const stepsChain: any = {};
-      stepsChain.select = vi.fn().mockReturnValue(stepsChain);
-      stepsChain.in = vi.fn().mockReturnValue(stepsChain);
+      const stepsChain = createChain();
       stepsChain.order = vi.fn().mockResolvedValue({
         data: [
           { id: 's1', order_id: 'ord-1', step_key: 'order_confirmed', sort_order: 1, status: 'yes' },
@@ -485,9 +501,7 @@ describe('vendor-portal query functions', () => {
         error: null,
       });
 
-      const batchChain: any = {};
-      batchChain.select = vi.fn().mockReturnValue(batchChain);
-      batchChain.in = vi.fn().mockReturnValue(batchChain);
+      const batchChain = createChain();
       batchChain.order = vi.fn().mockReturnValueOnce(batchChain).mockResolvedValueOnce({
         data: [
           {
@@ -503,7 +517,7 @@ describe('vendor-portal query functions', () => {
         error: null,
       });
 
-      (supabase.from as any).mockImplementation((table: string) => {
+      mockFrom.mockImplementation((table: string) => {
         if (table === 'production_orders') return ordersChain;
         if (table === 'material_allocations') return allocChain;
         if (table === 'order_batch_details') return batchChain;
@@ -536,15 +550,14 @@ describe('vendor-portal query functions', () => {
         ],
         total_qty: 1000,
       };
-      const chain: any = {};
+      const chain = createChain();
       let insertedPayload: Record<string, unknown> | null = null;
       chain.insert = vi.fn((payload: Record<string, unknown>) => {
         insertedPayload = payload;
         return chain;
       });
-      chain.select = vi.fn().mockReturnValue(chain);
       chain.single = vi.fn().mockResolvedValue({ data: created, error: null });
-      (supabase.from as any).mockReturnValue(chain);
+      mockFrom.mockReturnValue(chain);
 
       const res = await vendorPortal.addOrderBatchDetail({
         order_id: 'ord-1',
@@ -590,17 +603,13 @@ describe('vendor-portal query functions', () => {
 
     it('updates and deletes order_batch_details rows', async () => {
       const updated = { id: 'bd-1', fragrance_name: 'Rose Oud', total_qty: 500 };
-      const updateChain: any = {};
-      updateChain.update = vi.fn().mockReturnValue(updateChain);
-      updateChain.eq = vi.fn().mockReturnValue(updateChain);
-      updateChain.select = vi.fn().mockReturnValue(updateChain);
+      const updateChain = createChain();
       updateChain.single = vi.fn().mockResolvedValue({ data: updated, error: null });
 
-      const deleteChain: any = {};
-      deleteChain.delete = vi.fn().mockReturnValue(deleteChain);
-      deleteChain.eq = vi.fn().mockResolvedValue({ error: null });
+      const deleteChain = createChain();
+      deleteChain.eq = vi.fn().mockResolvedValue({ data: null, error: null });
 
-      (supabase.from as any)
+      mockFrom
         .mockReturnValueOnce(updateChain)
         .mockReturnValueOnce(deleteChain);
 

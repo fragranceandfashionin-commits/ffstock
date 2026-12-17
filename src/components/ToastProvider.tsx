@@ -1,41 +1,12 @@
-import React, { createContext, useContext, useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import { CheckCircle2, AlertTriangle, AlertCircle, Info, X } from 'lucide-react';
-
-export type ToastType = 'success' | 'error' | 'info' | 'warning';
-
-export type ToastAction = {
-  label: string;
-  onClick: () => void;
-};
-
-export type ToastMessage = {
-  id: string;
-  type: ToastType;
-  title?: string;
-  message: string;
-  duration?: number;
-  action?: ToastAction;
-};
-
-type ToastContextValue = {
-  showToast: (message: string, type?: ToastType, title?: string, duration?: number, action?: ToastAction) => void;
-  success: (message: string, titleOrAction?: string | { action?: ToastAction }, action?: ToastAction) => void;
-  error: (message: string, title?: string) => void;
-  info: (message: string, title?: string) => void;
-  warning: (message: string, title?: string) => void;
-  removeToast: (id: string) => void;
-};
-
-const NOOP_TOAST: ToastContextValue = {
-  showToast: () => {},
-  success: () => {},
-  error: () => {},
-  info: () => {},
-  warning: () => {},
-  removeToast: () => {},
-};
-
-const ToastContext = createContext<ToastContextValue | null>(null);
+import {
+  ToastContext,
+  type ToastType,
+  type ToastAction,
+  type ToastMessage,
+  type ToastContextValue,
+} from './toastContext';
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -85,14 +56,6 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       <ToastContainer toasts={toasts} onRemove={removeToast} />
     </ToastContext.Provider>
   );
-}
-
-export function useToast(): ToastContextValue {
-  const ctx = useContext(ToastContext);
-  if (!ctx) {
-    return NOOP_TOAST;
-  }
-  return ctx;
 }
 
 function ToastContainer({ toasts, onRemove }: { toasts: ToastMessage[]; onRemove: (id: string) => void }) {
@@ -156,3 +119,4 @@ function ToastContainer({ toasts, onRemove }: { toasts: ToastMessage[]; onRemove
     </div>
   );
 }
+

@@ -1,5 +1,7 @@
 # System Architecture Document
 
+> **Note:** For the current full-system module and migration overview, see [`../ARCHITECTURE.md`](../ARCHITECTURE.md). This document details the Order Vendor BOM & Inward Stock synchronization pipeline (`20261118000000`).
+
 ## Order Vendor BOM & Inward Stock Auto-Synchronization Pipeline
 
 **System:** Stock Track Manufacturing & Inventory Platform  

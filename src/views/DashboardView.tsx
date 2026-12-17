@@ -33,7 +33,7 @@ import { DispatchesTab } from './dashboard/DispatchesTab';
 import { LocationsTab } from './dashboard/LocationsTab';
 import { ComponentsTab } from './dashboard/ComponentsTab';
 import { QuickActionModal } from './dashboard/QuickActionModal';
-import { ReversalModal } from './dashboard/ReversalModal';
+import { ReversalModal } from '@/components/ReversalModal';
 import { MilestoneDrilldownModal } from './dashboard/MilestoneDrilldownModal';
 import { ComponentDrilldownModal } from './dashboard/ComponentDrilldownModal';
 import { BatchInspectionModal } from './dashboard/BatchInspectionModal';
@@ -1191,7 +1191,11 @@ export function DashboardView({
             setReversalTarget(null);
           }}
           reversalTarget={reversalTarget}
-          calculations={calculations}
+          batchLabel={`${reversalTarget.batchNo ?? ''} (${reversalTarget.itemName ?? 'Item'})`}
+          availableInStage={
+            calculations.batchMatrix.find((bm) => bm.batch.id === reversalTarget.batch_id)
+              ?.stageQuantities[reversalTarget.to_stage_id] ?? 0
+          }
           onSuccess={loadData}
         />
       )}

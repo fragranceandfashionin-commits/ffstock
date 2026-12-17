@@ -762,7 +762,7 @@ async function runBackup() {
   try {
     gitCommit = execSync('git rev-parse HEAD', { cwd: projectRoot, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
     gitBranch = execSync('git rev-parse --abbrev-ref HEAD', { cwd: projectRoot, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
-  } catch (e) {
+  } catch {
     // Ignore if git not available
   }
 

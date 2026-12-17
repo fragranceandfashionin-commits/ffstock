@@ -23,6 +23,29 @@ export default tseslint.config(
         'warn',
         { allowConstantExport: true },
       ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'JSXOpeningElement[name.name="input"] > JSXAttribute[name.name="type"][value.value="number"]',
+          message:
+            'Use QuantityInput from @/components/ui instead of <input type="number"> to prevent scroll-wheel mutation.',
+        },
+        {
+          selector:
+            'JSXOpeningElement[name.name="input"] > JSXAttribute[name.name="type"] > JSXExpressionContainer > Literal[value="number"]',
+          message:
+            'Use QuantityInput from @/components/ui instead of <input type={"number"}> to prevent scroll-wheel mutation.',
+        },
+      ],
+    },
+  },
+  {
+    extends: [js.configs.recommended],
+    files: ['scripts/*.js', '*.config.js'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: globals.node,
     },
   }
 );

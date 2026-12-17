@@ -3,7 +3,7 @@ import { isOperatorTransitionAllowed, canAccessView, canPerformAction } from '..
 import { resolveEffectiveUserProfile, type UserRole, type AuthAction, type UserProfile } from '../types/auth';
 import type { View } from '../types';
 
-describe('auth.tsx RBAC rules', () => {
+describe('auth RBAC rules', () => {
   describe('isOperatorTransitionAllowed', () => {
     it('allows admin to perform any stage transition', () => {
       expect(isOperatorTransitionAllowed('admin', 1, 2)).toBe(true);

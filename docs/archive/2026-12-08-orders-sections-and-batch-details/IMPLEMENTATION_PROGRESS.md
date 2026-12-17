@@ -3,8 +3,8 @@
 **Current Initiative:** Orders Contextual Section Re-Sequencing & Section 6 Batch Details (`T-01`–`T-13`)  
 **Overall Status:** COMPLETED (Code, Docs & Automated Verification Verified; Live Supabase Migration Pending Admin Credentials)  
 **Last Updated:** 2026-12-07  
-**Authoritative Plan:** [IMPLEMENTATION_PLAN_FINAL.md](./IMPLEMENTATION_PLAN_FINAL.md)  
-**Prior Hardening Plan Archived:** [docs/archive/2026-12-06-orders-hardening-final/IMPLEMENTATION_PLAN_FINAL.md](./docs/archive/2026-12-06-orders-hardening-final/IMPLEMENTATION_PLAN_FINAL.md)
+**Authoritative Plan:** [IMPLEMENTATION_PLAN_FINAL.md](../../../IMPLEMENTATION_PLAN_FINAL.md)  
+**Prior Hardening Plan Archived:** [docs/archive/2026-12-06-orders-hardening-final/IMPLEMENTATION_PLAN_FINAL.md](../2026-12-06-orders-hardening-final/IMPLEMENTATION_PLAN_FINAL.md)
 
 ---
 
@@ -41,4 +41,4 @@
 
 ## Completed Baseline Record (2026-12-06 Hardening Initiative `T-01`–`T-11b`)
 
-- Completed `T-01`–`T-11b` (RBAC alignment `OD-01`, ledger-pure stock `OD-02`, finishing confirmation `OD-03`, `anon` revocation `OD-04`, RTL + Playwright tooling) with 20 Vitest files / 196 tests passing. See [docs/archive/2026-12-06-orders-hardening-final/IMPLEMENTATION_PLAN_FINAL.md](./docs/archive/2026-12-06-orders-hardening-final/IMPLEMENTATION_PLAN_FINAL.md).
+- Completed `T-01`–`T-11b` (RBAC alignment `OD-01`, ledger-pure stock `OD-02`, finishing confirmation `OD-03`, `anon` revocation `OD-04`, RTL + Playwright tooling) with 20 Vitest files / 196 tests passing. See [docs/archive/2026-12-06-orders-hardening-final/IMPLEMENTATION_PLAN_FINAL.md](../2026-12-06-orders-hardening-final/IMPLEMENTATION_PLAN_FINAL.md).
