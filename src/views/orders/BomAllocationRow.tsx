@@ -10,7 +10,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
-import { CompactSearchSelect, type SearchSelectOption } from '@/components/ui';
+import { CompactSearchSelect, QuantityInput, type SearchSelectOption } from '@/components/ui';
 import type {
   Item,
   MaterialAllocation,
@@ -481,17 +481,14 @@ export const BomAllocationRow = memo(function BomAllocationRow({
   const qtyControl = (
     <div className="inline-flex flex-col items-start lg:items-center gap-0.5 w-full min-w-0">
       <div className="inline-flex items-center gap-1 w-full min-w-0 lg:justify-center">
-        <input
-          type="number"
-          min="1"
-          step="1"
+        <QuantityInput
           disabled={isReceived || isReadOnly}
           value={draftQty}
           aria-label={`Quantity for ${alloc.component_name}`}
           onFocus={() => {
             focusedFieldRef.current = 'qty';
           }}
-          onChange={(e) => setDraftQty(e.target.value)}
+          onValueChange={setDraftQty}
           onBlur={() => void commitQty()}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {

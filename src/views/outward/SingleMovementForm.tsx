@@ -1,5 +1,5 @@
 import { Zap, ArrowRight, AlertTriangle, AlertCircle } from 'lucide-react';
-import { Field, inputClass, Button, ErrorBanner, Badge, ColorChipsInput, PrintingChipsInput } from '@/components/ui';
+import { Field, inputClass, Button, ErrorBanner, Badge, ColorChipsInput, PrintingChipsInput, QuantityInput } from '@/components/ui';
 import { ColoringVendorField } from '@/components/ColoringVendorField';
 import { COMMON_COLORS, COMMON_PRINTING_DESIGNS, SCRAP_REASONS } from '@/lib/supabase';
 import type { Item, Supplier, ComponentStockSummary } from '@/lib/supabase';
@@ -164,15 +164,11 @@ export function SingleMovementForm({
           <Field label={`How many ${unitLabel} to move?`} htmlFor="move-qty" required>
             <div className="space-y-2">
               <div className="relative">
-                <input
+                <QuantityInput
                   id="move-qty"
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={activeSourceQty}
                   className={`${inputClass} text-base font-black pr-28 ${isOverQty ? 'border-rose-400 ring-2 ring-rose-100 bg-rose-50/40' : ''}`}
                   value={moveQty}
-                  onChange={(e) => setMoveQty(e.target.value)}
+                  onValueChange={setMoveQty}
                   placeholder={`1 to ${formatNumber(activeSourceQty)}`}
                   disabled={activeSourceQty === 0 || submitting}
                   autoFocus

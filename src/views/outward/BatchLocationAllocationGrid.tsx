@@ -1,5 +1,6 @@
 import React, { useState, useId } from 'react';
 import { MapPin, Building2, Calendar, AlertCircle, Copy, CheckCheck, Zap, Layers } from 'lucide-react';
+import { QuantityInput } from '@/components/ui';
 import { formatNumber, formatDate } from '@/lib/utils';
 
 export type BatchAllocationItem = {
@@ -190,14 +191,10 @@ export function BatchLocationAllocationGrid({
               {/* Allocation Input */}
               <div className="space-y-2">
                 <div className="relative">
-                  <input
+                  <QuantityInput
                     id={`${componentId}-batch-${idx}`}
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={item.availableQty}
                     value={item.allocatedQty > 0 ? String(item.allocatedQty) : ''}
-                    onChange={(e) => onAllocationChange(item.batch_id, e.target.value)}
+                    onValueChange={(val) => onAllocationChange(item.batch_id, val)}
                     placeholder="0"
                     disabled={disabled}
                     className={`w-full rounded-xl border bg-white p-2.5 text-center font-mono text-base font-black text-slate-900 outline-none transition pr-12 ${

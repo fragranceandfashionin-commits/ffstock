@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Download, Droplets, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
 import { useToast } from '@/components/Toast';
-import { Button } from '@/components/ui';
+import { Button, QuantityInput } from '@/components/ui';
 import type {
   Item,
   OrderBatchDetail,
@@ -188,16 +188,13 @@ function VariantRowsEditor({
             )}
           />
 
-          <input
-            type="number"
-            min="1"
-            step="1"
+          <QuantityInput
             disabled={isReadOnly}
             value={vRow.qty}
             aria-label={`${qtyAriaPrefix} ${vIdx + 1}`}
             placeholder="Qty"
             onFocus={onFocus}
-            onChange={(e) => onQtyChange(vIdx, e.target.value)}
+            onValueChange={(val) => onQtyChange(vIdx, val)}
             onBlur={onBlur}
             onKeyDown={onKeyDown}
             className={classNames(

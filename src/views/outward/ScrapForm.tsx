@@ -1,6 +1,6 @@
 import React from 'react';
 import { Flame, AlertCircle } from 'lucide-react';
-import { Field, inputClass, Button, ErrorBanner } from '@/components/ui';
+import { Field, inputClass, Button, ErrorBanner, QuantityInput } from '@/components/ui';
 import { SCRAP_REASONS } from '@/lib/supabase';
 import { formatNumber } from '@/lib/utils';
 import {
@@ -87,15 +87,11 @@ export function ScrapForm({
       ) : (
         <Field label={`Quantity Scrapped / Lost (${unitLabel})`} htmlFor="scrap-qty" required>
           <div className="relative">
-            <input
+            <QuantityInput
               id="scrap-qty"
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={activeSourceQty}
               className={`${inputClass} text-base font-black pr-24 ${isOverQty ? 'border-rose-400 ring-2 ring-rose-100 bg-rose-50/40' : ''}`}
               value={scrapQty}
-              onChange={(e) => setScrapQty(e.target.value)}
+              onValueChange={setScrapQty}
               placeholder={`1 to ${formatNumber(activeSourceQty)}`}
               disabled={activeSourceQty === 0 || submitting}
               autoFocus

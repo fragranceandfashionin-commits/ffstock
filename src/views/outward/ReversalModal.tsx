@@ -1,6 +1,6 @@
 import React from 'react';
 import { Undo2, AlertTriangle, CheckCircle } from 'lucide-react';
-import { Modal, Field, inputClass, Button, ErrorBanner } from '@/components/ui';
+import { Modal, Field, inputClass, Button, ErrorBanner, QuantityInput } from '@/components/ui';
 import type { MovementWithRelations, BatchWithRelations } from '@/lib/supabase';
 import type { BatchStock } from '@/lib/types';
 import { formatNumber } from '@/lib/utils';
@@ -138,13 +138,9 @@ export function ReversalModal({
           hint={maxReversible > 0 ? `Max currently reversible: ${formatNumber(maxReversible)} ${unitLabel}` : `No ${unitLabel} currently available in this stage`}
         >
           <div className="relative flex items-center gap-2">
-            <input
-              type="number"
-              inputMode="numeric"
-              min="1"
-              max={maxReversible}
+            <QuantityInput
               value={reversalQty}
-              onChange={(e) => setReversalQty(e.target.value)}
+              onValueChange={setReversalQty}
               placeholder="Enter quantity"
               className={inputClass}
               disabled={isZeroAvailable}

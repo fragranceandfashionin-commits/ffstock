@@ -10,6 +10,7 @@ import {
   ItemCategoryBadge,
   ItemSearchSelect,
   SupplierSearchSelect,
+  QuantityInput,
 } from '@/components/ui';
 import { insertInwardBatch } from '@/lib/queries';
 import { supabase, COMMON_COLORS, type Item, type Supplier, type ComponentStockSummary, type BatchWithRelations } from '@/lib/supabase';
@@ -778,14 +779,12 @@ export function InwardStockModal({
                 required
                 hint="Positive whole number of units"
               >
-                <input
+                <QuantityInput
                   ref={qtyInputRef}
                   id="inward-qty"
-                  type="number"
-                  min={1}
                   className={`${inputClass} font-black text-slate-950 text-base`}
                   value={qtyReceived}
-                  onChange={(e) => setQtyReceived(e.target.value)}
+                  onValueChange={setQtyReceived}
                   placeholder="e.g. 10000"
                   required
                 />
@@ -904,13 +903,11 @@ export function InwardStockModal({
                     </div>
                     <div>
                       <Field label="Cap Intake Qty" htmlFor="inward-cap-qty" hint="Units received">
-                        <input
+                        <QuantityInput
                           id="inward-cap-qty"
-                          type="number"
-                          min={0}
                           className={`${inputClass} text-xs font-bold text-slate-900`}
                           value={capQty}
-                          onChange={(e) => setCapQty(e.target.value)}
+                          onValueChange={setCapQty}
                           placeholder="Matches batch"
                         />
                       </Field>
@@ -941,13 +938,11 @@ export function InwardStockModal({
                     </div>
                     <div>
                       <Field label="Atomizer Intake Qty" htmlFor="inward-atom-qty" hint="Units received">
-                        <input
+                        <QuantityInput
                           id="inward-atom-qty"
-                          type="number"
-                          min={0}
                           className={`${inputClass} text-xs font-bold text-slate-900`}
                           value={atomizerQty}
-                          onChange={(e) => setAtomizerQty(e.target.value)}
+                          onValueChange={setAtomizerQty}
                           placeholder="Matches batch"
                         />
                       </Field>
@@ -978,13 +973,11 @@ export function InwardStockModal({
                     </div>
                     <div>
                       <Field label="Box Intake Qty" htmlFor="inward-box-qty" hint="Units received">
-                        <input
+                        <QuantityInput
                           id="inward-box-qty"
-                          type="number"
-                          min={0}
                           className={`${inputClass} text-xs font-bold text-slate-900`}
                           value={boxQty}
-                          onChange={(e) => setBoxQty(e.target.value)}
+                          onValueChange={setBoxQty}
                           placeholder="Matches batch"
                         />
                       </Field>

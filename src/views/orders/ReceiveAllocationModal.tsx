@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Plus } from 'lucide-react';
-import { Button, CompactSearchSelect, Modal, inputClass, type SearchSelectOption } from '@/components/ui';
+import { Button, CompactSearchSelect, Modal, QuantityInput, inputClass, type SearchSelectOption } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import { fetchUnassignedBottleBatches } from '@/lib/queries';
 import type { InwardBatch, Item, Supplier } from '@/lib/types/database';
@@ -387,14 +387,11 @@ export function ReceiveAllocationModal({
                 {isService ? 'Processed Quantity' : 'Quantity Received'}{' '}
                 <span className="text-rose-500">*</span>
               </label>
-              <input
+              <QuantityInput
                 id="receive-modal-qty"
-                type="number"
-                min={1}
-                step="1"
                 className={`${inputClass} font-mono font-bold`}
                 value={qtyInput}
-                onChange={(e) => setQtyInput(e.target.value)}
+                onValueChange={setQtyInput}
                 onBlur={handleQtyBlur}
                 required
               />

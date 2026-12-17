@@ -6,6 +6,7 @@ import {
   ConfirmModal,
   Field,
   Modal,
+  QuantityInput,
   inputClass,
   type SearchSelectOption,
 } from '@/components/ui';
@@ -256,22 +257,17 @@ export function CreateOrderBatchModal({
 
                   <div>
                     <Field label="Total Units" required>
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
+                      <QuantityInput
                         className={inputClass}
                         placeholder="e.g. 5000"
                         value={item.total_qty}
-                        onChange={(e) =>
+                        onValueChange={(val) =>
                           onBatchItemsChange((prev) =>
                             prev.map((it, i) =>
                               i === idx
                                 ? {
                                     ...it,
-                                    total_qty: e.target.value
-                                      ? parseInt(e.target.value, 10)
-                                      : '',
+                                    total_qty: val ? parseInt(val, 10) : '',
                                   }
                                 : it
                             )

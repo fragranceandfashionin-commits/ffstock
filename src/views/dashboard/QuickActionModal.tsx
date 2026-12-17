@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Zap, Flame, Truck, CheckCircle2, AlertTriangle, AlertCircle } from 'lucide-react';
-import { Modal, Field, Button, ErrorBanner, Badge, ColorChipsInput, PrintingChipsInput } from '@/components/ui';
+import { Modal, Field, Button, ErrorBanner, Badge, ColorChipsInput, PrintingChipsInput, QuantityInput } from '@/components/ui';
 import { ColoringVendorField } from '@/components/ColoringVendorField';
 import { BatchSearchSelect } from '@/components/BatchSearchSelect';
 import type { BatchWithRelations, Stage, Item, Supplier, ComponentStockSummary } from '@/lib/supabase';
@@ -601,12 +601,9 @@ export function QuickActionModal({
                 hint={maxQtyAvailable > 0 ? `Max available in this stage: ${formatNumber(maxQtyAvailable)} units` : undefined}
               >
                 <div className="relative">
-                  <input
-                    type="number"
-                    min="1"
-                    max={maxQtyAvailable}
+                  <QuantityInput
                     value={qty}
-                    onChange={(e) => setQty(e.target.value)}
+                    onValueChange={setQty}
                     placeholder="Enter quantity"
                     className={inputClass}
                     required
@@ -979,12 +976,9 @@ export function QuickActionModal({
                 hint={maxQtyAvailable > 0 ? `Max available: ${formatNumber(maxQtyAvailable)} units` : undefined}
               >
                 <div className="relative">
-                  <input
-                    type="number"
-                    min="1"
-                    max={maxQtyAvailable}
+                  <QuantityInput
                     value={qty}
-                    onChange={(e) => setQty(e.target.value)}
+                    onValueChange={setQty}
                     placeholder="Enter scrap quantity"
                     className={inputClass}
                     required
@@ -1080,12 +1074,9 @@ export function QuickActionModal({
                 hint={maxReadyQtyForDispatch > 0 ? `Max ready for dispatch: ${formatNumber(maxReadyQtyForDispatch)} units` : 'No finished stock in Ready stage'}
               >
                 <div className="relative">
-                  <input
-                    type="number"
-                    min="1"
-                    max={maxReadyQtyForDispatch}
+                  <QuantityInput
                     value={qty}
-                    onChange={(e) => setQty(e.target.value)}
+                    onValueChange={setQty}
                     placeholder="Enter quantity"
                     className={inputClass}
                     required

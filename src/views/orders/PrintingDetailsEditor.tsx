@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Plus, X } from 'lucide-react';
+import { QuantityInput } from '@/components/ui';
 import { COMMON_PRINTING_DESIGNS } from '@/lib/constants';
 import type {
   Item,
@@ -749,16 +750,13 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
                     <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                       Quantity
                     </span>
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
+                    <QuantityInput
                       disabled={isLocked}
                       value={variant.qty}
                       placeholder="Qty"
                       aria-label={`Printing quantity ${bIdx + 1}-${vIdx + 1}`}
                       onFocus={handleFocus}
-                      onChange={(e) => updateVariantField(bIdx, vIdx, 'qty', e.target.value)}
+                      onValueChange={(val) => updateVariantField(bIdx, vIdx, 'qty', val)}
                       onBlur={handleBlur}
                       onKeyDown={handleFieldKeyDown}
                       className={classNames(
@@ -937,16 +935,13 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
                   )}
                 />
 
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
+                <QuantityInput
                   disabled={isLocked}
                   value={variant.qty}
                   placeholder="Qty"
                   aria-label={`Printing quantity ${bIdx + 1}-${vIdx + 1}`}
                   onFocus={handleFocus}
-                  onChange={(e) => updateVariantField(bIdx, vIdx, 'qty', e.target.value)}
+                  onValueChange={(val) => updateVariantField(bIdx, vIdx, 'qty', val)}
                   onBlur={handleBlur}
                   onKeyDown={handleFieldKeyDown}
                   className={classNames(

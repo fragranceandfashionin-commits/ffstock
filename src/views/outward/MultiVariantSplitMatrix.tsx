@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Sparkles, Plus, Trash2, ArrowRight, AlertCircle } from 'lucide-react';
-import { Field, inputClass, Button, ErrorBanner, ColorSelect, PrintingSelect, Badge } from '@/components/ui';
+import { Field, inputClass, Button, ErrorBanner, ColorSelect, PrintingSelect, Badge, QuantityInput } from '@/components/ui';
 import { ColoringVendorField } from '@/components/ColoringVendorField';
 import type { Item, Supplier, ComponentStockSummary } from '@/lib/supabase';
 import type { VariantRow } from './types';
@@ -367,15 +367,10 @@ export function MultiVariantSplitMatrix({
                       Quantity ({unitLabel}) *
                     </label>
                     <div className="relative">
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        max={activeSourceQty}
+                      <QuantityInput
                         className={`${inputClass} font-black text-sm pr-12`}
                         value={row.qty}
-                        onChange={(e) => {
-                          const val = e.target.value;
+                        onValueChange={(val) => {
                           setVariantRows((prev) =>
                             prev.map((r) => (r.id === row.id ? { ...r, qty: val } : r))
                           );
@@ -602,15 +597,10 @@ export function MultiVariantSplitMatrix({
                       Quantity ({unitLabel}) *
                     </label>
                     <div className="relative">
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        max={activeSourceQty}
+                      <QuantityInput
                         className={`${inputClass} font-black text-sm pr-12`}
                         value={row.qty}
-                        onChange={(e) => {
-                          const val = e.target.value;
+                        onValueChange={(val) => {
                           setVariantRows((prev) =>
                             prev.map((r) => (r.id === row.id ? { ...r, qty: val } : r))
                           );
@@ -725,15 +715,10 @@ export function MultiVariantSplitMatrix({
                         Quantity ({unitLabel}) *
                       </label>
                       <div className="relative">
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          min={0}
-                          max={activeSourceQty}
+                        <QuantityInput
                           className={`${inputClass} font-black text-sm pr-12`}
                           value={row.qty}
-                          onChange={(e) => {
-                            const val = e.target.value;
+                          onValueChange={(val) => {
                             setVariantRows((prev) =>
                               prev.map((r) => (r.id === row.id ? { ...r, qty: val } : r))
                             );

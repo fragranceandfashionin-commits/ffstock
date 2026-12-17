@@ -22,6 +22,7 @@ import {
   ErrorBanner,
   ItemCategoryBadge,
   ColorBadge,
+  QuantityInput,
 } from '@/components/ui';
 import {
   allocateStockBetweenBatches,
@@ -411,13 +412,10 @@ export function AllocateModal({
                 }
               >
                 <div className="flex items-center gap-2">
-                  <input
+                  <QuantityInput
                     id="allocate-qty"
-                    type="number"
-                    min="1"
-                    max={sourceAvailableStock}
                     value={allocationQty}
-                    onChange={(e) => setAllocationQty(e.target.value)}
+                    onValueChange={setAllocationQty}
                     placeholder={`e.g. 600 (Max: ${sourceAvailableStock})`}
                     className={`w-full rounded-xl border bg-white px-3.5 py-2.5 text-base font-black text-slate-900 focus:outline-none focus:ring-2 shadow-2xs ${
                       parsedQty > sourceAvailableStock

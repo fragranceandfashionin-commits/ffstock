@@ -1,8 +1,50 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, forwardRef } from 'react';
+import type React from 'react';
 import { Search, X, Maximize2, Camera } from 'lucide-react';
 import { COMMON_COLORS, COMMON_PRINTING_DESIGNS } from '../../lib/constants';
 import { inputClass, colorToCss } from './styles';
 import { Modal } from './Modal';
+
+export interface QuantityInputProps
+  extends Omit<
+    React.InputHTMLAttributes<HTMLInputElement>,
+    'type' | 'inputMode' | 'pattern' | 'min' | 'max' | 'step'
+  > {
+  /** Called with the sanitized digits-only string (empty string when cleared). */
+  onValueChange?: (value: string) => void;
+}
+
+/**
+ * Whole-number quantity input using type="text" + inputMode="numeric".
+ * Avoids native <input type="number"> spin buttons and mouse-wheel scroll mutations
+ * while keeping mobile numeric keypads and smooth modal/page scrolling intact.
+ */
+export const QuantityInput = forwardRef<HTMLInputElement, QuantityInputProps>(
+  function QuantityInput({ onValueChange, onChange, autoComplete = 'off', ...rest }, ref) {
+    const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+      const raw = e.target.value;
+      const sanitized = raw.replace(/\D/g, '');
+      if (raw !== sanitized) {
+        e.target.value = sanitized;
+        e.currentTarget.value = sanitized;
+      }
+      onValueChange?.(sanitized);
+      onChange?.(e);
+    };
+
+    return (
+      <input
+        {...rest}
+        ref={ref}
+        type="text"
+        inputMode="numeric"
+        pattern="[0-9]*"
+        autoComplete={autoComplete}
+        onChange={handleChange}
+      />
+    );
+  }
+);
 
 export function SearchInput({
   value,

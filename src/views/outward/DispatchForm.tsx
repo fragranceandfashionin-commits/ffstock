@@ -1,6 +1,6 @@
 import React from 'react';
 import { Zap, Split, Sparkles, Plus, Trash2, Truck, AlertCircle } from 'lucide-react';
-import { Field, inputClass, Button, ErrorBanner, ColorSelect, PrintingSelect } from '@/components/ui';
+import { Field, inputClass, Button, ErrorBanner, ColorSelect, PrintingSelect, QuantityInput } from '@/components/ui';
 import type { Item, ComponentStockSummary } from '@/lib/supabase';
 import type { VariantRow } from './types';
 import { formatNumber } from '@/lib/utils';
@@ -379,15 +379,10 @@ export function DispatchForm({
                         Dispatch Qty ({unitLabel})
                       </label>
                       <div className="relative">
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          min={0}
-                          max={readyQty}
+                        <QuantityInput
                           className={`${inputClass} font-black text-sm pr-12 border-emerald-300 focus:border-emerald-500`}
                           value={row.qty}
-                          onChange={(e) => {
-                            const val = e.target.value;
+                          onValueChange={(val) => {
                             setVariantRows((prev) =>
                               prev.map((r) => (r.id === row.id ? { ...r, qty: val } : r))
                             );
@@ -453,15 +448,11 @@ export function DispatchForm({
           ) : (
             <Field label={`Dispatch Quantity (${unitLabel})`} htmlFor="disp-qty" required>
               <div className="relative">
-                <input
+                <QuantityInput
                   id="disp-qty"
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={readyQty}
                   className={`${inputClass} text-base font-black pr-24 ${isOverQty ? 'border-rose-400 ring-2 ring-rose-100 bg-rose-50/40' : ''}`}
                   value={dispatchQty}
-                  onChange={(e) => setDispatchQty(e.target.value)}
+                  onValueChange={setDispatchQty}
                   placeholder={`1 to ${formatNumber(readyQty)}`}
                   disabled={readyQty === 0 || submitting}
                 />

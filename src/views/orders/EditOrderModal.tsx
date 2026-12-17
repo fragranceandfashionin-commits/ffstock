@@ -1,5 +1,5 @@
 import { Check, X } from 'lucide-react';
-import { Button, Field, Modal, inputClass } from '@/components/ui';
+import { Button, Field, Modal, QuantityInput, inputClass } from '@/components/ui';
 import type { UnifiedProductionOrder } from '@/lib/types/database';
 import { classNames } from '@/lib/utils';
 import { PRESET_SIZES, commitVariantTokens } from './orderBomUtils';
@@ -78,15 +78,10 @@ export function EditOrderModal({
               </Field>
             </div>
             <Field label="Total Units" required>
-              <input
-                type="number"
-                min="1"
-                step="1"
+              <QuantityInput
                 className={inputClass}
                 value={totalQty}
-                onChange={(e) =>
-                  onTotalQtyChange(e.target.value ? parseInt(e.target.value, 10) : '')
-                }
+                onValueChange={(val) => onTotalQtyChange(val ? parseInt(val, 10) : '')}
                 required
               />
             </Field>
