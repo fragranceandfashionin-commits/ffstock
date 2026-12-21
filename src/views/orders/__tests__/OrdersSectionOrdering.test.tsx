@@ -1004,9 +1004,10 @@ describe('OrdersView — Section Ordering & Order Modals', () => {
       );
     });
 
-    // Collapsed footer toggle lets operator restore a hidden N/A item if needed
-    const naDrawerBtn = screen.getByRole('button', { name: /Not Applicable \(1\)/i });
-    fireEvent.click(naDrawerBtn);
+    // Collapsed top toolbar & footer toggles let operator restore a hidden N/A item if needed
+    const naDrawerButtons = screen.getAllByRole('button', { name: /Not Applicable \(1\)/i });
+    expect(naDrawerButtons).toHaveLength(2);
+    fireEvent.click(naDrawerButtons[0]);
     expect(screen.getByText('Hidden Not Applicable Components (1)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
 

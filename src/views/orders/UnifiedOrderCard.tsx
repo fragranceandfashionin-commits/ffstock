@@ -308,7 +308,9 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
   const isFollowUpReadOnly = !canEditFollowUps || isArchived;
   const isOrderOverdue = !isArchived && Boolean(order.due_date && order.due_date < effectiveToday);
 
-  const [showNotApplicableDrawer, setShowNotApplicableDrawer] = useState(false);
+  const [notApplicableDrawerSlot, setNotApplicableDrawerSlot] = useState<'top' | 'bottom' | null>(
+    null
+  );
 
   const allocations = order.material_allocations;
   const applicableAllocations = useMemo(
@@ -447,6 +449,43 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
       }
     },
     [isExpanded, matchedContext?.suggestedSectionId, onToggleExpand, order.id, updateUiState]
+  );
+
+  const notApplicableDrawer = (
+    <div className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-bold text-slate-700">
+          Hidden Not Applicable Components ({notApplicableAllocations.length})
+        </span>
+        <button
+          type="button"
+          onClick={() => setNotApplicableDrawerSlot(null)}
+          className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+        >
+          Hide
+        </button>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {notApplicableAllocations.map((naAlloc) => (
+          <div
+            key={naAlloc.id}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px]"
+          >
+            <span className="font-semibold text-slate-700">{naAlloc.component_name}</span>
+            {!isOrderReadOnly && onRestoreNotApplicable && (
+              <button
+                type="button"
+                onClick={() => void onRestoreNotApplicable(naAlloc, order)}
+                className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Restore
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
   );
 
   return (
@@ -1017,6 +1056,21 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
                     Collapse Done ({completedSectionsCount})
                   </button>
                 )}
+
+                {!isArchived && notApplicableAllocations.length > 0 && (
+                  <button
+                    type="button"
+                    aria-expanded={notApplicableDrawerSlot === 'top'}
+                    onClick={() =>
+                      setNotApplicableDrawerSlot((prev) => (prev === 'top' ? null : 'top'))
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
+                    title="Inspect or restore components marked Not Applicable"
+                  >
+                    <Ban className="h-3 w-3 text-slate-400" />
+                    <span>Not Applicable ({notApplicableAllocations.length})</span>
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-1 text-xs">
@@ -1096,6 +1150,8 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
               })}
             </div>
           </div>
+
+          {!isArchived && notApplicableDrawerSlot === 'top' && notApplicableAllocations.length > 0 && notApplicableDrawer}
 
           {/* 6 Contextual Component Sections */}
           {visibleSections.length === 0 ? (
@@ -1227,42 +1283,7 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
           )}
 
           {/* Optional Collapsed Drawer to Restore N/A Components (active orders only) */}
-          {!isArchived && showNotApplicableDrawer && notApplicableAllocations.length > 0 && (
-            <div className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-slate-700">
-                  Hidden Not Applicable Components ({notApplicableAllocations.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowNotApplicableDrawer(false)}
-                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-                >
-                  Hide
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {notApplicableAllocations.map((naAlloc) => (
-                  <div
-                    key={naAlloc.id}
-                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px]"
-                  >
-                    <span className="font-semibold text-slate-700">{naAlloc.component_name}</span>
-                    {!isOrderReadOnly && onRestoreNotApplicable && (
-                      <button
-                        type="button"
-                        onClick={() => void onRestoreNotApplicable(naAlloc, order)}
-                        className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        Restore
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {!isArchived && notApplicableDrawerSlot === 'bottom' && notApplicableAllocations.length > 0 && notApplicableDrawer}
 
           {/* Compact Order Card Footer for Quick Collapse on Tall Orders */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 text-[11px] text-slate-500">
@@ -1273,8 +1294,10 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
               {!isArchived && notApplicableAllocations.length > 0 && (
                 <button
                   type="button"
-                  aria-expanded={showNotApplicableDrawer}
-                  onClick={() => setShowNotApplicableDrawer((prev) => !prev)}
+                  aria-expanded={notApplicableDrawerSlot === 'bottom'}
+                  onClick={() =>
+                    setNotApplicableDrawerSlot((prev) => (prev === 'bottom' ? null : 'bottom'))
+                  }
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
                   title="Inspect or restore components marked Not Applicable"
                 >
