@@ -643,4 +643,56 @@ describe('vendor-portal query functions', () => {
       expect(deleteChain.eq).toHaveBeenCalledWith('id', 'bd-1');
     });
   });
+
+  describe('setAllocationNotApplicable', () => {
+    it('invokes set_allocation_not_applicable_rpc for marking and restoring', async () => {
+      mockRpc
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            allocation_id: 'alloc-coat',
+            status: 'not_applicable',
+            order_status: 'planning',
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            allocation_id: 'alloc-coat',
+            status: 'pending',
+            order_status: 'planning',
+          },
+          error: null,
+        });
+
+      const marked = await vendorPortal.setAllocationNotApplicable('alloc-coat', true);
+      expect(supabase.rpc).toHaveBeenCalledWith('set_allocation_not_applicable_rpc', {
+        p_allocation_id: 'alloc-coat',
+        p_not_applicable: true,
+      });
+      expect(marked.status).toBe('not_applicable');
+
+      const restored = await vendorPortal.setAllocationNotApplicable('alloc-coat', false);
+      expect(supabase.rpc).toHaveBeenCalledWith('set_allocation_not_applicable_rpc', {
+        p_allocation_id: 'alloc-coat',
+        p_not_applicable: false,
+      });
+      expect(restored.status).toBe('pending');
+    });
+
+    it('surfaces clear migration message when set_allocation_not_applicable_rpc is missing', async () => {
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: 'PGRST202',
+          message: 'Could not find the function public.set_allocation_not_applicable_rpc',
+        },
+      });
+
+      await expect(vendorPortal.setAllocationNotApplicable('alloc-coat', true)).rejects.toThrow(
+        '20261212000000_add_not_applicable_to_allocations.sql'
+      );
+    });
+  });
 });

@@ -1783,7 +1783,7 @@ CREATE TABLE IF NOT EXISTS material_allocations (
   vendor_id uuid REFERENCES suppliers(id) ON DELETE SET NULL,
   stock_item_id uuid REFERENCES items(id) ON DELETE SET NULL,
   timeline date,
-  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'received')),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'received', 'not_applicable')),
   received_at timestamptz,
   remarks text,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -2983,7 +2983,8 @@ ALTER TABLE public.material_allocations
   ADD COLUMN IF NOT EXISTS inward_batch_id uuid REFERENCES public.inward_batches(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS receipt_id uuid REFERENCES public.item_stock_receipts(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS location text DEFAULT 'Raw Stock Bay A',
-  ADD COLUMN IF NOT EXISTS printing_details jsonb NOT NULL DEFAULT '[]'::jsonb;
+  ADD COLUMN IF NOT EXISTS printing_details jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
 DO $$
 BEGIN
@@ -3313,6 +3314,7 @@ BEGIN
     AND NEW.received_at IS NOT DISTINCT FROM OLD.received_at
     AND NEW.remarks IS NOT DISTINCT FROM OLD.remarks
     AND NEW.created_at = OLD.created_at
+    AND NEW.updated_at IS NOT DISTINCT FROM OLD.updated_at
     AND NEW.qty = OLD.qty
     AND NEW.qty_received IS NOT DISTINCT FROM OLD.qty_received
     AND NEW.location IS NOT DISTINCT FROM OLD.location
@@ -3366,6 +3368,29 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
+  IF OLD.status = 'received' AND NEW.status = 'not_applicable' THEN
+    RAISE EXCEPTION 'Cannot mark received allocation % as not applicable: revert to pending first.',
+      OLD.id
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF OLD.status = 'not_applicable' AND NEW.status = 'received' THEN
+    RAISE EXCEPTION 'Cannot mark not-applicable allocation % as received: restore to pending first.',
+      OLD.id
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.status = 'not_applicable' AND (
+    NEW.inward_batch_id IS NOT NULL
+    OR NEW.receipt_id IS NOT NULL
+    OR NEW.received_at IS NOT NULL
+    OR NEW.qty_received IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'Not-applicable allocation % cannot retain receipt or batch links.',
+      OLD.id
+      USING ERRCODE = '42501';
+  END IF;
+
   v_is_direct_client_call := (
     auth.uid() IS NOT NULL
     OR COALESCE(auth.role(), '') IN ('authenticated', 'anon')
@@ -3409,6 +3434,7 @@ BEGIN
     END IF;
   END IF;
 
+  NEW.updated_at := NOW();
   RETURN NEW;
 END;
 $$;
@@ -3529,7 +3555,7 @@ BEGIN
     INSERT INTO public.material_allocations (
       order_id, component_name, sort_order, source, description, printing_details, vendor_id, stock_item_id, timeline, status, remarks, qty
     ) VALUES (
-      v_new_order.id, v_alloc.component_name, v_alloc.sort_order, v_alloc.source, v_alloc.description, COALESCE(v_alloc.printing_details, '[]'::jsonb), v_alloc.vendor_id, v_alloc.stock_item_id, NULL, 'pending', v_alloc.remarks, COALESCE(NULLIF(v_alloc.qty, 0), NULLIF(v_source.total_qty, 0), 1)
+      v_new_order.id, v_alloc.component_name, v_alloc.sort_order, v_alloc.source, v_alloc.description, COALESCE(v_alloc.printing_details, '[]'::jsonb), v_alloc.vendor_id, v_alloc.stock_item_id, NULL, CASE WHEN v_alloc.status = 'not_applicable' THEN 'not_applicable' ELSE 'pending' END, v_alloc.remarks, COALESCE(NULLIF(v_alloc.qty, 0), NULLIF(v_source.total_qty, 0), 1)
     );
   END LOOP;
 
@@ -3713,6 +3739,7 @@ DECLARE
   v_atomizer_id uuid;
   v_box_id uuid;
   v_is_direct_client_call boolean;
+  v_updated_at timestamptz;
 BEGIN
   v_is_direct_client_call := (
     pg_trigger_depth() = 0
@@ -3742,9 +3769,15 @@ BEGIN
     END IF;
   END IF;
 
-  SELECT * INTO v_order FROM public.production_orders WHERE id = v_alloc.order_id;
+  SELECT * INTO v_order FROM public.production_orders WHERE id = v_alloc.order_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Associated production order % not found', v_alloc.order_id;
+  END IF;
+
+  IF v_alloc.status = 'not_applicable' THEN
+    RAISE EXCEPTION 'Cannot receive "%" because it is marked Not Applicable. Restore it to pending first.',
+      v_alloc.component_name
+      USING ERRCODE = '42501';
   END IF;
 
   IF v_alloc.status = 'received' THEN
@@ -3759,6 +3792,7 @@ BEGIN
       'inward_batch_id', v_alloc.inward_batch_id,
       'batch_no', v_generated_batch_no,
       'receipt_id', v_alloc.receipt_id,
+      'updated_at', v_alloc.updated_at,
       'order_status', v_order.status
     );
   END IF;
@@ -3865,6 +3899,13 @@ BEGIN
 
         IF v_locked_batch.item_id <> v_target_item_id THEN
           RAISE EXCEPTION 'Selected batch "%" belongs to a different SKU than the selected Glass Bottle SKU.',
+            v_locked_batch.batch_no;
+        END IF;
+
+        IF EXISTS (SELECT 1 FROM public.stage_movements WHERE batch_id = v_inward_batch_id)
+           OR EXISTS (SELECT 1 FROM public.dispatches WHERE batch_id = v_inward_batch_id)
+           OR EXISTS (SELECT 1 FROM public.batch_allocations WHERE source_batch_id = v_inward_batch_id OR destination_batch_id = v_inward_batch_id) THEN
+          RAISE EXCEPTION 'Batch "%" already has factory floor movements, dispatches, or inter-batch allocations and cannot be reassigned cleanly.',
             v_locked_batch.batch_no;
         END IF;
 
@@ -4000,7 +4041,8 @@ BEGIN
     inward_batch_id = v_inward_batch_id,
     receipt_id = v_receipt_id,
     location = v_effective_location
-  WHERE id = v_alloc.id;
+  WHERE id = v_alloc.id
+  RETURNING updated_at INTO v_updated_at;
 
   SELECT (COUNT(*) = 0) INTO v_all_received
   FROM public.material_allocations
@@ -4023,6 +4065,7 @@ BEGIN
     'batch_no', v_generated_batch_no,
     'receipt_id', v_receipt_id,
     'stock_warning', v_stock_warning,
+    'updated_at', v_updated_at,
     'order_status', CASE WHEN v_all_received AND v_order.status = 'planning' THEN 'in_progress' ELSE v_order.status END
   );
 END;
@@ -4047,6 +4090,7 @@ DECLARE
   v_batch_created_by_alloc boolean := false;
   v_other_order_alloc_uses_batch boolean := false;
   v_is_direct_client_call boolean;
+  v_updated_at timestamptz;
 BEGIN
   v_is_direct_client_call := (
     pg_trigger_depth() = 0
@@ -4067,9 +4111,15 @@ BEGIN
     RAISE EXCEPTION 'Allocation record % not found', p_allocation_id;
   END IF;
 
-  SELECT * INTO v_order FROM public.production_orders WHERE id = v_alloc.order_id;
+  SELECT * INTO v_order FROM public.production_orders WHERE id = v_alloc.order_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Associated production order % not found', v_alloc.order_id;
+  END IF;
+
+  IF v_alloc.status = 'not_applicable' THEN
+    RAISE EXCEPTION 'Cannot revert "%" because it is marked Not Applicable. Restore it to pending first.',
+      v_alloc.component_name
+      USING ERRCODE = '42501';
   END IF;
 
   IF v_alloc.status = 'pending' THEN
@@ -4077,6 +4127,7 @@ BEGIN
       'success', true,
       'allocation_id', v_alloc.id,
       'status', 'pending',
+      'updated_at', v_alloc.updated_at,
       'order_status', v_order.status,
       'message', 'Allocation is already pending'
     );
@@ -4091,7 +4142,7 @@ BEGIN
   v_receipt_to_delete := v_alloc.receipt_id;
 
   IF v_batch_id_ref IS NOT NULL THEN
-    SELECT batch_no INTO v_batch_no FROM public.inward_batches WHERE id = v_batch_id_ref;
+    SELECT batch_no INTO v_batch_no FROM public.inward_batches WHERE id = v_batch_id_ref FOR UPDATE;
     SELECT COUNT(*) INTO v_movement_count FROM public.stage_movements WHERE batch_id = v_batch_id_ref;
     SELECT COUNT(*) INTO v_dispatch_count FROM public.dispatches WHERE batch_id = v_batch_id_ref;
     SELECT COUNT(*) INTO v_alloc_history_count FROM public.batch_allocations WHERE source_batch_id = v_batch_id_ref OR destination_batch_id = v_batch_id_ref;
@@ -4142,7 +4193,8 @@ BEGIN
     qty_received = NULL,
     inward_batch_id = NULL,
     receipt_id = NULL
-  WHERE id = v_alloc.id;
+  WHERE id = v_alloc.id
+  RETURNING updated_at INTO v_updated_at;
 
   IF v_batch_to_delete IS NOT NULL THEN
     DELETE FROM public.inward_batches WHERE id = v_batch_to_delete;
@@ -4234,6 +4286,7 @@ BEGIN
     'success', true,
     'allocation_id', v_alloc.id,
     'status', 'pending',
+    'updated_at', v_updated_at,
     'order_status', CASE WHEN NOT v_has_active_batches AND v_has_pending_allocs AND v_order.status = 'in_progress' THEN 'planning' ELSE v_order.status END
   );
 END;
@@ -4397,7 +4450,7 @@ BEGIN
 
   v_should_be_in_progress := (
     (
-      EXISTS (SELECT 1 FROM public.material_allocations WHERE order_id = p_order_id)
+      EXISTS (SELECT 1 FROM public.material_allocations WHERE order_id = p_order_id AND status = 'received')
       AND NOT EXISTS (
         SELECT 1 FROM public.material_allocations
         WHERE order_id = p_order_id AND status = 'pending'
@@ -4439,8 +4492,166 @@ GRANT EXECUTE ON FUNCTION public.batch_receive_material_allocations_rpc(uuid[], 
 REVOKE ALL ON FUNCTION public.batch_revert_material_allocations_rpc(uuid[]) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.batch_revert_material_allocations_rpc(uuid[]) TO authenticated;
 
+CREATE OR REPLACE FUNCTION public.set_allocation_not_applicable_rpc(
+  p_allocation_id uuid,
+  p_not_applicable boolean DEFAULT true
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_alloc public.material_allocations;
+  v_order public.production_orders;
+  v_is_direct_client_call boolean;
+  v_next_status text;
+  v_updated_at timestamptz;
+  v_has_pending boolean := false;
+  v_has_received boolean := false;
+  v_has_active_batches boolean := false;
+  v_next_order_status text;
+BEGIN
+  v_is_direct_client_call := (
+    pg_trigger_depth() = 0
+    AND (
+      auth.uid() IS NOT NULL
+      OR COALESCE(auth.role(), '') IN ('authenticated', 'anon')
+      OR session_user NOT IN ('postgres', 'supabase_admin')
+    )
+  );
+
+  IF v_is_direct_client_call AND NOT public.is_follow_up_editor() THEN
+    RAISE EXCEPTION 'Permission denied: active admin or vendor_manager role required to update component applicability'
+      USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_alloc
+  FROM public.material_allocations
+  WHERE id = p_allocation_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Material allocation record % not found', p_allocation_id;
+  END IF;
+
+  SELECT * INTO v_order
+  FROM public.production_orders
+  WHERE id = v_alloc.order_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Associated production order % not found', v_alloc.order_id;
+  END IF;
+
+  IF v_order.status IN ('completed', 'cancelled') THEN
+    RAISE EXCEPTION 'Cannot modify allocations for Order % because it is already %.',
+      v_order.order_no, v_order.status
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_next_order_status := v_order.status;
+
+  IF COALESCE(p_not_applicable, true) THEN
+    IF v_alloc.status = 'received' OR v_alloc.inward_batch_id IS NOT NULL OR v_alloc.receipt_id IS NOT NULL THEN
+      RAISE EXCEPTION 'Cannot mark "%" as Not Applicable because it is already received. Revert it to pending first.',
+        v_alloc.component_name
+        USING ERRCODE = '42501';
+    END IF;
+
+    IF v_alloc.status = 'not_applicable' THEN
+      RETURN jsonb_build_object(
+        'success', true,
+        'allocation_id', v_alloc.id,
+        'status', v_alloc.status,
+        'updated_at', v_alloc.updated_at,
+        'order_status', v_order.status
+      );
+    END IF;
+
+    v_next_status := 'not_applicable';
+
+    UPDATE public.material_allocations
+    SET
+      status = 'not_applicable',
+      received_at = NULL,
+      qty_received = NULL
+    WHERE id = v_alloc.id
+    RETURNING updated_at INTO v_updated_at;
+
+    IF v_order.status = 'planning' THEN
+      SELECT
+        EXISTS (SELECT 1 FROM public.material_allocations WHERE order_id = v_order.id AND status = 'pending'),
+        EXISTS (SELECT 1 FROM public.material_allocations WHERE order_id = v_order.id AND status = 'received')
+      INTO v_has_pending, v_has_received;
+
+      SELECT EXISTS (
+        SELECT 1 FROM public.inward_batches ib
+        JOIN public.stage_movements sm ON sm.batch_id = ib.id
+        WHERE ib.order_id = v_order.id
+      ) INTO v_has_active_batches;
+
+      IF NOT v_has_pending AND (v_has_received OR v_has_active_batches) THEN
+        UPDATE public.production_orders
+        SET status = 'in_progress'
+        WHERE id = v_order.id;
+        v_next_order_status := 'in_progress';
+      END IF;
+    END IF;
+  ELSE
+    IF v_alloc.status = 'received' THEN
+      RAISE EXCEPTION 'Cannot restore received allocation "%" via Not Applicable toggle.',
+        v_alloc.component_name
+        USING ERRCODE = '42501';
+    END IF;
+
+    IF v_alloc.status = 'pending' THEN
+      RETURN jsonb_build_object(
+        'success', true,
+        'allocation_id', v_alloc.id,
+        'status', v_alloc.status,
+        'updated_at', v_alloc.updated_at,
+        'order_status', v_order.status
+      );
+    END IF;
+
+    v_next_status := 'pending';
+
+    UPDATE public.material_allocations
+    SET status = 'pending'
+    WHERE id = v_alloc.id
+    RETURNING updated_at INTO v_updated_at;
+
+    IF v_order.status = 'in_progress' THEN
+      SELECT EXISTS (
+        SELECT 1 FROM public.inward_batches ib
+        JOIN public.stage_movements sm ON sm.batch_id = ib.id
+        WHERE ib.order_id = v_order.id
+      ) INTO v_has_active_batches;
+
+      IF NOT v_has_active_batches THEN
+        UPDATE public.production_orders
+        SET status = 'planning'
+        WHERE id = v_order.id;
+        v_next_order_status := 'planning';
+      END IF;
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'allocation_id', v_alloc.id,
+    'status', v_next_status,
+    'updated_at', v_updated_at,
+    'order_status', v_next_order_status
+  );
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public.reopen_production_order_rpc(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.reopen_production_order_rpc(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.set_allocation_not_applicable_rpc(uuid, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_allocation_not_applicable_rpc(uuid, boolean) TO authenticated;
 
 -- ============================================================
 -- PART 32: Orders RBAC, Stock Lock, Stage Trigger & RLS Hardening

@@ -485,6 +485,38 @@ export async function revertAllocationToPending(id: string): Promise<{
   return data;
 }
 
+export async function setAllocationNotApplicable(
+  id: string,
+  notApplicable = true
+): Promise<{
+  success: boolean;
+  allocation_id: string;
+  status: 'pending' | 'not_applicable';
+  order_status?: string;
+  updated_at?: string;
+}> {
+  const { data, error } = await supabase.rpc('set_allocation_not_applicable_rpc', {
+    p_allocation_id: id,
+    p_not_applicable: notApplicable,
+  });
+  if (error) {
+    const errObj = error as { code?: unknown; message?: unknown };
+    const code = typeof errObj.code === 'string' ? errObj.code : '';
+    const msg = typeof errObj.message === 'string' ? errObj.message : '';
+    if (
+      code === 'PGRST202' ||
+      code === '42883' ||
+      msg.includes('set_allocation_not_applicable_rpc')
+    ) {
+      throw new Error(
+        'Database migration 20261212000000_add_not_applicable_to_allocations.sql is required before marking components Not Applicable.'
+      );
+    }
+    throw error;
+  }
+  return data;
+}
+
 export async function batchMarkAllocationsReceived(
   allocationIds: string[],
   location?: string,

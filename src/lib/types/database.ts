@@ -69,7 +69,7 @@ export type MaterialAllocation = {
   vendor_id: string | null;
   stock_item_id: string | null;
   timeline: string | null;
-  status: 'pending' | 'received';
+  status: 'pending' | 'received' | 'not_applicable';
   received_at: string | null;
   remarks: string | null;
   created_at: string;
