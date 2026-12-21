@@ -48,7 +48,11 @@ import {
   matchesPrintingDetailsQuery,
   sortAllocations,
 } from './orders/orderBomUtils';
-import { sortBatchDetails } from './orders/orderContextualSections';
+import {
+  BATCH_VARIANTS_NAME_LABEL,
+  formatBatchVariantsName,
+  sortBatchDetails,
+} from './orders/orderContextualSections';
 
 export type OrderHistoryViewProps = {
   initialClientId?: string;
@@ -891,7 +895,10 @@ export function OrderHistoryView({
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-slate-600">
-                                  Party: <strong className="text-slate-800">{bd.party_name || order.client?.name || '-'}</strong>
+                                  {BATCH_VARIANTS_NAME_LABEL}:{' '}
+                                  <strong className="text-slate-800">
+                                    {formatBatchVariantsName(bd, '-')}
+                                  </strong>
                                 </div>
                                 <div className="flex flex-wrap gap-1 pt-0.5">
                                   {(bd.variants ?? []).map((v, vIdx) => (
@@ -1089,7 +1096,7 @@ export function OrderHistoryView({
                   <tr className="bg-slate-200 text-slate-900 font-bold border-b border-slate-300">
                     <th className="p-2 border-r border-slate-300 w-10 text-center">#</th>
                     <th className="p-2 border-r border-slate-300">Fragrance</th>
-                    <th className="p-2 border-r border-slate-300">Party Name</th>
+                    <th className="p-2 border-r border-slate-300">{BATCH_VARIANTS_NAME_LABEL}</th>
                     <th className="p-2 border-r border-slate-300">Variants &amp; Quantities</th>
                     <th className="p-2 w-24 text-center">Total Qty</th>
                   </tr>
@@ -1100,7 +1107,7 @@ export function OrderHistoryView({
                       <td className="p-2 border-r border-slate-200 text-center font-mono">{idx + 1}</td>
                       <td className="p-2 border-r border-slate-200 font-semibold">{bd.fragrance_name}</td>
                       <td className="p-2 border-r border-slate-200">
-                        {bd.party_name || printOrder.client?.name || '-'}
+                        {formatBatchVariantsName(bd, '-')}
                       </td>
                       <td className="p-2 border-r border-slate-200 font-mono text-[11px]">
                         {(bd.variants ?? [])

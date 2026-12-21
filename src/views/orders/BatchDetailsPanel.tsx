@@ -11,7 +11,7 @@ import type {
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { classNames, formatDate, getErrorMessage } from '@/lib/utils';
 import { PRESET_SIZES } from './orderBomUtils';
-import { sortBatchDetails } from './orderContextualSections';
+import { BATCH_VARIANTS_NAME_LABEL, sortBatchDetails } from './orderContextualSections';
 import { downloadBatchDetailsExcel } from './orderExcelExports';
 
 export type BatchDetailsPanelProps = {
@@ -594,8 +594,8 @@ const PersistedBatchRow = memo(function PersistedBatchRow({
       maxLength={120}
       disabled={isReadOnly}
       value={draftParty}
-      aria-label={`Party name for ${row.fragrance_name}`}
-      placeholder="Client / party / sub-brand"
+      aria-label={`Variants name for ${row.fragrance_name}`}
+      placeholder="Enter variant name (e.g. Amber Reserve)"
       onFocus={() => {
         focusedFieldRef.current = 'party';
       }}
@@ -775,7 +775,7 @@ const PersistedBatchRow = memo(function PersistedBatchRow({
               htmlFor={`bd-party-${row.id}`}
               className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1"
             >
-              Party Name
+              {BATCH_VARIANTS_NAME_LABEL}
             </label>
             {partyInput}
           </div>
@@ -922,7 +922,7 @@ export function BatchDetailsPanel({
       {
         tempId: makeDraftVariantKey(),
         fragrance_name: '',
-        party_name: order.client?.name ?? '',
+        party_name: '',
         variants: [{ key: makeDraftVariantKey(), variant: defaultVariant, qty: '' }],
         error: null,
         saving: false,
@@ -953,7 +953,7 @@ export function BatchDetailsPanel({
     if (trimmedParty.length > 120) {
       setDrafts((prev) =>
         prev.map((d) =>
-          d.tempId === tempId ? { ...d, error: 'Party name cannot exceed 120 characters.' } : d
+          d.tempId === tempId ? { ...d, error: 'Variants name cannot exceed 120 characters.' } : d
         )
       );
       return;
@@ -1157,7 +1157,7 @@ export function BatchDetailsPanel({
       {!hasEntries && (
         <div className="rounded-xl border border-dashed border-indigo-200 bg-white/80 px-3 py-2.5 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
           <span>
-            No fragrance batch details recorded yet. Add fragrances, party names, and variant
+            No fragrance batch details recorded yet. Add fragrances, variants names, and variant
             quantity breakdowns.
           </span>
         </div>
@@ -1171,7 +1171,7 @@ export function BatchDetailsPanel({
               <tr className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200 text-[11px]">
                 <th className="py-1.5 px-2 w-[4%] text-center text-slate-400">#</th>
                 <th className="py-1.5 px-2 w-[20%]">Fragrance</th>
-                <th className="py-1.5 px-2 w-[16%]">Party Name</th>
+                <th className="py-1.5 px-2 w-[16%]">{BATCH_VARIANTS_NAME_LABEL}</th>
                 <th className="py-1.5 px-2 w-[34%]">Qty &amp; Variants</th>
                 <th className="py-1.5 px-2 w-[9%] text-right">Subtotal</th>
                 <th className="py-1.5 px-2 w-[17%] text-right">Actions</th>
@@ -1242,8 +1242,12 @@ export function BatchDetailsPanel({
                         type="text"
                         maxLength={120}
                         value={draft.party_name}
-                        aria-label={dIdx === 0 ? 'Party Name' : `Party Name #${dIdx + 1}`}
-                        placeholder="Client / party / sub-brand"
+                        aria-label={
+                          dIdx === 0
+                            ? BATCH_VARIANTS_NAME_LABEL
+                            : `${BATCH_VARIANTS_NAME_LABEL} #${dIdx + 1}`
+                        }
+                        placeholder="Enter variant name (e.g. Amber Reserve)"
                         onChange={(e) => {
                           const val = e.target.value;
                           updateDraftField(draft.tempId, (d) => ({
@@ -1390,14 +1394,14 @@ export function BatchDetailsPanel({
                       htmlFor={`draft-party-${draft.tempId}`}
                       className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1"
                     >
-                      Party Name
+                      {BATCH_VARIANTS_NAME_LABEL}
                     </label>
                     <input
                       id={`draft-party-${draft.tempId}`}
                       type="text"
                       maxLength={120}
                       value={draft.party_name}
-                      placeholder="Client / party / sub-brand name"
+                      placeholder="Enter variant name (e.g. Amber Reserve)"
                       onChange={(e) => {
                         const val = e.target.value;
                         updateDraftField(draft.tempId, (d) => ({

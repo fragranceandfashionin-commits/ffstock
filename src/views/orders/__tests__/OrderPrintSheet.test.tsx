@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { OrderPrintSheet } from '../OrderPrintSheet';
 import type {
   Item,
@@ -141,6 +141,7 @@ describe('OrderPrintSheet', () => {
     expect(screen.getByText('PO-2026-055')).toBeInTheDocument();
     expect(screen.getByText(/Order Date:/i)).toBeInTheDocument();
     expect(screen.getByText('Royal Oud Oil')).toBeInTheDocument();
+    expect(screen.getByText('Variants Name')).toBeInTheDocument();
     expect(screen.getByText('100ml: 1,000')).toBeInTheDocument();
     expect(screen.queryByText('Cap Status')).not.toBeInTheDocument();
     expect(screen.queryByText('Sticker Order Status')).not.toBeInTheDocument();
@@ -251,5 +252,43 @@ describe('OrderPrintSheet', () => {
     expect(headerBar).toHaveClass('break-inside-avoid');
     expect(outerSection).not.toHaveClass('break-inside-avoid');
     expect(container.querySelector('[data-print-sheet]')).toBeInTheDocument();
+  });
+
+  it('renders Variants Name without falling back to order client name when party_name is null', () => {
+    const order = makeOrder();
+    order.batch_details = [
+      {
+        ...order.batch_details![0],
+        party_name: null,
+      },
+    ];
+
+    const { rerender } = render(
+      <OrderPrintSheet
+        printJob={{ mode: 'combined', order }}
+        suppliers={SUPPLIERS}
+        items={ITEMS}
+      />
+    );
+
+    const checkBatchTable = () => {
+      const header = screen.getByRole('columnheader', { name: 'Variants Name' });
+      const table = header.closest('table')!;
+      expect(within(table).getByText('Royal Oud Oil')).toBeInTheDocument();
+      expect(within(table).getByText('-')).toBeInTheDocument();
+      expect(within(table).queryByText('Aurora Perfumes')).not.toBeInTheDocument();
+    };
+
+    checkBatchTable();
+
+    rerender(
+      <OrderPrintSheet
+        printJob={{ mode: 'job_card', order }}
+        suppliers={SUPPLIERS}
+        items={ITEMS}
+      />
+    );
+
+    checkBatchTable();
   });
 });

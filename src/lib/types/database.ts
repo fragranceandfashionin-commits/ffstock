@@ -328,6 +328,7 @@ export type OrderBatchDetail = {
   order_id: string;
   sort_order: number;
   fragrance_name: string;
+  /** Stored in DB as `party_name` for backward compatibility; displayed in UI/exports as "Variants Name". */
   party_name: string | null;
   variants: OrderBatchDetailVariant[];
   total_qty: number;

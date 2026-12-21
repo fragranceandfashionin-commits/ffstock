@@ -12,6 +12,8 @@ import {
   sumPrintingDetailsQty,
 } from './orderBomUtils';
 import {
+  BATCH_VARIANTS_NAME_LABEL,
+  formatBatchVariantsName,
   resolveSectionForAllocation,
   sortBatchDetails,
   type ContextualSectionId,
@@ -320,7 +322,7 @@ export function buildBatchDetailsWorkbook(
   const headerRow: Row = [
     strCell('#', { ...HEADER_STYLE, align: 'center' }),
     strCell('Fragrance', HEADER_STYLE),
-    strCell('Party Name', HEADER_STYLE),
+    strCell(BATCH_VARIANTS_NAME_LABEL, HEADER_STYLE),
     strCell('Variant / Size', HEADER_STYLE),
     strCell('Qty', { ...HEADER_STYLE, align: 'right' }),
     strCell('Fragrance Subtotal', { ...HEADER_STYLE, align: 'right' }),
@@ -343,7 +345,7 @@ export function buildBatchDetailsWorkbook(
   } else {
     sortedRows.forEach((bd, bdIdx) => {
       const fragranceTotal = perRowTotals[bdIdx];
-      const partyName = bd.party_name?.trim() || order.client?.name?.trim() || '';
+      const variantsName = formatBatchVariantsName(bd);
       const hasAudit = Boolean(bd.updated_by || bd.updated_by_user_id);
       const updatedBy = hasAudit ? (bd.updated_by?.trim() || '') : '';
       const updatedAt = hasAudit ? formatExcelTimestamp(bd.updated_at) : '';
@@ -353,7 +355,7 @@ export function buildBatchDetailsWorkbook(
         dataRows.push([
           numCell(bdIdx + 1, { align: 'center' }),
           strCell(bd.fragrance_name),
-          strCell(partyName),
+          strCell(variantsName),
           strCell('—'),
           numCell(fragranceTotal),
           numCell(fragranceTotal, { fontWeight: 'bold' }),
@@ -368,7 +370,7 @@ export function buildBatchDetailsWorkbook(
         dataRows.push([
           numCell(bdIdx + 1, { align: 'center' }),
           strCell(bd.fragrance_name),
-          strCell(partyName),
+          strCell(variantsName),
           strCell(v.variant),
           numCell(vQty),
           vIdx === 0 ? numCell(fragranceTotal, { fontWeight: 'bold' }) : null,

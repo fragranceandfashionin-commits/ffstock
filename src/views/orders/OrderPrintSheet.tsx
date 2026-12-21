@@ -12,6 +12,8 @@ import {
   normalizePrintingDetails,
 } from './orderBomUtils';
 import {
+  BATCH_VARIANTS_NAME_LABEL,
+  formatBatchVariantsName,
   groupOrderIntoContextualSections,
   sortBatchDetails,
 } from './orderContextualSections';
@@ -132,10 +134,7 @@ function renderPrintBomTable(
   );
 }
 
-function renderPrintBatchDetailsBlock(
-  batchDetails: OrderBatchDetail[],
-  fallbackPartyName: string | null | undefined
-) {
+function renderPrintBatchDetailsBlock(batchDetails: OrderBatchDetail[]) {
   return (
     <div className="border border-slate-300 rounded overflow-hidden print:overflow-visible">
       <div className="bg-slate-100 px-2.5 py-1.5 border-b border-slate-300 text-[11px] font-bold uppercase tracking-wider text-slate-800 flex justify-between break-after-avoid">
@@ -153,7 +152,7 @@ function renderPrintBatchDetailsBlock(
             <tr className="bg-slate-50 border-b border-slate-200 font-bold uppercase text-[10px] text-slate-700">
               <th className="p-2 border-r border-slate-200 w-8 text-center">#</th>
               <th className="p-2 border-r border-slate-200">Fragrance</th>
-              <th className="p-2 border-r border-slate-200">Party Name</th>
+              <th className="p-2 border-r border-slate-200">{BATCH_VARIANTS_NAME_LABEL}</th>
               <th className="p-2 border-r border-slate-200">Variants &amp; Quantities</th>
               <th className="p-2 w-24 text-center">Total Qty</th>
             </tr>
@@ -164,7 +163,7 @@ function renderPrintBatchDetailsBlock(
                 <td className="p-2 border-r border-slate-200 text-center font-mono">{idx + 1}</td>
                 <td className="p-2 border-r border-slate-200 font-semibold">{bd.fragrance_name}</td>
                 <td className="p-2 border-r border-slate-200">
-                  {bd.party_name || fallbackPartyName || '-'}
+                  {formatBatchVariantsName(bd, '-')}
                 </td>
                 <td className="p-2 border-r border-slate-200 font-mono text-[11px]">
                   {(bd.variants ?? [])
@@ -440,7 +439,7 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
                 }
                 return (
                   <div key="print-batch-details">
-                    {renderPrintBatchDetailsBlock(batchDetails, order.client?.name)}
+                    {renderPrintBatchDetailsBlock(batchDetails)}
                   </div>
                 );
               })}
@@ -491,7 +490,7 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
                   if (slot.kind === 'batch_details_slot') {
                     return (
                       <div key="jc-batch-details">
-                        {renderPrintBatchDetailsBlock(batchDetails, order.client?.name)}
+                        {renderPrintBatchDetailsBlock(batchDetails)}
                       </div>
                     );
                   }

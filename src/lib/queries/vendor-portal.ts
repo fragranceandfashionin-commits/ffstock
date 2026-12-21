@@ -820,6 +820,14 @@ function normalizeBatchVariantsPayload(variants: OrderBatchDetailVariant[]): {
   return { variants: normalized, total_qty: totalQty };
 }
 
+function normalizeBatchVariantsName(value?: string | null): string | null {
+  const trimmed = value?.trim() || null;
+  if (trimmed && trimmed.length > 120) {
+    throw new Error('Variants name cannot exceed 120 characters.');
+  }
+  return trimmed;
+}
+
 export async function addOrderBatchDetail(payload: {
   order_id: string;
   fragrance_name: string;
@@ -831,10 +839,7 @@ export async function addOrderBatchDetail(payload: {
   if (!fragranceName || fragranceName.length > 120) {
     throw new Error('Fragrance name must be between 1 and 120 characters.');
   }
-  const partyName = payload.party_name?.trim() || null;
-  if (partyName && partyName.length > 120) {
-    throw new Error('Party name cannot exceed 120 characters.');
-  }
+  const partyName = normalizeBatchVariantsName(payload.party_name);
   const { variants, total_qty } = normalizeBatchVariantsPayload(payload.variants);
 
   const { data, error } = await supabase
@@ -869,11 +874,7 @@ export async function updateOrderBatchDetail(
   }
 
   if (payload.party_name !== undefined) {
-    const trimmed = payload.party_name?.trim() || null;
-    if (trimmed && trimmed.length > 120) {
-      throw new Error('Party name cannot exceed 120 characters.');
-    }
-    updateBody.party_name = trimmed;
+    updateBody.party_name = normalizeBatchVariantsName(payload.party_name);
   }
 
   if (payload.variants !== undefined) {

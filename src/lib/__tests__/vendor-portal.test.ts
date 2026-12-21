@@ -599,6 +599,21 @@ describe('vendor-portal query functions', () => {
           variants: [{ variant: '50ml', qty: 0 }],
         })
       ).rejects.toThrow('at least 1');
+
+      await expect(
+        vendorPortal.addOrderBatchDetail({
+          order_id: 'ord-1',
+          fragrance_name: 'Oud',
+          party_name: 'x'.repeat(121),
+          variants: [{ variant: '50ml', qty: 10 }],
+        })
+      ).rejects.toThrow('Variants name cannot exceed 120 characters.');
+
+      await expect(
+        vendorPortal.updateOrderBatchDetail('bd-1', {
+          party_name: 'x'.repeat(121),
+        })
+      ).rejects.toThrow('Variants name cannot exceed 120 characters.');
     });
 
     it('updates and deletes order_batch_details rows', async () => {

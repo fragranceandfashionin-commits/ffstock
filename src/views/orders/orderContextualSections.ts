@@ -128,6 +128,15 @@ export type GroupedOrderSections = {
   sections: ContextualSectionGroup[];
 };
 
+export const BATCH_VARIANTS_NAME_LABEL = 'Variants Name';
+
+export function formatBatchVariantsName(
+  detail: Pick<OrderBatchDetail, 'party_name'>,
+  fallback = ''
+): string {
+  return detail.party_name?.trim() || fallback;
+}
+
 export function sortBatchDetails(details?: OrderBatchDetail[] | null): OrderBatchDetail[] {
   if (!details || details.length === 0) return [];
   return [...details].sort((a, b) => {
@@ -1335,7 +1344,7 @@ export function buildUnifiedOrdersCsvRows(
         'BATCH_DETAIL',
         sanitizeCsvCell(sectionTitleMap.get('raw_material_custom') ?? 'Batch Details & Custom'),
         sanitizeCsvCell(bd.fragrance_name),
-        sanitizeCsvCell(bd.party_name ?? order.client?.name ?? ''),
+        sanitizeCsvCell(formatBatchVariantsName(bd)),
         'RECORDED',
         sanitizeCsvCell(bd.total_qty),
         '',

@@ -172,6 +172,7 @@ describe('OrderHistoryView', () => {
     expect(screen.getByText('100ml Clear Glass Bottle')).toBeInTheDocument();
     expect(screen.getByText('Shree Glass Works')).toBeInTheDocument();
     expect(screen.getByText('#1 Royal Oud Extrait')).toBeInTheDocument();
+    expect(screen.getByText(/Variants Name:/i)).toBeInTheDocument();
     expect(screen.getByText('50ml:')).toBeInTheDocument();
     expect(screen.getByText('400')).toBeInTheDocument();
 
@@ -247,5 +248,51 @@ describe('OrderHistoryView', () => {
     await waitFor(() => {
       expect(deleteProductionOrderMock).toHaveBeenCalledWith('ord-hist-clean');
     });
+  });
+
+  it('renders Variants Name as "-" without falling back to client name in expanded and print views', async () => {
+    fetchCompletedOrdersMock.mockResolvedValue([
+      makeArchivedOrder({
+        batch_details: [
+          {
+            id: 'bd-hist-empty',
+            order_id: 'ord-hist-1',
+            sort_order: 1,
+            fragrance_name: 'Royal Oud Extrait',
+            party_name: null,
+            variants: [{ variant: '100ml', qty: 1000 }],
+            total_qty: 1000,
+            updated_by: 'Admin',
+            updated_by_user_id: null,
+            updated_at: '2026-12-02T00:00:00Z',
+            created_at: '2026-12-01T00:00:00Z',
+          },
+        ],
+      }),
+    ]);
+
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+    const { container } = render(<OrderHistoryView />);
+
+    expect(await screen.findByText('ORD-501')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle details for ORD-501' }));
+
+    const labelEl = await screen.findByText(/Variants Name:/i);
+    expect(labelEl).toHaveTextContent('Variants Name: -');
+    expect(labelEl).not.toHaveTextContent('Aurora Perfumes');
+
+    fireEvent.click(screen.getByRole('button', { name: /Print/i }));
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-print-sheet]')).toBeInTheDocument();
+    });
+    const printSheet = container.querySelector('[data-print-sheet]') as HTMLElement;
+    const variantsHeader = within(printSheet).getByRole('columnheader', { name: 'Variants Name' });
+    const batchTable = variantsHeader.closest('table')!;
+    expect(within(batchTable).getByText('Royal Oud Extrait')).toBeInTheDocument();
+    expect(within(batchTable).getByText('-')).toBeInTheDocument();
+    expect(within(batchTable).queryByText('Aurora Perfumes')).not.toBeInTheDocument();
+
+    printSpy.mockRestore();
   });
 });

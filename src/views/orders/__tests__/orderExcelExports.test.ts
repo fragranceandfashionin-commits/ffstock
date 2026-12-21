@@ -189,7 +189,7 @@ describe('orderExcelExports', () => {
       expect(header.map(cellVal)).toEqual([
         '#',
         'Fragrance',
-        'Party Name',
+        'Variants Name',
         'Variant / Size',
         'Qty',
         'Fragrance Subtotal',
@@ -205,7 +205,7 @@ describe('orderExcelExports', () => {
       // Explicit String cell prevents formula execution without corrupting text with leading '
       expect((row1[1] as CellObject).type).toBe(String);
       expect(cellVal(row1[1])).toBe('=SUM(A1:A5)');
-      expect(cellVal(row1[2])).toBe('Aurora Perfumes');
+      expect(cellVal(row1[2])).toBe('');
       expect(cellVal(row1[3])).toBe('50ml');
       expect((row1[4] as CellObject).type).toBe(Number);
       expect(cellVal(row1[4])).toBe(400);
@@ -213,7 +213,7 @@ describe('orderExcelExports', () => {
       expect(cellVal(row1[6])).toBe('Admin');
       expect(String(cellVal(row1[7])).length).toBeGreaterThan(0);
 
-      // Second variant row keeps # / Fragrance / Party Name for AutoFilter, sets Fragrance Subtotal = null
+      // Second variant row keeps # / Fragrance / Variants Name for AutoFilter, sets Fragrance Subtotal = null
       expect(cellVal(row2[0])).toBe(1);
       expect(cellVal(row2[1])).toBe('=SUM(A1:A5)');
       expect(cellVal(row2[3])).toBe('100ml');

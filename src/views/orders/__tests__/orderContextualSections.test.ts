@@ -513,11 +513,12 @@ describe('orderContextualSections', () => {
       const batchOnlyOrd = makeUnifiedOrder('2', {
         material_allocations: [],
         follow_up_steps: [],
-        batch_details: [makeBatchDetail()],
+        batch_details: [makeBatchDetail({ party_name: null })],
       });
       const { rows } = buildUnifiedOrdersCsvRows([batchOnlyOrd]);
       expect(rows).toHaveLength(1);
       expect(rows[0][9]).toBe('BATCH_DETAIL');
+      expect(rows[0][12]).toBe('');
     });
   });
 

@@ -77,7 +77,7 @@ describe('BatchDetailsPanel', () => {
     vi.clearAllMocks();
   });
 
-  it('adds a multi-variant fragrance draft defaulting Party Name and submitting on Save', async () => {
+  it('adds a multi-variant fragrance draft with empty Variants Name (no party prefill) and submits on Save', async () => {
     const onAdd = vi.fn().mockResolvedValue(true);
     const onUpdate = vi.fn().mockResolvedValue(true);
     const onDelete = vi.fn().mockResolvedValue(true);
@@ -97,9 +97,9 @@ describe('BatchDetailsPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Add Fragrance/i }));
 
-    // Party Name defaults to order.client.name
-    const partyInput = screen.getByLabelText(/Party Name/i) as HTMLInputElement;
-    expect(partyInput.value).toBe('Aurora Perfumes');
+    // Variants Name must start empty and NOT prefill order.client.name
+    const variantsNameInput = screen.getByLabelText(/Variants Name/i) as HTMLInputElement;
+    expect(variantsNameInput.value).toBe('');
 
     const fragInput = screen.getByPlaceholderText(/Enter fragrance name/i);
     fireEvent.change(fragInput, { target: { value: 'Royal Oud Oil' } });
@@ -119,7 +119,7 @@ describe('BatchDetailsPanel', () => {
     await waitFor(() => {
       expect(onAdd).toHaveBeenCalledWith('ord-1', {
         fragrance_name: 'Royal Oud Oil',
-        party_name: 'Aurora Perfumes',
+        party_name: null,
         variants: [
           { variant: '30ml', qty: 400 },
           { variant: '50ml', qty: 600 },
@@ -190,9 +190,9 @@ describe('BatchDetailsPanel', () => {
     expect(screen.getByText('500 / 1,000 units')).toBeInTheDocument();
     expect(screen.getByText('500 remaining')).toBeInTheDocument();
 
-    const partyInput = screen.getByLabelText('Party name for Royal Oud Oil');
-    fireEvent.change(partyInput, { target: { value: 'Maison Luxe' } });
-    fireEvent.blur(partyInput);
+    const variantsNameInput = screen.getByLabelText('Variants name for Royal Oud Oil');
+    fireEvent.change(variantsNameInput, { target: { value: 'Maison Luxe' } });
+    fireEvent.blur(variantsNameInput);
 
     await waitFor(() => {
       expect(onUpdate).toHaveBeenCalledWith('ord-1', 'bd-1', { party_name: 'Maison Luxe' });
@@ -233,8 +233,8 @@ describe('BatchDetailsPanel', () => {
       />
     );
 
-    const partyInput = screen.getByLabelText('Party name for Royal Oud Oil');
-    fireEvent.change(partyInput, { target: { value: 'Unsaved Edit' } });
+    const variantsNameInput = screen.getByLabelText('Variants name for Royal Oud Oil');
+    fireEvent.change(variantsNameInput, { target: { value: 'Unsaved Edit' } });
     fireEvent.click(screen.getByRole('button', { name: 'Remove fragrance Royal Oud Oil' }));
 
     await waitFor(() => {
@@ -299,16 +299,17 @@ describe('BatchDetailsPanel', () => {
     fireEvent.keyDown(fragInput, { key: 'Enter' });
     expect(screen.queryByText('Fragrance name is required.')).not.toBeInTheDocument();
     expect(onAdd).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(screen.getByLabelText(/Party Name/i));
+    expect(document.activeElement).toBe(screen.getByLabelText(/Variants Name/i));
 
     fireEvent.change(fragInput, { target: { value: 'Royal Oud Oil' } });
+    fireEvent.change(screen.getByLabelText(/Variants Name/i), { target: { value: 'Amber Reserve' } });
     fireEvent.change(screen.getByLabelText('Draft variant quantity 1'), { target: { value: '300' } });
     fireEvent.keyDown(fragInput, { key: 'Enter', ctrlKey: true });
 
     await waitFor(() => {
       expect(onAdd).toHaveBeenCalledWith('ord-1', {
         fragrance_name: 'Royal Oud Oil',
-        party_name: 'Aurora Perfumes',
+        party_name: 'Amber Reserve',
         variants: [{ variant: '30ml', qty: 300 }],
       });
     });
@@ -346,7 +347,7 @@ describe('BatchDetailsPanel', () => {
     expect(table.className).toContain('min-w-[880px]');
     expect(screen.getByRole('columnheader', { name: '#' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Fragrance' })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Party Name' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Variants Name' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Qty & Variants' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Subtotal' })).toBeInTheDocument();
     const actionsHeader = screen.getByRole('columnheader', { name: 'Actions' });
@@ -360,9 +361,14 @@ describe('BatchDetailsPanel', () => {
     expect(screen.getByRole('button', { name: /Save Fragrance/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Discard new fragrance draft/i })).toBeInTheDocument();
 
+    const emptyPartyRow: OrderBatchDetail = {
+      ...existing,
+      party_name: null,
+    };
+
     rerender(
       <BatchDetailsPanel
-        order={makeOrder([existing])}
+        order={makeOrder([emptyPartyRow])}
         items={ITEMS}
         isReadOnly={false}
         isDesktopLayout={false}
@@ -375,6 +381,12 @@ describe('BatchDetailsPanel', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Fragrance name #1')).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Enter fragrance name/i)).toBeInTheDocument();
+    expect(screen.getAllByText('Variants Name')).toHaveLength(2);
+    const mobileVariantsInputs = screen.getAllByLabelText('Variants Name', {
+      selector: 'input',
+    }) as HTMLInputElement[];
+    expect(mobileVariantsInputs).toHaveLength(2);
+    expect(mobileVariantsInputs.every((el) => el.value === '')).toBe(true);
   });
 
   it('renders Download Excel in read-only mode, disables when empty, and warns on unsaved or focused edits without mutating', async () => {
