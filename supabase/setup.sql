@@ -3854,13 +3854,13 @@ BEGIN
   END IF;
 
   SELECT stock_item_id INTO v_cap_id FROM public.material_allocations
-  WHERE order_id = v_order.id AND LOWER(component_name) LIKE '%cap%' AND stock_item_id IS NOT NULL LIMIT 1;
+  WHERE order_id = v_order.id AND status <> 'not_applicable' AND LOWER(component_name) LIKE '%cap%' AND stock_item_id IS NOT NULL LIMIT 1;
 
   SELECT stock_item_id INTO v_atomizer_id FROM public.material_allocations
-  WHERE order_id = v_order.id AND (LOWER(component_name) LIKE '%atomizer%' OR LOWER(component_name) LIKE '%pump%') AND stock_item_id IS NOT NULL LIMIT 1;
+  WHERE order_id = v_order.id AND status <> 'not_applicable' AND (LOWER(component_name) LIKE '%atomizer%' OR LOWER(component_name) LIKE '%pump%') AND stock_item_id IS NOT NULL LIMIT 1;
 
   SELECT stock_item_id INTO v_box_id FROM public.material_allocations
-  WHERE order_id = v_order.id AND (LOWER(component_name) LIKE '%box%' OR LOWER(component_name) LIKE '%packaging%') AND stock_item_id IS NOT NULL LIMIT 1;
+  WHERE order_id = v_order.id AND status <> 'not_applicable' AND (LOWER(component_name) LIKE '%box%' OR LOWER(component_name) LIKE '%packaging%') AND stock_item_id IS NOT NULL LIMIT 1;
 
   IF v_alloc.source = 'stock' THEN
     v_target_vendor_id := NULL;

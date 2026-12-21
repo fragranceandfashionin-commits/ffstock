@@ -986,8 +986,9 @@ describe('OrdersView — Section Ordering & Order Modals', () => {
     // Cap was marked not_applicable -> completely hidden from active sections, counts, and Section 3 disappears
     expect(screen.queryByText('Cap')).not.toBeInTheDocument();
     expect(screen.queryByText('Cap & Atomizer')).not.toBeInTheDocument();
-    // Materials meter excludes not_applicable Cap: 1/3 (Bottles received out of Bottles, Coating, Printing)
+    // Materials meter excludes not_applicable Cap: 1/3 and shows subtle 1 N/A badge
     expect(screen.getByText('Materials 1/3')).toBeInTheDocument();
+    expect(screen.getByText('1 N/A')).toBeInTheDocument();
 
     // Every pending component line (Coating, Printing) has a Not Applicable button; received Bottles does not
     expect(screen.getByRole('button', { name: 'Mark Coating as Not Applicable' })).toBeInTheDocument();
@@ -1004,12 +1005,12 @@ describe('OrdersView — Section Ordering & Order Modals', () => {
       );
     });
 
-    // Collapsed top toolbar & footer toggles let operator restore a hidden N/A item if needed
+    // Single canonical top toolbar toggle lets operator inspect and restore hidden N/A items
     const naDrawerButtons = screen.getAllByRole('button', { name: /Not Applicable \(1\)/i });
-    expect(naDrawerButtons).toHaveLength(2);
+    expect(naDrawerButtons).toHaveLength(1);
     fireEvent.click(naDrawerButtons[0]);
     expect(screen.getByText('Hidden Not Applicable Components (1)')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Cap' }));
 
     await waitFor(() => {
       expect(hookVal.handleSetAllocationNotApplicable).toHaveBeenCalledWith(
@@ -1018,6 +1019,70 @@ describe('OrdersView — Section Ordering & Order Modals', () => {
         false
       );
     });
+  });
+
+  it('shows Materials All N/A, accurate empty state, and read-only N/A drawer on archived orders', async () => {
+    const allNaOrder = makeOrder({
+      status: 'completed',
+      completed_at: '2026-12-20T00:00:00Z',
+      follow_up_steps: [],
+      material_allocations: [
+        makeAlloc({ id: 'a-coat', component_name: 'Coating', sort_order: 7, status: 'not_applicable', description: 'Amber Matte' }),
+        makeAlloc({ id: 'a-cap', component_name: 'Cap', sort_order: 6, status: 'not_applicable', description: '' }),
+      ],
+    });
+    const hookVal = buildHookValue([allNaOrder]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    expect(screen.getByText('Materials All N/A')).toBeInTheDocument();
+    const naToggle = screen.getByRole('button', { name: /Not Applicable \(2\)/i });
+    fireEvent.click(naToggle);
+    expect(screen.getByText('Hidden Not Applicable Components (2)')).toBeInTheDocument();
+    expect(screen.getByText('(Amber Matte)')).toBeInTheDocument();
+    // Read-only on archived orders: no Restore buttons
+    expect(screen.queryByRole('button', { name: /Restore/i })).not.toBeInTheDocument();
+  });
+
+  it('resets Not Applicable drawer closed when last N/A item is restored', async () => {
+    const naOrder = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a-coat', component_name: 'Coating', sort_order: 7, status: 'not_applicable' }),
+        makeAlloc({ id: 'a-prt', component_name: 'Printing', sort_order: 8, status: 'pending' }),
+      ],
+    });
+    const restoredOrder = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a-coat', component_name: 'Coating', sort_order: 7, status: 'pending' }),
+        makeAlloc({ id: 'a-prt', component_name: 'Printing', sort_order: 8, status: 'pending' }),
+      ],
+    });
+    const reMarkedOrder = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a-coat', component_name: 'Coating', sort_order: 7, status: 'pending' }),
+        makeAlloc({ id: 'a-prt', component_name: 'Printing', sort_order: 8, status: 'not_applicable' }),
+      ],
+    });
+
+    const hookVal = buildHookValue([naOrder]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+    const { rerender } = render(<OrdersView />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Not Applicable \(1\)/i }));
+    expect(screen.getByText('Hidden Not Applicable Components (1)')).toBeInTheDocument();
+
+    useUnifiedOrdersDataMock.mockReturnValue(buildHookValue([restoredOrder]));
+    rerender(<OrdersView />);
+    expect(screen.queryByText('Hidden Not Applicable Components (1)')).not.toBeInTheDocument();
+
+    useUnifiedOrdersDataMock.mockReturnValue(buildHookValue([reMarkedOrder]));
+    rerender(<OrdersView />);
+    expect(screen.getByRole('button', { name: /Not Applicable \(1\)/i })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+    expect(screen.queryByText('Hidden Not Applicable Components (1)')).not.toBeInTheDocument();
   });
 
   it('skips unmount draft flush when marking a dirty component row Not Applicable', async () => {

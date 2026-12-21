@@ -1040,7 +1040,7 @@ export function PendingBySupplierPanel({
                                                         void onReassignVendor(item.id, val);
                                                       }
                                                     }}
-                                                    className="w-full"
+                                                    className="flex-1 min-w-[140px]"
                                                     triggerClassName="border-amber-300 bg-amber-50 text-amber-950 font-semibold"
                                                   />
                                                   {onMarkNotApplicable && (

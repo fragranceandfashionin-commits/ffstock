@@ -295,4 +295,37 @@ describe('OrderHistoryView', () => {
 
     printSpy.mockRestore();
   });
+
+  it('displays read-only Not Applicable badge and excluded component drawer on archived orders', async () => {
+    fetchCompletedOrdersMock.mockResolvedValue([
+      makeArchivedOrder({
+        material_allocations: [
+          makeAlloc(),
+          makeAlloc({
+            id: 'alloc-na-coat',
+            component_name: 'Coating',
+            sort_order: 7,
+            status: 'not_applicable',
+            description: 'No exterior coating',
+            inward_batch_id: null,
+            inward_batch: null,
+            received_at: null,
+            qty_received: null,
+          }),
+        ],
+      }),
+    ]);
+
+    render(<OrderHistoryView />);
+
+    expect(await screen.findByText('BOM 1/1')).toBeInTheDocument();
+    expect(screen.getByText('1 N/A')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle details for ORD-501' }));
+
+    expect(await screen.findByText('Excluded Not Applicable Components (1)')).toBeInTheDocument();
+    expect(screen.getByText('Coating')).toBeInTheDocument();
+    expect(screen.getByText('(No exterior coating)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Restore/i })).not.toBeInTheDocument();
+  });
 });
