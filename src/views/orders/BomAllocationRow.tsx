@@ -19,12 +19,14 @@ import type {
   UnifiedProductionOrder,
 } from '@/lib/types/database';
 import { classNames, getTodayDateString } from '@/lib/utils';
+import { NotApplicableButton } from './NotApplicableButton';
 import { PrintingDetailsEditor, type PrintingDraftReadResult } from './PrintingDetailsEditor';
 import {
   buildSkuOptionsForComponent,
   buildSupplierOptions,
   getCategoryForComponent,
   getSpecPlaceholderForComponent,
+  isAllocationApplicable,
   isAllocationDeletable,
   isPrintingComponent,
   isServiceComponent,
@@ -67,6 +69,10 @@ export type BomAllocationRowProps = {
     drafts?: AllocationDraftOverride
   ) => void;
   onRevertAllocation: (alloc: MaterialAllocation, orderStatus: UnifiedProductionOrder['status']) => void;
+  onMarkNotApplicable?: (
+    alloc: MaterialAllocation,
+    order: UnifiedProductionOrder
+  ) => Promise<boolean> | void;
   onOpenNewSkuModal: (target: {
     id: string;
     component_name: string;
@@ -101,6 +107,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
   onInitiateReceive,
   onOpenCustomReceive,
   onRevertAllocation,
+  onMarkNotApplicable,
   onOpenNewSkuModal,
   onNavigateToBatch,
   sharedPrintingTrackRef,
@@ -131,6 +138,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
   const [inlineError, setInlineError] = useState<string | null>(null);
 
   const isMountedRef = useRef(true);
+  const skipFlushOnUnmountRef = useRef(false);
   const focusedFieldRef = useRef<'qty' | 'desc' | 'timeline' | 'location' | null>(null);
   const savedTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
@@ -189,8 +197,9 @@ export const BomAllocationRow = memo(function BomAllocationRow({
   useEffect(() => {
     const synced = lastSyncedRef.current;
     return () => {
+      if (skipFlushOnUnmountRef.current) return;
       const cur = latestDraftRef.current;
-      if (cur.isReadOnly) return;
+      if (cur.isReadOnly || cur.alloc.status === 'not_applicable') return;
       const trimmedDesc = cur.draftDesc.trim();
       if (trimmedDesc !== synced.desc && trimmedDesc !== (cur.alloc.description ?? '')) {
         synced.desc = trimmedDesc;
@@ -422,7 +431,9 @@ export const BomAllocationRow = memo(function BomAllocationRow({
 
   const sameComponentRows = useMemo(() => {
     const key = (alloc.component_name || '').toLowerCase().trim();
-    return allAllocations.filter((a) => (a.component_name || '').toLowerCase().trim() === key);
+    return allAllocations.filter(
+      (a) => isAllocationApplicable(a) && (a.component_name || '').toLowerCase().trim() === key
+    );
   }, [allAllocations, alloc.component_name]);
   const isSplitGroup = sameComponentRows.length > 1;
   const splitGroupTotal = useMemo(
@@ -740,6 +751,24 @@ export const BomAllocationRow = memo(function BomAllocationRow({
     </span>
   );
 
+  const handleMarkNotApplicableClick = async (): Promise<boolean> => {
+    if (isReceived || isReadOnly || !onMarkNotApplicable) return false;
+    skipFlushOnUnmountRef.current = true;
+    const res = await onMarkNotApplicable(alloc, order);
+    if (res === false && isMountedRef.current) {
+      skipFlushOnUnmountRef.current = false;
+    }
+    return res !== false;
+  };
+
+  const notApplicableButton = !isReadOnly && !isReceived && onMarkNotApplicable && (
+    <NotApplicableButton
+      componentName={alloc.component_name}
+      size={layout === 'card' ? 'touch' : 'xs'}
+      onTrigger={handleMarkNotApplicableClick}
+    />
+  );
+
   const statusActionControl = isReceived ? (
     <div className="flex flex-wrap lg:flex-col items-center gap-2 lg:gap-1">
       {isService ? (
@@ -803,7 +832,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
       Pending
     </span>
   ) : (
-    <div className="inline-flex items-center gap-1">
+    <div className="inline-flex flex-wrap items-center gap-1">
       <button
         type="button"
         onClick={() => handleReceiveAction('initiate')}
@@ -841,6 +870,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
       >
         <SlidersHorizontal className="h-3.5 w-3.5" />
       </button>
+      {layout === 'card' && notApplicableButton}
     </div>
   );
 
@@ -900,6 +930,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
               isReadOnly={isReadOnly}
               isReceived={isReceived}
               draftGetterRef={printingDraftGetterRef}
+              skipFlushOnUnmountRef={skipFlushOnUnmountRef}
               sharedTrackRef={sharedPrintingTrackRef}
               onCommitPrintingDetails={handleCommitPrintingDetails}
             />
@@ -1016,6 +1047,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
             isReadOnly={isReadOnly}
             isReceived={isReceived}
             draftGetterRef={printingDraftGetterRef}
+            skipFlushOnUnmountRef={skipFlushOnUnmountRef}
             sharedTrackRef={sharedPrintingTrackRef}
             onCommitPrintingDetails={handleCommitPrintingDetails}
           />
@@ -1062,6 +1094,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
               </button>
             )}
           </div>
+          {notApplicableButton}
           {saveStatusBadge}
         </div>
       </td>

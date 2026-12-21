@@ -384,7 +384,9 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
             </div>
           )}
 
-          {grouped.sections.map((section) => (
+          {grouped.sections.map((section) => {
+            if (section.orderedSlots.length === 0) return null;
+            return (
             <div key={section.id} className="space-y-2">
               <div className="bg-slate-900 text-white px-3 py-1.5 rounded text-xs font-bold flex items-center justify-between break-inside-avoid break-after-avoid">
                 <span>
@@ -444,7 +446,8 @@ export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetP
                 );
               })}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

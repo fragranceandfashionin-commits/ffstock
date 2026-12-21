@@ -63,6 +63,10 @@ export type BomAllocationListProps = {
     drafts?: AllocationDraftOverride
   ) => void;
   onRevertAllocation: (alloc: MaterialAllocation, orderStatus: UnifiedProductionOrder['status']) => void;
+  onMarkNotApplicable?: (
+    alloc: MaterialAllocation,
+    order: UnifiedProductionOrder
+  ) => Promise<boolean> | void;
   onOpenNewSkuModal: (target: {
     id: string;
     component_name: string;
@@ -98,6 +102,7 @@ export const BomAllocationList = memo(function BomAllocationList({
   onInitiateReceive,
   onOpenCustomReceive,
   onRevertAllocation,
+  onMarkNotApplicable,
   onOpenNewSkuModal,
   onViewChange,
   sharedPrintingTrackRef,
@@ -226,6 +231,7 @@ export const BomAllocationList = memo(function BomAllocationList({
               onInitiateReceive={onInitiateReceive}
               onOpenCustomReceive={onOpenCustomReceive}
               onRevertAllocation={onRevertAllocation}
+              onMarkNotApplicable={onMarkNotApplicable}
               onOpenNewSkuModal={onOpenNewSkuModal}
               onNavigateToBatch={navigateToBatch}
               sharedPrintingTrackRef={sharedPrintingTrackRef}
@@ -294,6 +300,7 @@ export const BomAllocationList = memo(function BomAllocationList({
               onInitiateReceive={onInitiateReceive}
               onOpenCustomReceive={onOpenCustomReceive}
               onRevertAllocation={onRevertAllocation}
+              onMarkNotApplicable={onMarkNotApplicable}
               onOpenNewSkuModal={onOpenNewSkuModal}
               onNavigateToBatch={navigateToBatch}
               sharedPrintingTrackRef={sharedPrintingTrackRef}

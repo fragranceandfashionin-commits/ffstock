@@ -38,6 +38,7 @@ import {
   isServiceComponent,
   matchesPrintingDetailsQuery,
 } from './orderBomUtils';
+import { NotApplicableButton } from './NotApplicableButton';
 
 export type PendingBySupplierPanelProps = {
   items: MaterialAllocationWithVendorRelations[];
@@ -60,6 +61,7 @@ export type PendingBySupplierPanelProps = {
   onOpenClient: (clientId: string) => void;
   onInitiateReceive: (alloc: MaterialAllocationWithVendorRelations) => void;
   onOpenCustomReceive: (alloc: MaterialAllocationWithVendorRelations) => void;
+  onMarkNotApplicable?: (alloc: MaterialAllocationWithVendorRelations) => Promise<boolean> | void;
   onBulkReceive: (
     vendor: Supplier,
     targetItems: MaterialAllocationWithVendorRelations[],
@@ -92,6 +94,7 @@ export function PendingBySupplierPanel({
   onOpenClient,
   onInitiateReceive,
   onOpenCustomReceive,
+  onMarkNotApplicable,
   onBulkReceive,
   onReassignVendor,
   onItemsCreated,
@@ -849,20 +852,29 @@ export function PendingBySupplierPanel({
                                     <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                                       {isUnassigned ? (
                                         canEditOrders ? (
-                                          <CompactSearchSelect
-                                            ariaLabel={`Assign supplier for ${item.component_name}`}
-                                            value=""
-                                            options={supplierOptions}
-                                            placeholder="-- Assign Supplier --"
-                                            searchPlaceholder="Search supplier..."
-                                            onChange={(val) => {
-                                              if (val) {
-                                                void onReassignVendor(item.id, val);
-                                              }
-                                            }}
-                                            className="w-full"
-                                            triggerClassName="border-amber-300 bg-amber-50 text-amber-950 font-semibold"
-                                          />
+                                          <div className="flex flex-wrap items-center justify-end gap-2 w-full">
+                                            <CompactSearchSelect
+                                              ariaLabel={`Assign supplier for ${item.component_name}`}
+                                              value=""
+                                              options={supplierOptions}
+                                              placeholder="-- Assign Supplier --"
+                                              searchPlaceholder="Search supplier..."
+                                              onChange={(val) => {
+                                                if (val) {
+                                                  void onReassignVendor(item.id, val);
+                                                }
+                                              }}
+                                              className="flex-1 min-w-[180px]"
+                                              triggerClassName="border-amber-300 bg-amber-50 text-amber-950 font-semibold"
+                                            />
+                                            {onMarkNotApplicable && (
+                                              <NotApplicableButton
+                                                componentName={item.component_name}
+                                                size="touch"
+                                                onTrigger={() => onMarkNotApplicable(item)}
+                                              />
+                                            )}
+                                          </div>
                                         ) : (
                                           <span className="text-slate-400 text-xs italic">
                                             Unassigned
@@ -904,6 +916,13 @@ export function PendingBySupplierPanel({
                                             <Check className="h-4 w-4" />
                                             {isService ? 'Mark Done' : 'Receive'}
                                           </Button>
+                                          {onMarkNotApplicable && (
+                                            <NotApplicableButton
+                                              componentName={item.component_name}
+                                              size="touch"
+                                              onTrigger={() => onMarkNotApplicable(item)}
+                                            />
+                                          )}
                                         </>
                                       ) : (
                                         <span className="text-slate-400 text-xs italic">Pending</span>
@@ -1005,24 +1024,33 @@ export function PendingBySupplierPanel({
                                           )}
                                         </td>
                                         <td className="py-2 px-2.5 text-right min-w-0">
-                                          <div className="flex items-center justify-end gap-1 min-w-0">
+                                          <div className="flex flex-wrap items-center justify-end gap-1 min-w-0">
                                             {isUnassigned ? (
                                               canEditOrders ? (
-                                                <CompactSearchSelect
-                                                  ariaLabel={`Assign supplier for ${item.component_name}`}
-                                                  value=""
-                                                  size="xs"
-                                                  options={supplierOptions}
-                                                  placeholder="-- Assign Supplier --"
-                                                  searchPlaceholder="Search supplier..."
-                                                  onChange={(val) => {
-                                                    if (val) {
-                                                      void onReassignVendor(item.id, val);
-                                                    }
-                                                  }}
-                                                  className="w-full"
-                                                  triggerClassName="border-amber-300 bg-amber-50 text-amber-950 font-semibold"
-                                                />
+                                                <>
+                                                  <CompactSearchSelect
+                                                    ariaLabel={`Assign supplier for ${item.component_name}`}
+                                                    value=""
+                                                    size="xs"
+                                                    options={supplierOptions}
+                                                    placeholder="-- Assign Supplier --"
+                                                    searchPlaceholder="Search supplier..."
+                                                    onChange={(val) => {
+                                                      if (val) {
+                                                        void onReassignVendor(item.id, val);
+                                                      }
+                                                    }}
+                                                    className="w-full"
+                                                    triggerClassName="border-amber-300 bg-amber-50 text-amber-950 font-semibold"
+                                                  />
+                                                  {onMarkNotApplicable && (
+                                                    <NotApplicableButton
+                                                      componentName={item.component_name}
+                                                      size="xs"
+                                                      onTrigger={() => onMarkNotApplicable(item)}
+                                                    />
+                                                  )}
+                                                </>
                                               ) : (
                                                 <span className="text-slate-400 text-xs italic">
                                                   Unassigned
@@ -1064,6 +1092,13 @@ export function PendingBySupplierPanel({
                                                   <Check className="h-3.5 w-3.5" />
                                                   {isService ? 'Mark Done' : 'Receive'}
                                                 </Button>
+                                                {onMarkNotApplicable && (
+                                                  <NotApplicableButton
+                                                    componentName={item.component_name}
+                                                    size="xs"
+                                                    onTrigger={() => onMarkNotApplicable(item)}
+                                                  />
+                                                )}
                                               </>
                                             ) : (
                                               <span className="text-slate-400 text-xs italic">

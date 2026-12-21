@@ -198,7 +198,7 @@ export function OrderLifecycleModals({
           title={`Repeat Order ${repeatModalOrder.order_no}?`}
           message={`This will clone "${repeatModalOrder.product_name}" for "${
             repeatModalOrder.client?.name || 'Client'
-          }" into a new pending production order with all material lines reset to pending.`}
+          }" into a new pending production order with applicable material lines reset to pending (keeping Not Applicable exclusions).`}
           confirmText={repeating ? 'Cloning Order...' : 'Yes, Repeat Order'}
           loading={repeating}
           variant="primary"

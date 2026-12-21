@@ -821,5 +821,76 @@ describe('orderContextualSections', () => {
       expect(batchMatch.matchedBatchDetails).toHaveLength(1);
       expect(batchMatch.suggestedSectionId).toBe('raw_material_custom');
     });
+
+    it('excludes not_applicable allocations from sections, KPIs, pending_bom, search, By Component, and CSV export', () => {
+      const order = makeUnifiedOrder('ord-na', {
+        status: 'planning',
+        material_allocations: [
+          makeAlloc('a-bot', 'Bottles', 1, { status: 'received', description: 'Amber Bottle' }),
+          makeAlloc('a-coat', 'Coating', 7, {
+            status: 'not_applicable',
+            description: 'Matte Gold Coating',
+            timeline: '2020-01-01',
+          }),
+          makeAlloc('a-prt', 'Printing', 8, {
+            status: 'not_applicable',
+            description: 'Silk Screen Foil',
+            timeline: '2020-01-01',
+          }),
+          makeAlloc('a-cap', 'Cap', 6, { status: 'not_applicable', description: 'Magnetic Cap' }),
+          makeAlloc('a-atom', 'Atomizer', 5, { status: 'not_applicable', description: 'Crimp Pump' }),
+        ],
+        follow_up_steps: make9CanonicalSteps({
+          order_confirmed: 'yes',
+          bottle_colour_approval: 'yes',
+          bottle_design_status: 'yes',
+          bottle_printing_positive: 'yes',
+        }),
+      });
+
+      const grouped = groupOrderIntoContextualSections(
+        order.material_allocations,
+        order.follow_up_steps
+      );
+      const sec1 = grouped.sections.find((s) => s.id === 'bottles_finish')!;
+      expect(sec1.allocations.map((a) => a.component_name)).toEqual(['Bottles']);
+      expect(sec1.bomTotalCount).toBe(1);
+      expect(sec1.bomReceivedCount).toBe(1);
+      expect(sec1.bomPendingCount).toBe(0);
+      expect(sec1.hasActionNeeded).toBe(false);
+
+      const sec3 = grouped.sections.find((s) => s.id === 'cap_atomizer')!;
+      expect(sec3.allocations).toHaveLength(0);
+      expect(sec3.bomTotalCount).toBe(0);
+
+      // KPIs ignore not_applicable items (even with past timelines)
+      const kpis = computeUnifiedOrderKpis([order], '2026-12-21');
+      expect(kpis.pendingBomItems).toBe(0);
+      expect(kpis.overdueVendorItems).toBe(0);
+
+      // pending_bom & search filters ignore not_applicable items
+      expect(filterUnifiedOrders([order], { bomFilter: 'pending_bom' })).toHaveLength(0);
+      expect(filterUnifiedOrders([order], { searchQuery: 'Matte Gold Coating' })).toHaveLength(0);
+      expect(filterUnifiedOrders([order], { searchQuery: 'Amber Bottle' })).toHaveLength(1);
+
+      const matched = extractMatchedOrderContext(order, {
+        bomFilter: 'pending_bom',
+        searchQuery: 'Matte Gold Coating',
+      });
+      expect(matched.matchedAllocations).toHaveLength(0);
+      expect(matched.hasMatch).toBe(false);
+
+      // By Component summaries & slices omit sections whose only items are not_applicable
+      const summaries = computeComponentCategorySummaries([order]);
+      expect(summaries.cap_atomizer.actionOrdersCount).toBe(0);
+      expect(summaries.cap_atomizer.doneOrdersCount).toBe(0);
+      expect(buildOrderComponentSlices([order], 'cap_atomizer')).toHaveLength(0);
+
+      // CSV export omits not_applicable rows
+      const csv = buildUnifiedOrdersCsvRows([order]);
+      const bomCsvRows = csv.rows.filter((r) => r[9] === 'BOM');
+      expect(bomCsvRows).toHaveLength(1);
+      expect(bomCsvRows[0][11]).toBe('Bottles');
+    });
   });
 });

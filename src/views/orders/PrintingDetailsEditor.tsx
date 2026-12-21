@@ -13,6 +13,7 @@ import { classNames } from '@/lib/utils';
 import {
   PRESET_SIZES,
   groupItemsByCategory,
+  isAllocationApplicable,
   normalizePrintingDetails,
   serializePrintingDetails,
   sumPrintingDetailsQty,
@@ -135,6 +136,7 @@ export type PrintingDetailsEditorProps = {
   isReadOnly: boolean;
   isReceived: boolean;
   draftGetterRef?: React.MutableRefObject<(() => PrintingDraftReadResult) | null>;
+  skipFlushOnUnmountRef?: React.MutableRefObject<boolean>;
   sharedTrackRef?: React.MutableRefObject<Map<string, PrintingTrackEntry>>;
   onCommitPrintingDetails: (nextDetails: PrintingBottleEntry[]) => Promise<boolean> | void;
 };
@@ -148,6 +150,7 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
   isReadOnly,
   isReceived,
   draftGetterRef,
+  skipFlushOnUnmountRef,
   sharedTrackRef,
   onCommitPrintingDetails,
 }: PrintingDetailsEditorProps) {
@@ -262,7 +265,7 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
     const names = new Set<string>();
     const itemMap = new Map(items.map((i) => [i.id, i]));
     for (const a of allAllocations) {
-      if ((a.component_name || '').toLowerCase().includes('bottle')) {
+      if (isAllocationApplicable(a) && (a.component_name || '').toLowerCase().includes('bottle')) {
         if (a.stock_item_id) {
           const linked = itemMap.get(a.stock_item_id);
           if (linked?.name) names.add(linked.name.trim());
@@ -302,6 +305,8 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
   const latestRef = useRef({
     groups,
     isLocked,
+    allocStatus: alloc.status,
+    skipFlushOnUnmountRef,
     savedSerialized,
     onCommitPrintingDetails,
     getFailed,
@@ -311,6 +316,8 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
   latestRef.current = {
     groups,
     isLocked,
+    allocStatus: alloc.status,
+    skipFlushOnUnmountRef,
     savedSerialized,
     onCommitPrintingDetails,
     getFailed,
@@ -348,7 +355,7 @@ export const PrintingDetailsEditor = memo(function PrintingDetailsEditor({
   useEffect(() => {
     return () => {
       const cur = latestRef.current;
-      if (cur.isLocked) return;
+      if (cur.skipFlushOnUnmountRef?.current || cur.isLocked || cur.allocStatus === 'not_applicable') return;
       const { entries, hasIncompleteWithText, hasAnyText } = extractValidPrintingEntries(cur.groups);
       if (hasAnyText && hasIncompleteWithText && entries.length === 0) return;
       const nextSerialized = serializePrintingDetails(entries);

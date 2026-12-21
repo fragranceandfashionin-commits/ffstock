@@ -44,6 +44,7 @@ import { useMediaQuery } from '@/lib/useMediaQuery';
 import { computeOrderFollowUpStats, sortFollowUpSteps } from './follow-up/followUpUtils';
 import {
   formatPrintingSummary,
+  isAllocationApplicable,
   isServiceComponent,
   matchesPrintingDetailsQuery,
   sortAllocations,
@@ -269,9 +270,10 @@ export function OrderHistoryView({
         const matchNotes = order.notes?.toLowerCase().includes(q);
         const matchBom = (order.material_allocations ?? []).some(
           (a) =>
-            a.component_name.toLowerCase().includes(q) ||
-            (a.description ?? '').toLowerCase().includes(q) ||
-            matchesPrintingDetailsQuery(a.printing_details, q)
+            isAllocationApplicable(a) &&
+            (a.component_name.toLowerCase().includes(q) ||
+              (a.description ?? '').toLowerCase().includes(q) ||
+              matchesPrintingDetailsQuery(a.printing_details, q))
         );
         const matchBatchDetails = (order.batch_details ?? []).some(
           (bd) =>
@@ -404,7 +406,9 @@ export function OrderHistoryView({
           <div className="space-y-4">
             {filteredOrders.map((order) => {
               const isExpanded = expandedOrderIds.has(order.id);
-              const allocations = sortAllocations(order.material_allocations ?? []);
+              const allocations = sortAllocations(
+                (order.material_allocations ?? []).filter(isAllocationApplicable)
+              );
               const followUpSteps = sortFollowUpSteps(order.follow_up_steps);
               const followUpStats = computeOrderFollowUpStats(followUpSteps);
               const receivedBomCount = allocations.filter((a) => a.status === 'received').length;
@@ -929,7 +933,7 @@ export function OrderHistoryView({
           <ConfirmModal
             isOpen={!!repeatModalOrder}
             title={`Repeat Order ${repeatModalOrder.order_no}?`}
-            message={`This will clone "${repeatModalOrder.product_name}" for client "${repeatModalOrder.client?.name}" into a brand new production order with a new sequence number (PO-YYYY-XXX). All BOM component rows will be cloned and reset to pending status.`}
+            message={`This will clone "${repeatModalOrder.product_name}" for client "${repeatModalOrder.client?.name}" into a brand new production order with a new sequence number (PO-YYYY-XXX). Applicable BOM component rows will be cloned and reset to pending status (keeping Not Applicable exclusions).`}
             confirmText={repeating ? 'Cloning Order...' : 'Yes, Repeat Order'}
             loading={repeating}
             variant="primary"
@@ -1057,7 +1061,9 @@ export function OrderHistoryView({
               </tr>
             </thead>
             <tbody>
-              {sortAllocations(printOrder.material_allocations ?? []).map((alloc, idx) => (
+              {sortAllocations(
+                (printOrder.material_allocations ?? []).filter(isAllocationApplicable)
+              ).map((alloc, idx) => (
                 <tr key={alloc.id} className="border-b border-slate-200">
                   <td className="p-2 border-r border-slate-200 text-center font-mono">{idx + 1}</td>
                   <td className="p-2 border-r border-slate-200 font-semibold">

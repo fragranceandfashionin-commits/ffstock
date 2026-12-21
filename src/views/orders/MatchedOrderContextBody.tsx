@@ -18,6 +18,7 @@ import { classNames } from '@/lib/utils';
 import { FollowUpStepRow } from '../follow-up/FollowUpStepRow';
 import type { FollowUpReadinessFilter } from '../follow-up/followUpUtils';
 import { isServiceComponent } from './orderBomUtils';
+import { NotApplicableButton } from './NotApplicableButton';
 import {
   resolveSectionForAllocation,
   type ContextualSectionId,
@@ -43,6 +44,10 @@ export type MatchedOrderContextBodyProps = {
   onStepStatusChange: (stepId: string, nextStatus: FollowUpStatus, orderId?: string) => void;
   onStepMessageSave: (stepId: string, nextMessage: string, orderId?: string) => Promise<boolean>;
   onInitiateReceive: (alloc: MaterialAllocation, order: UnifiedProductionOrder) => void;
+  onMarkNotApplicable?: (
+    alloc: MaterialAllocation,
+    order: UnifiedProductionOrder
+  ) => Promise<boolean> | void;
   onOpenSection?: (sectionId?: ContextualSectionId) => void;
   onOpenCard?: () => void;
   showEmptySummary?: boolean;
@@ -94,6 +99,7 @@ export function MatchedOrderContextBody({
   onStepStatusChange,
   onStepMessageSave,
   onInitiateReceive,
+  onMarkNotApplicable,
   onOpenSection,
   onOpenCard,
   showEmptySummary = false,
@@ -284,6 +290,14 @@ export function MatchedOrderContextBody({
                       {isService ? 'Mark Done' : alloc.source === 'stock' ? 'Allocate' : 'Receive'}
                     </span>
                   </button>
+                )}
+
+                {!isReceived && !isArchived && canEditOrders && onMarkNotApplicable && (
+                  <NotApplicableButton
+                    componentName={alloc.component_name}
+                    size="xs"
+                    onTrigger={() => onMarkNotApplicable(alloc, order)}
+                  />
                 )}
 
                 {!isReceived && !canAct && (

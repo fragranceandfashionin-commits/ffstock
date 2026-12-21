@@ -47,6 +47,7 @@ import {
   executeAllocationReceiveWorkflow,
   executeAllocationRevertWorkflow,
   executeBulkVendorReceiveWorkflow,
+  executeSetAllocationNotApplicableWorkflow,
   initiateAllocationReceiveWorkflow,
 } from './ordersAllocationWorkflows';
 import { createFieldMutationController } from './ordersFieldMutationController';
@@ -635,6 +636,15 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     [runtime]
   );
 
+  const handleSetAllocationNotApplicable = useCallback(
+    (
+      alloc: MaterialAllocation,
+      order: UnifiedProductionOrder | null,
+      notApplicable = true
+    ) => executeSetAllocationNotApplicableWorkflow(runtime, alloc, order, notApplicable),
+    [runtime]
+  );
+
   const handleInitiateReceive = useCallback(
     (alloc: MaterialAllocation, order: UnifiedProductionOrder | null, drafts?: AllocationDraftOverride) =>
       initiateAllocationReceiveWorkflow(
@@ -1111,7 +1121,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         setPinnedOrderId(undefined);
         hasInitializedExpansionRef.current = true;
         setExpandedOrderIds(new Set([cloned.id]));
-        toast.success(`Order cloned as ${cloned.order_no} with all material rows reset to pending.`);
+        toast.success(
+          `Order cloned as ${cloned.order_no} with applicable material rows reset to pending.`
+        );
         release(false);
         await loadData(false);
         return cloned;
@@ -1325,6 +1337,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     executeReceiveAllocation,
     executeRevertAllocation,
     executeBulkVendorReceive,
+    handleSetAllocationNotApplicable,
     handleDuplicateAllocationRow,
     handleAddCustomAllocationRow,
     handleDeleteAllocationRow,

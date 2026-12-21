@@ -17,6 +17,7 @@ import {
 } from '../follow-up/followUpUtils';
 import {
   formatPrintingSummary,
+  isAllocationApplicable,
   matchesPrintingDetailsQuery,
   sortAllocations,
 } from './orderBomUtils';
@@ -365,7 +366,7 @@ export function groupOrderIntoContextualSections(
   allocations?: MaterialAllocation[] | null,
   steps?: OrderFollowUpStep[] | null
 ): GroupedOrderSections {
-  const sortedAllocs = sortAllocations(allocations ?? []);
+  const sortedAllocs = sortAllocations((allocations ?? []).filter(isAllocationApplicable));
   const sortedSteps = sortFollowUpSteps(steps ?? []);
 
   let orderConfirmationStep: OrderFollowUpStep | null = null;
@@ -699,9 +700,10 @@ export function filterUnifiedOrders(
       const matchNotes = (order.notes ?? '').toLowerCase().includes(query);
       const matchBom = (order.material_allocations ?? []).some(
         (a) =>
-          a.component_name.toLowerCase().includes(query) ||
-          (a.description ?? '').toLowerCase().includes(query) ||
-          matchesPrintingDetailsQuery(a.printing_details, query)
+          isAllocationApplicable(a) &&
+          (a.component_name.toLowerCase().includes(query) ||
+            (a.description ?? '').toLowerCase().includes(query) ||
+            matchesPrintingDetailsQuery(a.printing_details, query))
       );
       const matchStepNote = steps.some((s) =>
         (s.custom_message ?? '').toLowerCase().includes(query)
@@ -1083,7 +1085,7 @@ export function extractMatchedOrderContext(
   const bomFilter = filters.bomFilter ?? 'all';
 
   const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
-  const allocs = sortAllocations(order.material_allocations ?? []);
+  const allocs = sortAllocations((order.material_allocations ?? []).filter(isAllocationApplicable));
   const batchDetails = sortBatchDetails(order.batch_details);
 
   const matchedStepIds = new Set<string>();
@@ -1257,7 +1259,7 @@ export function buildUnifiedOrdersCsvRows(
     const variantsText = Array.isArray(order.variants)
       ? order.variants.map((v) => String(v)).join('; ')
       : '';
-    const allocs = sortAllocations(order.material_allocations ?? []);
+    const allocs = sortAllocations((order.material_allocations ?? []).filter(isAllocationApplicable));
     const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
     const batchDetails = sortBatchDetails(order.batch_details);
 

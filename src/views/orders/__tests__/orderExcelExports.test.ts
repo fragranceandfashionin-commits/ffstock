@@ -447,5 +447,27 @@ describe('orderExcelExports', () => {
       expect(printBytes[0]).toBe(0x50); // 'P'
       expect(printBytes[1]).toBe(0x4b); // 'K'
     });
+
+    it('excludes not_applicable Printing rows from Excel exportability and workbooks', () => {
+      const order = makeOrder({
+        material_allocations: [
+          makeAlloc({
+            id: 'p-na',
+            status: 'not_applicable',
+            description: 'Old draft before marking N/A',
+            vendor_id: 'sup-1',
+            printing_details: [
+              {
+                bottle_name: '100ml Bottle',
+                variants: [{ variant_name: '100ml', process: 'Gold Foil', qty: 500 }],
+              },
+            ],
+          }),
+        ],
+      });
+
+      expect(hasExportablePrintingData(order, 'bottles_finish')).toBe(false);
+      expect(getExportablePrintingTotalQty(order, 'bottles_finish')).toBe(0);
+    });
   });
 });

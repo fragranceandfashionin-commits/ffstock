@@ -3,6 +3,7 @@ import {
   batchRevertAllocationsToPending,
   markAllocationReceived,
   revertAllocationToPending,
+  setAllocationNotApplicable,
 } from '@/lib/queries';
 import type {
   MaterialAllocation,
@@ -507,6 +508,82 @@ export async function executeBulkVendorReceiveWorkflow(
     return true;
   } catch (err) {
     runtime.toast.error(getErrorMessage(err, 'Failed to bulk receive components'));
+    return false;
+  } finally {
+    release();
+  }
+}
+
+export async function executeSetAllocationNotApplicableWorkflow(
+  runtime: OrdersMutationRuntime,
+  alloc: MaterialAllocation,
+  order: UnifiedProductionOrder | null,
+  notApplicable = true
+): Promise<boolean> {
+  if (!runtime.canEditOrders()) {
+    runtime.toast.error(
+      'Permission denied: You do not have permission to change component applicability.'
+    );
+    return false;
+  }
+  if (order && (order.status === 'completed' || order.status === 'cancelled')) {
+    runtime.toast.error(
+      `Cannot modify components for archived order ${order.order_no}.`
+    );
+    return false;
+  }
+  if (notApplicable && alloc.status === 'received') {
+    runtime.toast.error(
+      `Revert ${alloc.component_name} to pending before marking it Not Applicable.`
+    );
+    return false;
+  }
+
+  const release = runtime.beginMutation([alloc.id, order?.id]);
+
+  try {
+    if (runtime.isOffline()) {
+      throw new Error('Workstation is offline. Reconnect before updating component status.');
+    }
+
+    const res = await setAllocationNotApplicable(alloc.id, notApplicable);
+    if (!runtime.isMounted()) return false;
+    runtime.markLocalIds([alloc.id, order?.id]);
+
+    const nextOrderStatus =
+      (res.order_status as UnifiedProductionOrder['status']) || order?.status;
+
+    runtime.patchAllocation(
+      alloc.id,
+      {
+        status: res.status,
+        received_at: null,
+        qty_received: null,
+        ...(res.updated_at !== undefined ? { updated_at: res.updated_at } : {}),
+      },
+      nextOrderStatus
+    );
+
+    if (notApplicable) {
+      const undoAction = {
+        action: {
+          label: 'UNDO',
+          onClick: () => {
+            void executeSetAllocationNotApplicableWorkflow(runtime, { ...alloc, status: 'not_applicable' }, order, false);
+          },
+        },
+      };
+      runtime.toast.success(
+        `Marked ${alloc.component_name} as Not Applicable${order?.order_no ? ` on ${order.order_no}` : ''}.`,
+        undoAction
+      );
+    } else {
+      runtime.toast.success(`Restored ${alloc.component_name} to pending`);
+    }
+
+    return true;
+  } catch (err) {
+    runtime.toast.error(getErrorMessage(err, 'Failed to update component applicability'));
     return false;
   } finally {
     release();

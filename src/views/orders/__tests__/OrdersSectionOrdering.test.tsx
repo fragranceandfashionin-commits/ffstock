@@ -968,5 +968,83 @@ describe('OrdersView — Section Ordering & Order Modals', () => {
     expect(screen.getByDisplayValue('100ml Clear')).toBeInTheDocument();
     expect(screen.queryByDisplayValue('Gold Sticker')).not.toBeInTheDocument();
   });
+
+  it('renders Not Applicable button on every pending component line, hides N/A components everywhere, and allows optional restore', async () => {
+    const order = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a-bot', component_name: 'Bottles', sort_order: 1, status: 'received' }),
+        makeAlloc({ id: 'a-coat', component_name: 'Coating', sort_order: 7, status: 'pending', timeline: null }),
+        makeAlloc({ id: 'a-prt', component_name: 'Printing', sort_order: 8, status: 'pending', timeline: null }),
+        makeAlloc({ id: 'a-cap', component_name: 'Cap', sort_order: 6, status: 'not_applicable', timeline: null }),
+      ],
+    });
+    const hookVal = buildHookValue([order]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    // Cap was marked not_applicable -> completely hidden from active sections, counts, and Section 3 disappears
+    expect(screen.queryByText('Cap')).not.toBeInTheDocument();
+    expect(screen.queryByText('Cap & Atomizer')).not.toBeInTheDocument();
+    // Materials meter excludes not_applicable Cap: 1/3 (Bottles received out of Bottles, Coating, Printing)
+    expect(screen.getByText('Materials 1/3')).toBeInTheDocument();
+
+    // Every pending component line (Coating, Printing) has a Not Applicable button; received Bottles does not
+    expect(screen.getByRole('button', { name: 'Mark Coating as Not Applicable' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mark Printing as Not Applicable' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Mark Bottles as Not Applicable' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Printing as Not Applicable' }));
+
+    await waitFor(() => {
+      expect(hookVal.handleSetAllocationNotApplicable).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'a-prt', component_name: 'Printing' }),
+        expect.objectContaining({ id: 'ord-1' }),
+        true
+      );
+    });
+
+    // Collapsed footer toggle lets operator restore a hidden N/A item if needed
+    const naDrawerBtn = screen.getByRole('button', { name: /Not Applicable \(1\)/i });
+    fireEvent.click(naDrawerBtn);
+    expect(screen.getByText('Hidden Not Applicable Components (1)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+
+    await waitFor(() => {
+      expect(hookVal.handleSetAllocationNotApplicable).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'a-cap', component_name: 'Cap' }),
+        expect.objectContaining({ id: 'ord-1' }),
+        false
+      );
+    });
+  });
+
+  it('skips unmount draft flush when marking a dirty component row Not Applicable', async () => {
+    const order = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a-coat', component_name: 'Coating', sort_order: 7, status: 'pending', description: '' }),
+      ],
+    });
+    const hookVal = buildHookValue([order]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    const { unmount } = render(<OrdersView />);
+
+    const specInput = await screen.findByLabelText('Spec / Notes for Coating');
+    fireEvent.focus(specInput);
+    fireEvent.change(specInput, { target: { value: 'Unsaved draft text' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Coating as Not Applicable' }));
+    await waitFor(() => {
+      expect(hookVal.handleSetAllocationNotApplicable).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'a-coat' }),
+        expect.objectContaining({ id: 'ord-1' }),
+        true
+      );
+    });
+
+    unmount();
+    expect(hookVal.handleAllocationFieldChange).not.toHaveBeenCalled();
+  });
 });
 

@@ -4,6 +4,8 @@ import {
   formatPrintingSummary,
   getDefaultDueDateFromOrderDate,
   getSpecPlaceholderForComponent,
+  isAllocationApplicable,
+  isAllocationDeletable,
   isPrintingComponent,
   mapFailedBatchOrderLines,
   matchesPrintingDetailsQuery,
@@ -174,5 +176,30 @@ describe('orderBomUtils batch validation & helpers', () => {
     expect(formatPrintingSummary(normalized)).toBe('100ml Clear (50ml — Gold Foil: 300, 100)');
     expect(matchesPrintingDetailsQuery(normalized, 'gold foil')).toBe(true);
     expect(matchesPrintingDetailsQuery(normalized, 'silver')).toBe(false);
+  });
+
+  it('ignores not_applicable rows in isAllocationApplicable and isAllocationDeletable duplicate counting', () => {
+    const base = {
+      order_id: 'ord-1',
+      source: 'vendor' as const,
+      description: null,
+      vendor_id: null,
+      stock_item_id: null,
+      timeline: null,
+      received_at: null,
+      remarks: null,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+    const bot1 = { ...base, id: 'b1', component_name: 'Bottles', sort_order: 1, status: 'pending' as const };
+    const bot2 = { ...base, id: 'b2', component_name: 'Bottles', sort_order: 1, status: 'not_applicable' as const };
+    const custom = { ...base, id: 'c1', component_name: 'Ribbon', sort_order: 99, status: 'pending' as const };
+
+    expect(isAllocationApplicable(bot1)).toBe(true);
+    expect(isAllocationApplicable(bot2)).toBe(false);
+
+    // Since bot2 is not_applicable, bot1 is the only visible Bottles row and must remain protected
+    expect(isAllocationDeletable(bot1, [bot1, bot2])).toBe(false);
+    expect(isAllocationDeletable(bot2, [bot1, bot2])).toBe(false);
+    expect(isAllocationDeletable(custom, [bot1, bot2, custom])).toBe(true);
   });
 });

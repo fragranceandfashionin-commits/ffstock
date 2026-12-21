@@ -26,6 +26,7 @@ import {
   type FollowUpReadinessFilter,
 } from '../follow-up/followUpUtils';
 import { MatchedOrderContextBody } from './MatchedOrderContextBody';
+import { isAllocationApplicable } from './orderBomUtils';
 import {
   CANONICAL_FOLLOW_UP_STAGES,
   resolveOrderedStageMeta,
@@ -59,6 +60,10 @@ export type OrdersChecklistViewProps = {
   onStepMessageSave: (orderId: string, stepId: string, nextMessage: string) => Promise<boolean>;
   onInitFollowUpSteps: (orderId: string) => Promise<boolean>;
   onInitiateReceive: (alloc: MaterialAllocation, order: UnifiedProductionOrder) => void;
+  onMarkNotApplicable?: (
+    alloc: MaterialAllocation,
+    order: UnifiedProductionOrder
+  ) => Promise<boolean> | void;
   onOpenOrderCard: (orderId: string, sectionId?: ContextualSectionId) => void;
 };
 
@@ -88,6 +93,7 @@ export function OrdersChecklistView({
   onStepMessageSave,
   onInitFollowUpSteps,
   onInitiateReceive,
+  onMarkNotApplicable,
   onOpenOrderCard,
 }: OrdersChecklistViewProps) {
   const today = propToday ?? getTodayDateString();
@@ -258,7 +264,7 @@ export function OrdersChecklistView({
   };
 
   const renderBomSummaryCell = (order: UnifiedProductionOrder) => {
-    const allocs = order.material_allocations ?? [];
+    const allocs = (order.material_allocations ?? []).filter(isAllocationApplicable);
     const total = allocs.length;
     const received = allocs.filter((a) => a.status === 'received').length;
     const allReceived = total > 0 && received === total;
@@ -515,8 +521,9 @@ export function OrdersChecklistView({
                   const isOverdue = !isArchived && Boolean(order.due_date && order.due_date < today);
                   const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
                   const stats = computeOrderFollowUpStats(steps);
-                  const totalBom = order.material_allocations.length;
-                  const receivedBom = order.material_allocations.filter(
+                  const applicableAllocs = order.material_allocations.filter(isAllocationApplicable);
+                  const totalBom = applicableAllocs.length;
+                  const receivedBom = applicableAllocs.filter(
                     (a) => a.status === 'received'
                   ).length;
                   const isRecentlyResolved =
@@ -620,6 +627,7 @@ export function OrdersChecklistView({
                               onStepMessageSave(rowOrderId ?? order.id, stepId, nextMessage)
                             }
                             onInitiateReceive={onInitiateReceive}
+                            onMarkNotApplicable={onMarkNotApplicable}
                             onOpenSection={(secId) => onOpenOrderCard(order.id, secId)}
                             onOpenCard={() => onOpenOrderCard(order.id)}
                             showEmptySummary
@@ -651,8 +659,9 @@ export function OrdersChecklistView({
               const isOverdue = !isArchived && Boolean(order.due_date && order.due_date < today);
               const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
               const stats = computeOrderFollowUpStats(steps);
-              const totalBom = order.material_allocations.length;
-              const receivedBom = order.material_allocations.filter(
+              const applicableAllocs = order.material_allocations.filter(isAllocationApplicable);
+              const totalBom = applicableAllocs.length;
+              const receivedBom = applicableAllocs.filter(
                 (a) => a.status === 'received'
               ).length;
               const isRecentlyResolved =
@@ -721,6 +730,7 @@ export function OrdersChecklistView({
                         onStepMessageSave(rowOrderId ?? order.id, stepId, nextMessage)
                       }
                       onInitiateReceive={onInitiateReceive}
+                      onMarkNotApplicable={onMarkNotApplicable}
                       onOpenSection={(secId) => onOpenOrderCard(order.id, secId)}
                       onOpenCard={() => onOpenOrderCard(order.id)}
                       showEmptySummary

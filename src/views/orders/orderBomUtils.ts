@@ -31,6 +31,13 @@ export function isPrintingComponent(componentName: string): boolean {
 }
 
 /**
+ * Returns true when a BOM component line is applicable to the order (not marked N/A).
+ */
+export function isAllocationApplicable(alloc: Pick<MaterialAllocation, 'status'>): boolean {
+  return alloc.status !== 'not_applicable';
+}
+
+/**
  * Normalizes raw printing_details from DB or UI state into canonical trimmed entries,
  * dropping malformed/empty rows while preserving valid multi-bottle & multi-variant lines.
  */
@@ -277,14 +284,16 @@ export function isAllocationDeletable(
   alloc: MaterialAllocation,
   allAllocations: MaterialAllocation[]
 ): boolean {
-  if (alloc.status === 'received') return false;
+  if (alloc.status !== 'pending') return false;
 
   // Custom rows (sort_order > 10) are always deletable when pending
   if (alloc.sort_order > 10) return true;
 
-  // For canonical rows, allow deletion only if there is more than one row with this component_name
+  // For canonical rows, allow deletion only if more than one applicable row shares this component_name
   const duplicateCount = allAllocations.filter(
-    (a) => a.component_name.toLowerCase().trim() === alloc.component_name.toLowerCase().trim()
+    (a) =>
+      isAllocationApplicable(a) &&
+      a.component_name.toLowerCase().trim() === alloc.component_name.toLowerCase().trim()
   ).length;
 
   return duplicateCount > 1;

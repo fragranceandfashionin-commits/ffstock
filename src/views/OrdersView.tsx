@@ -231,6 +231,7 @@ export function OrdersView({
     executeReceiveAllocation,
     executeRevertAllocation,
     executeBulkVendorReceive,
+    handleSetAllocationNotApplicable,
     handleDuplicateAllocationRow,
     handleAddCustomAllocationRow,
     handleDeleteAllocationRow,
@@ -1770,6 +1771,9 @@ export function OrdersView({
                 orderNo: orders.find((o) => o.id === alloc.order_id)?.order_no,
               })
             }
+            onMarkNotApplicable={(alloc, ord) =>
+              handleSetAllocationNotApplicable(alloc, ord, true)
+            }
             onOpenNewSkuModal={setSkuTargetAllocation}
             onInitFollowUpSteps={handleInitFollowUpSteps}
             sharedPrintingTrackRef={resolvedPrintingTrackRef}
@@ -1806,6 +1810,10 @@ export function OrdersView({
             onReassignVendor={(allocationId, vendorId) =>
               handleAllocationFieldChange(allocationId, 'vendor_id', vendorId)
             }
+            onMarkNotApplicable={(alloc) => {
+              const parentOrder = orders.find((o) => o.id === alloc.order_id) ?? null;
+              return handleSetAllocationNotApplicable(alloc, parentOrder, true);
+            }}
             onItemsCreated={registerCreatedItems}
             onPrintVendorSheet={(groups, totalPendingCount) =>
               triggerPrint({ mode: 'vendor_pending', groups, totalPendingCount })
@@ -1918,6 +1926,9 @@ export function OrdersView({
                 onStepMessageSave={handleStepMessageSave}
                 onInitFollowUpSteps={handleInitFollowUpSteps}
                 onInitiateReceive={(alloc, ord) => handleRequestReceive(alloc, ord, undefined, 'initiate')}
+                onMarkNotApplicable={(alloc, ord) =>
+                  handleSetAllocationNotApplicable(alloc, ord, true)
+                }
                 onOpenOrderCard={handleOpenOrderCardFromChecklist}
               />
             ) : (
@@ -1962,6 +1973,12 @@ export function OrdersView({
                     onInitiateReceive={handleCardInitiateReceive}
                     onOpenCustomReceive={handleCardOpenCustomReceive}
                     onRevertAllocation={handleCardRevertAllocation}
+                    onMarkNotApplicable={(alloc, ord) =>
+                      handleSetAllocationNotApplicable(alloc, ord, true)
+                    }
+                    onRestoreNotApplicable={(alloc, ord) =>
+                      handleSetAllocationNotApplicable(alloc, ord, false)
+                    }
                     onOpenNewSkuModal={setSkuTargetAllocation}
                     onCopySummary={handleCopySummary}
                     onPrintOrder={handleCardPrintOrder}

@@ -37,6 +37,7 @@ import type {
 import { classNames, formatDate, getTodayDateString } from '@/lib/utils';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { formatPrintingSummary, isServiceComponent, type PrintingTrackEntry } from './orderBomUtils';
+import { NotApplicableButton } from './NotApplicableButton';
 import { SectionSlotsBody } from './SectionSlotsBody';
 import {
   CONTEXTUAL_SECTIONS,
@@ -110,6 +111,10 @@ export type ComponentTrackerPanelProps = {
     alloc: MaterialAllocation,
     orderStatus: UnifiedProductionOrder['status']
   ) => void;
+  onMarkNotApplicable?: (
+    alloc: MaterialAllocation,
+    order: UnifiedProductionOrder
+  ) => Promise<boolean> | void;
   onOpenNewSkuModal: (target: {
     id: string;
     component_name: string;
@@ -177,6 +182,7 @@ export function ComponentTrackerPanel({
   onInitiateReceive,
   onOpenCustomReceive,
   onRevertAllocation,
+  onMarkNotApplicable,
   onOpenNewSkuModal,
   onInitFollowUpSteps,
   sharedPrintingTrackRef,
@@ -626,7 +632,7 @@ export function ComponentTrackerPanel({
                                 {isService ? 'Done' : alloc.inward_batch?.batch_no || 'Received'}
                               </span>
                             ) : canEditOrders || (alloc.source === 'stock' && canAllocateStockBom) ? (
-                              <div className="inline-flex items-center gap-1">
+                              <div className="inline-flex flex-wrap items-center gap-1">
                                 <button
                                   type="button"
                                   onClick={() => onInitiateReceive(alloc, order)}
@@ -642,6 +648,13 @@ export function ComponentTrackerPanel({
                                 >
                                   <SlidersHorizontal className="h-3 w-3" />
                                 </button>
+                                {canEditOrders && onMarkNotApplicable && (
+                                  <NotApplicableButton
+                                    componentName={alloc.component_name}
+                                    size="touch"
+                                    onTrigger={() => onMarkNotApplicable(alloc, order)}
+                                  />
+                                )}
                               </div>
                             ) : (
                               <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800">
@@ -868,7 +881,7 @@ export function ComponentTrackerPanel({
                                       : 'Verified'}
                                   </span>
                                 ) : canEditOrders || (alloc.source === 'stock' && canAllocateStockBom) ? (
-                                  <div className="inline-flex items-center gap-1 shrink-0">
+                                  <div className="inline-flex flex-wrap items-center gap-1 shrink-0">
                                     <button
                                       type="button"
                                       onClick={() => onInitiateReceive(alloc, order)}
@@ -889,6 +902,13 @@ export function ComponentTrackerPanel({
                                     >
                                       <SlidersHorizontal className="h-3 w-3" />
                                     </button>
+                                    {canEditOrders && onMarkNotApplicable && (
+                                      <NotApplicableButton
+                                        componentName={alloc.component_name}
+                                        size="xs"
+                                        onTrigger={() => onMarkNotApplicable(alloc, order)}
+                                      />
+                                    )}
                                   </div>
                                 ) : (
                                   <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800 shrink-0">
@@ -1103,6 +1123,7 @@ export function ComponentTrackerPanel({
                     onInitiateReceive={onInitiateReceive}
                     onOpenCustomReceive={onOpenCustomReceive}
                     onRevertAllocation={onRevertAllocation}
+                    onMarkNotApplicable={onMarkNotApplicable}
                     onOpenNewSkuModal={onOpenNewSkuModal}
                     onInitFollowUpSteps={onInitFollowUpSteps}
                     onViewChange={onViewChange}

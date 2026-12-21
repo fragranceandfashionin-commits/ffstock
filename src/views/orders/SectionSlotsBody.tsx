@@ -76,6 +76,10 @@ export type SectionSlotsBodyProps = {
     alloc: MaterialAllocation,
     orderStatus: UnifiedProductionOrder['status']
   ) => void;
+  onMarkNotApplicable?: (
+    alloc: MaterialAllocation,
+    order: UnifiedProductionOrder
+  ) => Promise<boolean> | void;
   onOpenNewSkuModal: (target: {
     id: string;
     component_name: string;
@@ -123,6 +127,7 @@ export const SectionSlotsBody = memo(function SectionSlotsBody({
   onInitiateReceive,
   onOpenCustomReceive,
   onRevertAllocation,
+  onMarkNotApplicable,
   onOpenNewSkuModal,
   onInitFollowUpSteps,
   onViewChange,
@@ -234,6 +239,7 @@ export const SectionSlotsBody = memo(function SectionSlotsBody({
               onInitiateReceive={onInitiateReceive}
               onOpenCustomReceive={onOpenCustomReceive}
               onRevertAllocation={onRevertAllocation}
+              onMarkNotApplicable={onMarkNotApplicable}
               onOpenNewSkuModal={onOpenNewSkuModal}
               onViewChange={onViewChange}
               sharedPrintingTrackRef={sharedPrintingTrackRef}

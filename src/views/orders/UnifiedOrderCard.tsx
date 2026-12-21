@@ -44,7 +44,7 @@ import {
   sortFollowUpSteps,
   type FollowUpReadinessFilter,
 } from '../follow-up/followUpUtils';
-import type { PrintingTrackEntry } from './orderBomUtils';
+import { isAllocationApplicable, type PrintingTrackEntry } from './orderBomUtils';
 import { MatchedOrderContextBody } from './MatchedOrderContextBody';
 import { SectionSlotsBody } from './SectionSlotsBody';
 import {
@@ -125,6 +125,14 @@ export type UnifiedOrderCardProps = {
     alloc: MaterialAllocation,
     orderStatus: UnifiedProductionOrder['status']
   ) => void;
+  onMarkNotApplicable?: (
+    alloc: MaterialAllocation,
+    order: UnifiedProductionOrder
+  ) => Promise<boolean> | void;
+  onRestoreNotApplicable?: (
+    alloc: MaterialAllocation,
+    order: UnifiedProductionOrder
+  ) => Promise<boolean> | void;
   onOpenNewSkuModal: (target: {
     id: string;
     component_name: string;
@@ -199,6 +207,8 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
   onInitiateReceive,
   onOpenCustomReceive,
   onRevertAllocation,
+  onMarkNotApplicable,
+  onRestoreNotApplicable,
   onOpenNewSkuModal,
   onCopySummary,
   onPrintOrder,
@@ -298,14 +308,24 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
   const isFollowUpReadOnly = !canEditFollowUps || isArchived;
   const isOrderOverdue = !isArchived && Boolean(order.due_date && order.due_date < effectiveToday);
 
+  const [showNotApplicableDrawer, setShowNotApplicableDrawer] = useState(false);
+
   const allocations = order.material_allocations;
+  const applicableAllocations = useMemo(
+    () => allocations.filter(isAllocationApplicable),
+    [allocations]
+  );
+  const notApplicableAllocations = useMemo(
+    () => allocations.filter((a) => a.status === 'not_applicable'),
+    [allocations]
+  );
   const steps = useMemo(() => sortFollowUpSteps(order.follow_up_steps), [order.follow_up_steps]);
   const followUpStats = useMemo(() => computeOrderFollowUpStats(steps), [steps]);
 
-  const totalBom = allocations.length;
+  const totalBom = applicableAllocations.length;
   const receivedBom = useMemo(
-    () => allocations.filter((a) => a.status === 'received').length,
-    [allocations]
+    () => applicableAllocations.filter((a) => a.status === 'received').length,
+    [applicableAllocations]
   );
   const bomPct = totalBom > 0 ? Math.round((receivedBom / totalBom) * 100) : 0;
   const allBomReceived = totalBom > 0 && receivedBom === totalBom;
@@ -314,15 +334,24 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
     () => (isExpanded ? groupOrderIntoContextualSections(allocations, steps) : null),
     [isExpanded, allocations, steps]
   );
+  const hasSectionContent = (sec: {
+    id: ContextualSectionId;
+    bomTotalCount: number;
+    stepsTotalCount: number;
+  }) => sec.bomTotalCount > 0 || sec.stepsTotalCount > 0 || sec.id === 'raw_material_custom';
   const completedSectionsCount = useMemo(
-    () => (grouped ? grouped.sections.filter((s) => !s.hasActionNeeded).length : 0),
+    () =>
+      grouped
+        ? grouped.sections.filter((s) => hasSectionContent(s) && !s.hasActionNeeded).length
+        : 0,
     [grouped]
   );
   const visibleSections = useMemo(
     () =>
       grouped
         ? grouped.sections.filter((s) => {
-            if (focusedSectionId && s.id !== focusedSectionId) return false;
+            if (focusedSectionId) return s.id === focusedSectionId;
+            if (!hasSectionContent(s)) return false;
             if (actionNeededOnly && !s.hasActionNeeded) return false;
             return true;
           })
@@ -880,6 +909,7 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
             onStepStatusChange={handleFollowUpStatusChange}
             onStepMessageSave={handleFollowUpMessageSave}
             onInitiateReceive={(alloc, targetOrder) => onInitiateReceive(alloc, targetOrder)}
+            onMarkNotApplicable={onMarkNotApplicable}
             onOpenSection={(secId) => handleOpenSectionFromStrip(secId)}
           />
         </div>
@@ -1021,7 +1051,9 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
               >
                 All Sections
               </button>
-              {(grouped?.sections ?? []).map((sec) => {
+              {(grouped?.sections ?? [])
+                .filter((sec) => hasSectionContent(sec) || focusedSectionId === sec.id)
+                .map((sec) => {
                 const isSelected = focusedSectionId === sec.id;
                 const dotColor =
                   sec.stepsNoCount > 0
@@ -1178,6 +1210,7 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
                           onInitiateReceive={onInitiateReceive}
                           onOpenCustomReceive={onOpenCustomReceive}
                           onRevertAllocation={onRevertAllocation}
+                          onMarkNotApplicable={onMarkNotApplicable}
                           onOpenNewSkuModal={onOpenNewSkuModal}
                           onInitFollowUpSteps={onInitFollowUpSteps}
                           onViewChange={onViewChange}
@@ -1193,19 +1226,71 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
             </div>
           )}
 
+          {/* Optional Collapsed Drawer to Restore N/A Components (active orders only) */}
+          {!isArchived && showNotApplicableDrawer && notApplicableAllocations.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-700">
+                  Hidden Not Applicable Components ({notApplicableAllocations.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowNotApplicableDrawer(false)}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  Hide
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {notApplicableAllocations.map((naAlloc) => (
+                  <div
+                    key={naAlloc.id}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px]"
+                  >
+                    <span className="font-semibold text-slate-700">{naAlloc.component_name}</span>
+                    {!isOrderReadOnly && onRestoreNotApplicable && (
+                      <button
+                        type="button"
+                        onClick={() => void onRestoreNotApplicable(naAlloc, order)}
+                        className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Restore
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Compact Order Card Footer for Quick Collapse on Tall Orders */}
-          <div className="flex items-center justify-between pt-1.5 border-t border-slate-200/70 text-[11px] text-slate-500">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 text-[11px] text-slate-500">
             <span className="font-mono font-semibold text-slate-600">
               {order.order_no} &bull; {order.product_name}
             </span>
-            <button
-              type="button"
-              onClick={() => onToggleExpand(order.id)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
-            >
-              <ChevronUp className="h-3.5 w-3.5" />
-              Collapse Order
-            </button>
+            <div className="flex items-center gap-2">
+              {!isArchived && notApplicableAllocations.length > 0 && (
+                <button
+                  type="button"
+                  aria-expanded={showNotApplicableDrawer}
+                  onClick={() => setShowNotApplicableDrawer((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
+                  title="Inspect or restore components marked Not Applicable"
+                >
+                  <Ban className="h-3 w-3 text-slate-400" />
+                  <span>Not Applicable ({notApplicableAllocations.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onToggleExpand(order.id)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+                Collapse Order
+              </button>
+            </div>
           </div>
         </div>
       )}

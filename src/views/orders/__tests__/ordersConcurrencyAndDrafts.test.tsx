@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, act } from '@testing-library/react';
 import type {
   Client,
   Item,
@@ -19,6 +19,20 @@ import {
 import { BulkVendorReceiveModal } from '../BulkVendorReceiveModal';
 import { PendingBySupplierPanel } from '../PendingBySupplierPanel';
 import { FollowUpStepRow } from '../../follow-up/FollowUpStepRow';
+import { executeSetAllocationNotApplicableWorkflow } from '../ordersAllocationWorkflows';
+import type { OrdersMutationRuntime } from '../ordersStoreTypes';
+
+const { setAllocationNotApplicableMock } = vi.hoisted(() => ({
+  setAllocationNotApplicableMock: vi.fn(),
+}));
+
+vi.mock('@/lib/queries', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/queries')>('@/lib/queries');
+  return {
+    ...actual,
+    setAllocationNotApplicable: setAllocationNotApplicableMock,
+  };
+});
 
 vi.mock('@/components/Toast', () => ({
   useToast: () => ({
@@ -478,5 +492,155 @@ describe('Draft preservation under background Realtime refreshes', () => {
       />
     );
     expect(within(screen.getByRole('radiogroup')).getByRole('radio', { name: 'No' })).toBeDisabled();
+  });
+
+  it('executeSetAllocationNotApplicableWorkflow enforces guards, patches allocation & order status, and supports UNDO', async () => {
+    const baseOrder = makeBaseOrder();
+    const alloc = { ...baseOrder.material_allocations[0], id: 'alloc-coat', component_name: 'Coating' };
+    const patchAllocation = vi.fn();
+    const toastSuccess = vi.fn();
+    const toastError = vi.fn();
+    const beginRelease = vi.fn();
+
+    const runtime: OrdersMutationRuntime = {
+      isMounted: () => true,
+      isOffline: () => false,
+      canEditOrders: () => true,
+      canEditFollowUps: () => true,
+      canAllocateStockBom: () => true,
+      canReverseAllocation: () => true,
+      beginMutation: () => beginRelease,
+      markLocalIds: vi.fn(),
+      drainPendingSilentReload: vi.fn(),
+      getOrders: () => [baseOrder],
+      updateOrders: vi.fn(),
+      patchStep: vi.fn(),
+      patchAllocation,
+      patchBatchDetail: vi.fn(),
+      getItems: () => [],
+      getSuppliers: () => [],
+      prependRecentlyReceived: vi.fn(),
+      removeRecentlyReceived: vi.fn(),
+      toast: {
+        success: toastSuccess,
+        error: toastError,
+        info: vi.fn(),
+        warning: vi.fn(),
+      },
+    };
+
+    // 1. Received allocation cannot be marked N/A directly
+    const blockedReceived = await executeSetAllocationNotApplicableWorkflow(
+      runtime,
+      { ...alloc, status: 'received' },
+      baseOrder,
+      true
+    );
+    expect(blockedReceived).toBe(false);
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining('Revert Coating to pending'));
+
+    // 2. Marking pending allocation N/A calls RPC, patches state, and offers UNDO
+    setAllocationNotApplicableMock.mockResolvedValueOnce({
+      success: true,
+      allocation_id: 'alloc-coat',
+      status: 'not_applicable',
+      order_status: 'in_progress',
+      updated_at: '2026-12-21T12:00:00Z',
+    });
+
+    const ok = await executeSetAllocationNotApplicableWorkflow(runtime, alloc, baseOrder, true);
+    expect(ok).toBe(true);
+    expect(setAllocationNotApplicableMock).toHaveBeenCalledWith('alloc-coat', true);
+    expect(patchAllocation).toHaveBeenCalledWith(
+      'alloc-coat',
+      expect.objectContaining({ status: 'not_applicable', updated_at: '2026-12-21T12:00:00Z' }),
+      'in_progress'
+    );
+    expect(beginRelease).toHaveBeenCalledTimes(1);
+
+    const toastCall = toastSuccess.mock.calls[0];
+    expect(toastCall[0]).toContain('Marked Coating as Not Applicable');
+    expect(toastCall[1]?.action?.label).toBe('UNDO');
+
+    // 3. Clicking UNDO restores back to pending
+    setAllocationNotApplicableMock.mockResolvedValueOnce({
+      success: true,
+      allocation_id: 'alloc-coat',
+      status: 'pending',
+      order_status: 'planning',
+      updated_at: '2026-12-21T12:00:05Z',
+    });
+    toastCall[1].action.onClick();
+    await vi.waitFor(() => {
+      expect(setAllocationNotApplicableMock).toHaveBeenCalledWith('alloc-coat', false);
+    });
+  });
+
+  it('PendingBySupplierPanel exposes Not Applicable button on both assigned and unassigned pending lines', async () => {
+    const vendor: Supplier = {
+      id: 'sup-1',
+      name: 'GlassWorks',
+      contact: null,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+    const assignedAlloc: MaterialAllocationWithVendorRelations = {
+      ...makeBaseOrder().material_allocations[0],
+      id: 'a-sup',
+      component_name: 'Coating',
+      vendor_id: 'sup-1',
+      vendor,
+      order: makeBaseOrder(),
+    };
+    const unassignedAlloc: MaterialAllocationWithVendorRelations = {
+      ...makeBaseOrder().material_allocations[0],
+      id: 'a-un',
+      component_name: 'Printing',
+      vendor_id: null,
+      vendor: null,
+      order: makeBaseOrder(),
+    };
+    const onMarkNotApplicable = vi.fn().mockResolvedValue(true);
+
+    render(
+      <PendingBySupplierPanel
+        items={[assignedAlloc, unassignedAlloc]}
+        suppliers={[vendor]}
+        clients={[]}
+        itemsCatalog={[]}
+        canEditOrders={true}
+        canAccessClients={true}
+        searchQuery=""
+        onSearchQueryChange={vi.fn()}
+        selectedVendorId="all"
+        onSelectedVendorIdChange={vi.fn()}
+        selectedClientId="all"
+        onSelectedClientIdChange={vi.fn()}
+        urgencyFilter="all"
+        onUrgencyFilterChange={vi.fn()}
+        onFocusOrder={vi.fn()}
+        onOpenClient={vi.fn()}
+        onInitiateReceive={vi.fn()}
+        onOpenCustomReceive={vi.fn()}
+        onBulkReceive={vi.fn().mockResolvedValue(true)}
+        onReassignVendor={vi.fn().mockResolvedValue(true)}
+        onMarkNotApplicable={onMarkNotApplicable}
+        onItemsCreated={vi.fn()}
+        onPrintVendorSheet={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+
+    const coatBtn = screen.getByRole('button', { name: 'Mark Coating as Not Applicable' });
+    await act(async () => {
+      fireEvent.click(coatBtn);
+    });
+    expect(onMarkNotApplicable).toHaveBeenCalledWith(assignedAlloc);
+
+    const printBtn = screen.getByRole('button', { name: 'Mark Printing as Not Applicable' });
+    await act(async () => {
+      fireEvent.click(printBtn);
+    });
+    expect(onMarkNotApplicable).toHaveBeenCalledWith(unassignedAlloc);
   });
 });

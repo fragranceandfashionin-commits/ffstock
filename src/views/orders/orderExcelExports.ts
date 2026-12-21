@@ -6,6 +6,7 @@ import type {
 } from '@/lib/types/database';
 import { getTodayDateString } from '@/lib/utils';
 import {
+  isAllocationApplicable,
   isPrintingComponent,
   normalizePrintingDetails,
   sortAllocations,
@@ -255,6 +256,7 @@ export function getScopedPrintingAllocations(
   sectionId?: ContextualSectionId
 ): MaterialAllocation[] {
   return sortAllocations(order.material_allocations ?? []).filter((alloc) => {
+    if (!isAllocationApplicable(alloc)) return false;
     if (!isPrintingComponent(alloc.component_name)) return false;
     if (sectionId && resolveSectionForAllocation(alloc) !== sectionId) return false;
     return true;

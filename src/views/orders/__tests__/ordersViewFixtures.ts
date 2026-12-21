@@ -229,6 +229,7 @@ export function buildHookValue(orders: UnifiedProductionOrder[]): UnifiedOrdersH
     executeReceiveAllocation: vi.fn().mockResolvedValue(true),
     executeRevertAllocation: vi.fn().mockResolvedValue(true),
     executeBulkVendorReceive: vi.fn().mockResolvedValue(true),
+    handleSetAllocationNotApplicable: vi.fn().mockResolvedValue(true),
     handleDuplicateAllocationRow: vi.fn().mockResolvedValue(undefined),
     handleAddCustomAllocationRow: vi.fn().mockResolvedValue(true),
     handleDeleteAllocationRow: vi.fn().mockResolvedValue(undefined),

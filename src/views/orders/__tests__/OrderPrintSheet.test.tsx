@@ -291,4 +291,59 @@ describe('OrderPrintSheet', () => {
 
     checkBatchTable();
   });
+
+  it('omits not_applicable components and empty sections on combined and job_card print sheets', () => {
+    const order = makeOrder();
+    order.material_allocations = [
+      ...order.material_allocations.map((a) =>
+        a.component_name === 'Coating' ? { ...a, status: 'not_applicable' as const } : a
+      ),
+      {
+        id: 'a-cap',
+        order_id: 'ord-1',
+        component_name: 'Cap',
+        sort_order: 6,
+        source: 'vendor',
+        description: null,
+        vendor_id: null,
+        stock_item_id: null,
+        timeline: null,
+        status: 'not_applicable',
+        received_at: null,
+        remarks: null,
+        created_at: '2026-12-01T10:00:00Z',
+        qty: 1000,
+        qty_received: null,
+        inward_batch_id: null,
+        receipt_id: null,
+        location: 'Raw Stock Bay A',
+        inward_batch: null,
+      },
+    ];
+
+    const { rerender } = render(
+      <OrderPrintSheet
+        printJob={{ mode: 'combined', order }}
+        suppliers={SUPPLIERS}
+        items={ITEMS}
+      />
+    );
+
+    expect(screen.queryByText('Coating')).not.toBeInTheDocument();
+    expect(screen.queryByText('Cap')).not.toBeInTheDocument();
+    expect(screen.queryByText('3. Cap & Atomizer')).not.toBeInTheDocument();
+    expect(screen.getByText('Bottles')).toBeInTheDocument();
+
+    rerender(
+      <OrderPrintSheet
+        printJob={{ mode: 'job_card', order }}
+        suppliers={SUPPLIERS}
+        items={ITEMS}
+      />
+    );
+
+    expect(screen.queryByText('Coating')).not.toBeInTheDocument();
+    expect(screen.queryByText('Cap')).not.toBeInTheDocument();
+    expect(screen.getByText('Bottles')).toBeInTheDocument();
+  });
 });
