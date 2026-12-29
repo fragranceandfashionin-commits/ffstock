@@ -26,6 +26,7 @@ import { Button, Card, type SearchSelectOption } from '@/components/ui';
 import type { NavigationContext } from '@/components/AppShell';
 import type { View } from '@/lib/types';
 import type {
+  FinishingLotStatus,
   FollowUpStatus,
   Item,
   MaterialAllocation,
@@ -79,6 +80,9 @@ export type UnifiedOrderCardProps = {
   canEditFollowUps: boolean;
   canAllocateStockBom: boolean;
   canReverseAllocation: boolean;
+  canSendCoating?: boolean;
+  canReceiveCoating?: boolean;
+  finishingLotsByAllocationId?: Map<string, FinishingLotStatus[]>;
   canAccessItems?: boolean;
   canAccessView?: (view: View) => boolean;
   today?: string;
@@ -187,6 +191,9 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
   canEditFollowUps,
   canAllocateStockBom,
   canReverseAllocation,
+  canSendCoating = false,
+  canReceiveCoating = false,
+  finishingLotsByAllocationId,
   canAccessItems,
   canAccessView,
   today: propToday,
@@ -928,6 +935,9 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
             canEditOrders={canEditOrders}
             canEditFollowUps={canEditFollowUps}
             canAllocateStockBom={canAllocateStockBom}
+            canSendCoating={canSendCoating}
+            canReceiveCoating={canReceiveCoating}
+            finishingLotsByAllocationId={finishingLotsByAllocationId}
             isFollowUpReadOnly={isFollowUpReadOnly}
             onInitFollowUpSteps={onInitFollowUpSteps}
             onStepStatusChange={handleFollowUpStatusChange}
@@ -1254,6 +1264,10 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
                           canEditFollowUps={canEditFollowUps}
                           canAllocateStockBom={canAllocateStockBom}
                           canReverseAllocation={canReverseAllocation}
+                          canSendCoating={canSendCoating}
+                          canReceiveCoating={canReceiveCoating}
+                          canAccessOutward={Boolean(canAccessView?.('outward'))}
+                          finishingLotsByAllocationId={finishingLotsByAllocationId}
                           canAccessItems={effectiveCanAccessItems}
                           isOrderReadOnly={isOrderReadOnly}
                           isFollowUpReadOnly={isFollowUpReadOnly}

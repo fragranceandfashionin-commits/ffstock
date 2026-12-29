@@ -27,8 +27,10 @@ export type OrderViewLayout = 'cards' | 'checklist';
 export type OrdersFilterToolbarProps = {
   activeMode: OrdersWorkspaceMode;
   onModeSwitch: (nextMode: OrdersWorkspaceMode) => void;
+  onPreloadMode?: (mode: OrdersWorkspaceMode) => void;
   orderViewLayout: OrderViewLayout;
   onOrderViewLayoutChange: (nextLayout: OrderViewLayout) => void;
+  onPreloadLayout?: (layout: OrderViewLayout) => void;
   loading: boolean;
   orders: UnifiedProductionOrder[];
   displayedOrdersCount: number;
@@ -111,8 +113,10 @@ const READINESS_PILLS: Array<{
 export function OrdersFilterToolbar({
   activeMode,
   onModeSwitch,
+  onPreloadMode,
   orderViewLayout,
   onOrderViewLayoutChange,
+  onPreloadLayout,
   loading,
   orders,
   displayedOrdersCount,
@@ -246,7 +250,10 @@ export function OrdersFilterToolbar({
   return (
     <div className="space-y-2 min-w-0">
       {/* Compact Sticky Chrome: Mode Switcher + Primary Search & Status Row */}
-      <div className="lg:sticky lg:top-16 lg:z-30 lg:bg-slate-50/95 lg:backdrop-blur-xs lg:py-1 space-y-2">
+      <div
+        data-orders-sticky-toolbar=""
+        className="lg:sticky lg:top-16 lg:z-30 lg:bg-slate-50/95 lg:backdrop-blur-xs lg:py-1 space-y-2"
+      >
         <div className="min-w-0 w-full flex flex-wrap items-center justify-between gap-2">
           <div className="max-w-full overflow-x-auto scrollbar-none inline-flex flex-nowrap rounded-2xl border border-slate-200 bg-white p-1 shadow-2xs gap-1">
             <button
@@ -281,6 +288,8 @@ export function OrdersFilterToolbar({
 
             <button
               type="button"
+              onMouseEnter={() => onPreloadMode?.('by-component')}
+              onFocus={() => onPreloadMode?.('by-component')}
               onClick={() => onModeSwitch('by-component')}
               className={classNames(
                 'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
@@ -294,6 +303,8 @@ export function OrdersFilterToolbar({
 
             <button
               type="button"
+              onMouseEnter={() => onPreloadMode?.('supplier-pending')}
+              onFocus={() => onPreloadMode?.('supplier-pending')}
               onClick={() => onModeSwitch('supplier-pending')}
               className={classNames(
                 'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
@@ -319,6 +330,8 @@ export function OrdersFilterToolbar({
 
             <button
               type="button"
+              onMouseEnter={() => onPreloadMode?.('recent-inward')}
+              onFocus={() => onPreloadMode?.('recent-inward')}
               onClick={() => onModeSwitch('recent-inward')}
               className={classNames(
                 'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0',
@@ -538,6 +551,8 @@ export function OrdersFilterToolbar({
                     <button
                       type="button"
                       aria-pressed={orderViewLayout === 'checklist'}
+                      onMouseEnter={() => onPreloadLayout?.('checklist')}
+                      onFocus={() => onPreloadLayout?.('checklist')}
                       onClick={() => onOrderViewLayoutChange('checklist')}
                       className={classNames(
                         'inline-flex items-center gap-1 rounded-md px-2 py-1 transition cursor-pointer',

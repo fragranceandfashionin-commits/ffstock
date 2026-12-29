@@ -3,18 +3,20 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ROLE_DEFINITIONS, type MovementWithRelations } from '@/lib/supabase';
 import type { AuthContextType } from '@/lib/auth';
-import type { insertReversalMovement } from '@/lib/queries';
+import type { insertReversalMovement, revertFinishingEvent } from '@/lib/queries';
 import { ReversalModal } from '../ReversalModal';
 
 type ReversalAuthMock = Pick<AuthContextType, 'role' | 'roleDefinition' | 'operatorName' | 'canPerform'>;
 
 const {
   insertReversalMovementMock,
+  revertFinishingEventMock,
   toastSuccessMock,
   toastErrorMock,
   toastWarningMock,
 } = vi.hoisted(() => ({
   insertReversalMovementMock: vi.fn<typeof insertReversalMovement>(),
+  revertFinishingEventMock: vi.fn<typeof revertFinishingEvent>(),
   toastSuccessMock: vi.fn(),
   toastErrorMock: vi.fn(),
   toastWarningMock: vi.fn(),
@@ -29,6 +31,7 @@ const authState: ReversalAuthMock = {
 
 vi.mock('@/lib/queries', () => ({
   insertReversalMovement: insertReversalMovementMock,
+  revertFinishingEvent: revertFinishingEventMock,
 }));
 
 vi.mock('@/components/Toast', () => ({
@@ -274,5 +277,66 @@ describe('ReversalModal', () => {
 
     expect(screen.getByText(/Cannot Reverse \(0 units remaining in Coloring\)/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Confirm Ledger Reversal/i })).toBeDisabled();
+  });
+
+  it('locks quantity and disables partial reversal for synced coating movements', () => {
+    render(
+      <ReversalModal
+        isOpen
+        onClose={vi.fn()}
+        reversalTarget={makeMovement({
+          qty_moved: 100,
+          movement_source: 'outward_coating_forward',
+        })}
+        batchLabel="BAT-2026-001 (100ml Bottle)"
+        availableInStage={60}
+        onSuccess={vi.fn(async () => {})}
+      />
+    );
+
+    const qtyInput = screen.getByPlaceholderText('Enter quantity') as HTMLInputElement;
+    expect(qtyInput.value).toBe('100');
+    expect(qtyInput).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Confirm Ledger Reversal/i })).toBeDisabled();
+  });
+
+  it('routes synced coating movement reversals through revertFinishingEvent with stageMovementId', async () => {
+    revertFinishingEventMock.mockResolvedValueOnce({
+      success: true,
+      reversal_receipt_ids: ['rev-1'],
+      reversal_movement_id: 'mv-rev-1',
+      allocation_ids: ['alloc-1'],
+    });
+    const onSuccess = vi.fn(async () => {});
+    const onClose = vi.fn();
+
+    render(
+      <ReversalModal
+        isOpen
+        onClose={onClose}
+        reversalTarget={makeMovement({
+          id: 'mov-coating-1',
+          qty_moved: 100,
+          movement_source: 'order_coating_receive_print',
+        })}
+        batchLabel="BAT-2026-001 (100ml Bottle)"
+        availableInStage={100}
+        defaultReason="Wrong color returned"
+        onSuccess={onSuccess}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Ledger Reversal/i }));
+
+    await waitFor(() => {
+      expect(revertFinishingEventMock).toHaveBeenCalledWith({
+        stageMovementId: 'mov-coating-1',
+        reason: 'Wrong color returned',
+        doneBy: 'Plant Supervisor',
+      });
+      expect(insertReversalMovementMock).not.toHaveBeenCalled();
+      expect(onSuccess).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 });

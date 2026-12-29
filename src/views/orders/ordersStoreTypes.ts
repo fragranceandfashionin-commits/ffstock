@@ -43,6 +43,9 @@ export type OrdersMutationRuntime = {
   canEditFollowUps: () => boolean;
   canAllocateStockBom: () => boolean;
   canReverseAllocation: () => boolean;
+  canSendOrderCoating: () => boolean;
+  canReceiveOrderCoating: () => boolean;
+  canRevertFinishingEvent: () => boolean;
   beginMutation: (ids?: Array<string | null | undefined>) => (shouldDrain?: boolean) => void;
   markLocalIds: (ids: Array<string | null | undefined>) => void;
   drainPendingSilentReload: () => void;

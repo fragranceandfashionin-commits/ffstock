@@ -3,7 +3,7 @@ import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import { getErrorMessage, getTodayDateString, isValidIsoDateString } from '../utils';
 import { normalizePrintingDetails, sortAllocations } from '@/views/orders/orderBomUtils';
 import { sortFollowUpSteps } from '@/views/follow-up/followUpUtils';
-import { sortBatchDetails } from '@/views/orders/orderContextualSections';
+import { sortBatchDetails } from '@/lib/orderSorting';
 import type {
   Client,
   BomCategory,
@@ -345,7 +345,14 @@ export async function reopenProductionOrder(id: string): Promise<ProductionOrder
 
 export async function deleteProductionOrder(id: string): Promise<void> {
   const { error } = await supabase.from('production_orders').delete().eq('id', id);
-  if (error) throw error;
+  if (error) {
+    if ((error as { code?: string }).code === '23503') {
+      throw new Error(
+        'Cannot delete order with coating ledger history — cancel or archive it instead.'
+      );
+    }
+    throw error;
+  }
 }
 
 // --------------- MATERIAL ALLOCATIONS ---------------

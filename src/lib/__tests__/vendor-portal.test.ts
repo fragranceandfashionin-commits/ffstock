@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import * as vendorPortal from '../queries/vendor-portal';
 import { supabase } from '../supabase';
 import { invalidateCache } from '../cache';
@@ -58,7 +58,15 @@ const mockRpc = supabase.rpc as unknown as Mock<
 
 describe('vendor-portal query functions', () => {
   beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 9, 12, 0, 0));
     vi.clearAllMocks();
+    mockRpc.mockReset();
+    mockFrom.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   describe('createMultipleProductionOrders', () => {

@@ -41,13 +41,27 @@ import { ReversalModal } from '@/components/ReversalModal';
 import { useAuth } from '@/lib/auth';
 import { useOutwardData } from './outward/useOutwardData';
 import { useOutwardFormState } from './outward/useOutwardFormState';
+import { filterItemGroupsByOrder } from './outward/itemGroups';
+import {
+  getColoringLotBreakdown,
+  isVendorReceiptRequiredError,
+  prioritizeStoredBatchesForColoringFIFO,
+  requiresFinishingSyncRpc,
+} from './outward/outwardFinishingHelpers';
 
 export type OutwardViewProps = {
   initialBatchId?: string;
   initialMovementId?: string;
+  initialOrderId?: string;
+  highlightStageName?: string;
 };
 
-export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewProps = {}) {
+export function OutwardView({
+  initialBatchId,
+  initialMovementId,
+  initialOrderId,
+  highlightStageName,
+}: OutwardViewProps = {}) {
   // Data management custom hook
   const {
     stages,
@@ -61,6 +75,9 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
     atomizers,
     boxes,
     suppliers,
+    finishingLots = [],
+    finishingLotsByBatchId,
+    pendingCoatingAllocsByOrderId,
     stockSummaryMap,
     loading,
     error,
@@ -222,12 +239,99 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
     return getAllocationItemsForStage(readyStageId, dispatchAllocations);
   }, [readyStageId, getAllocationItemsForStage, dispatchAllocations]);
 
+  const [selectedAllocationId, setSelectedAllocationId] = useState('');
+  const [selectedSourceLocation, setSelectedSourceLocation] = useState('');
+  const [confirmVendorReceipt, setConfirmVendorReceipt] = useState(false);
+  const [orderFilterId, setOrderFilterId] = useState<string | null>(initialOrderId ?? null);
+
+  useEffect(() => {
+    setOrderFilterId(initialOrderId ?? null);
+  }, [initialOrderId]);
+
+  const filteredItemGroups = useMemo(
+    () => filterItemGroupsByOrder(itemGroups, orderFilterId),
+    [itemGroups, orderFilterId]
+  );
+
+  const activeOrderFilterLabel = useMemo(() => {
+    if (!orderFilterId || !batches) return null;
+    const match = batches.find((b) => b.order_id === orderFilterId);
+    return match?.order?.order_no || null;
+  }, [orderFilterId, batches]);
+
+  const activeOrderPendingCoatingAllocs = useMemo(() => {
+    const orderId = selectedBatch?.order_id;
+    return orderId ? pendingCoatingAllocsByOrderId?.get(orderId) ?? [] : [];
+  }, [selectedBatch?.order_id, pendingCoatingAllocsByOrderId]);
+
+  const selectedBatchFinishingLots = useMemo(
+    () => (selectedBatch ? finishingLotsByBatchId?.get(selectedBatch.id) ?? [] : []),
+    [selectedBatch, finishingLotsByBatchId]
+  );
+
+  const selectedItemFinishingLots = useMemo(() => {
+    const idSet = new Set(itemBatches.map((b) => b.id));
+    return finishingLots.filter((l) => idSet.has(l.batch_id));
+  }, [finishingLots, itemBatches]);
+
+  const activeSourceStageQtyForFinishing = useMemo(() => {
+    if (activeAction?.type !== 'stage-move' && activeAction?.type !== 'scrap') return 0;
+    const fId = activeAction.fromStageId;
+    return perBatchStock.get(selectedBatch?.id ?? '')?.find((s) => s.stage_id === fId)?.qty ?? 0;
+  }, [activeAction, perBatchStock, selectedBatch?.id]);
+
+  const selectedColoringBreakdown = useMemo(
+    () =>
+      getColoringLotBreakdown({
+        stageAvailableQty: activeSourceStageQtyForFinishing,
+        lots: selectedBatchFinishingLots,
+      }),
+    [activeSourceStageQtyForFinishing, selectedBatchFinishingLots]
+  );
+
+  const { profile, role, roleDefinition, operatorName, canPerform, canTransitionStage } = useAuth();
+  const canConfirmVendorReceipt = role === 'admin' || canPerform('revert_finishing_event');
+
+  const vendorShortfallNotice = useMemo(() => {
+    if (activeAction?.type !== 'stage-move') return null;
+    const fromSeq = stages?.find((s) => s.id === activeAction.fromStageId)?.sequence_no;
+    if (fromSeq !== 2) return null;
+    const num = Number(moveQty) || 0;
+    const shortfall = selectedColoringBreakdown.needsVendorReceiptForQty(num);
+    if (shortfall <= 0) return null;
+    return {
+      qty: shortfall,
+      vendorName: selectedColoringBreakdown.primaryVendorName,
+      canConfirm: canConfirmVendorReceipt,
+    };
+  }, [activeAction, stages, moveQty, selectedColoringBreakdown, canConfirmVendorReceipt]);
+
+  useEffect(() => {
+    setSelectedAllocationId(
+      activeOrderPendingCoatingAllocs.length === 1 ? activeOrderPendingCoatingAllocs[0].id : ''
+    );
+    setSelectedSourceLocation('');
+    setConfirmVendorReceipt(false);
+  }, [selectedBatch?.id, activeAction?.type, activeOrderPendingCoatingAllocs]);
+
   const fifoSplitsForForm = useMemo(() => {
     if (activeAction?.type !== 'stage-move') return [];
     const num = Number(moveQty) || 0;
     if (num <= 0) return [];
-    return computeFIFOSplits(num, activeAction.fromStageId);
-  }, [activeAction, moveQty, computeFIFOSplits]);
+    const rawSplits = computeFIFOSplits(num, activeAction.fromStageId);
+    const fromStageObj = stages?.find((s) => s.id === activeAction.fromStageId);
+    if (fromStageObj?.sequence_no === 2) {
+      return prioritizeStoredBatchesForColoringFIFO({
+        qtyNeeded: num,
+        fromStageId: activeAction.fromStageId,
+        itemBatches,
+        perBatchStock,
+        finishingLotsByBatchId,
+        fallbackSplits: rawSplits,
+      });
+    }
+    return rawSplits;
+  }, [activeAction, moveQty, computeFIFOSplits, stages, itemBatches, perBatchStock, finishingLotsByBatchId]);
 
   // Smooth scroll to action panel when activated
   useEffect(() => {
@@ -247,8 +351,6 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
     window.addEventListener('keydown', handleGlobalEsc);
     return () => window.removeEventListener('keydown', handleGlobalEsc);
   }, [activeAction, resetForm]);
-
-  const { profile, role, roleDefinition, operatorName, canPerform, canTransitionStage } = useAuth();
 
   useEffect(() => {
     if (!moveDoneBy && (profile?.display_name || profile?.email || roleDefinition.name)) {
@@ -765,8 +867,20 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
             box_item_id: r.box_item_id || moveBoxItemId || selectedBatch?.box_item_id || null,
             cap_item_id: r.cap_item_id || moveCapItemId || selectedBatch?.cap_item_id || null,
             atomizer_item_id: r.atomizer_item_id || moveAtomizerItemId || selectedBatch?.atomizer_item_id || null,
+            allocation_id: r.allocation_id || selectedAllocationId || null,
+            source_location: r.source_location || selectedSourceLocation || null,
+            location: r.location || null,
             ...resolveVendorPair(r.coloring_vendor_id, r.coloring_vendor_name),
           };
+        });
+
+        const fromStageObjMulti = stages?.find((s) => s.id === fId);
+        const toStageObjMulti = stages?.find((s) => s.id === tId);
+        const targetBatchObjMulti = itemBatches.find((b) => b.id === targetBatchId) || selectedBatch;
+        const multiNeedsSync = requiresFinishingSyncRpc({
+          batch: targetBatchObjMulti,
+          fromStage: fromStageObjMulti,
+          toStage: toStageObjMulti,
         });
 
         await insertMultiVariantStageMovements({
@@ -778,6 +892,8 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
           general_remarks: moveRemarks.trim() || null,
           scrapped_qty: splitScrapEnabled && remainingLoss > 0 ? remainingLoss : 0,
           scrap_reason: splitScrapReason,
+          receive_from_vendor_first: canConfirmVendorReceipt && confirmVendorReceipt,
+          requireFinishingSyncRpc: multiNeedsSync,
           stages: stages ?? undefined,
         });
 
@@ -903,7 +1019,20 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
           };
         });
 
-      const forwardSplits = userSplits.length > 0 ? userSplits : computeFIFOSplits(qtyNum, fId);
+      const rawForwardSplits = userSplits.length > 0 ? userSplits : computeFIFOSplits(qtyNum, fId);
+      const fromStageObjMove = stages?.find((s) => s.id === fId);
+      const toStageObjMove = stages?.find((s) => s.id === tId);
+      const forwardSplits =
+        userSplits.length === 0 && fromStageObjMove?.sequence_no === 2
+          ? prioritizeStoredBatchesForColoringFIFO({
+              qtyNeeded: qtyNum,
+              fromStageId: fId,
+              itemBatches,
+              perBatchStock,
+              finishingLotsByBatchId,
+              fallbackSplits: rawForwardSplits,
+            })
+          : rawForwardSplits;
       if (forwardSplits.length === 0) {
         setFormError(`No stock available in ${fromName}.`);
         setSubmitting(false);
@@ -933,6 +1062,15 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
         (s) => s.name === 'Scrap / Defect' || s.name.toLowerCase().includes('scrap')
       )?.id;
 
+      const involvedBatches = [...forwardSplits, ...scrapSplits]
+        .map((sp) => itemBatches.find((b) => b.id === sp.batch_id))
+        .filter((b): b is NonNullable<typeof b> => Boolean(b));
+      const moveNeedsSync = requiresFinishingSyncRpc({
+        batches: involvedBatches,
+        fromStage: fromStageObjMove,
+        toStage: toStageObjMove,
+      });
+
       if (forwardSplits.length === 1 && scrapSplits.length <= 1) {
         if (scrapSplits.length === 1 && splitScrapEnabled && stages) {
           await insertSplitStageMovementAndScrap({
@@ -953,6 +1091,10 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
             box_item_id: resolvedBoxItemId,
             coloring_vendor_id: resolvedColoringVendorId,
             coloring_vendor_name: resolvedColoringVendorName,
+            source_location: selectedSourceLocation || null,
+            allocation_id: selectedAllocationId || null,
+            receive_from_vendor_first: canConfirmVendorReceipt && confirmVendorReceipt,
+            requireFinishingSyncRpc: moveNeedsSync,
             remarks: moveRemarks.trim() || null,
             done_by: profile?.display_name || profile?.email || roleDefinition.name || moveDoneBy.trim() || null,
             stages,
@@ -960,6 +1102,49 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
 
           toast.success(
             `Moved ${formatNumber(qtyNum)} ${unitLabel} (${fromName} → ${toName}) and recorded ${formatNumber(scrapSplits[0].qty)} ${unitLabel} scrapped (${splitScrapReason}). Zero ghost stock left!`,
+            'Stage Advance Completed'
+          );
+        } else if (moveNeedsSync) {
+          const splitOrderIds = new Set(
+            forwardSplits
+              .map((s) => batches?.find((b) => b.id === s.batch_id)?.order_id ?? null)
+              .filter((id): id is string => Boolean(id))
+          );
+          const safeAllocationId =
+            selectedAllocationId &&
+            splitOrderIds.size === 1 &&
+            selectedBatch?.order_id &&
+            splitOrderIds.has(selectedBatch.order_id)
+              ? selectedAllocationId
+              : null;
+
+          await insertMultiBatchStageMovement({
+            splits: forwardSplits,
+            from_stage_id: fId,
+            to_stage_id: tId,
+            moved_on: getTodayDateString(),
+            variant_name: resolvedVariantName,
+            color: resolvedColor,
+            printing_design: resolvedPrinting,
+            cap_name: resolvedCapName,
+            atomizer_name: resolvedAtomizerName,
+            box_name: resolvedBoxName,
+            cap_item_id: resolvedCapItemId,
+            atomizer_item_id: resolvedAtomizerItemId,
+            box_item_id: resolvedBoxItemId,
+            coloring_vendor_id: resolvedColoringVendorId,
+            coloring_vendor_name: resolvedColoringVendorName,
+            source_location: selectedSourceLocation || null,
+            allocation_id: safeAllocationId,
+            receive_from_vendor_first: canConfirmVendorReceipt && confirmVendorReceipt,
+            requireFinishingSyncRpc: true,
+            remarks: moveRemarks.trim() || null,
+            done_by: profile?.display_name || profile?.email || roleDefinition.name || moveDoneBy.trim() || null,
+            stages: stages ?? undefined,
+          });
+
+          toast.success(
+            `Moved ${formatNumber(qtyNum)} ${unitLabel}: ${fromName} → ${toName}`,
             'Stage Advance Completed'
           );
         } else {
@@ -1009,6 +1194,10 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
           box_item_id: resolvedBoxItemId,
           coloring_vendor_id: resolvedColoringVendorId,
           coloring_vendor_name: resolvedColoringVendorName,
+          source_location: selectedSourceLocation || null,
+          allocation_id: selectedAllocationId || null,
+          receive_from_vendor_first: canConfirmVendorReceipt && confirmVendorReceipt,
+          requireFinishingSyncRpc: moveNeedsSync,
           remarks: moveRemarks.trim() || null,
           done_by: profile?.display_name || profile?.email || roleDefinition.name || moveDoneBy.trim() || null,
           scrap_splits: scrapSplits.length > 0 ? scrapSplits : undefined,
@@ -1031,7 +1220,9 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
       setActiveAction(null);
       await refreshBatchData();
     } catch (err) {
-      const msg = getErrorMessage(err, 'Could not move stock items');
+      const msg = isVendorReceiptRequiredError(err)
+        ? getErrorMessage(err, 'At Vendor bottles must be received first or confirmed by Admin / Inventory Controller.')
+        : getErrorMessage(err, 'Could not move stock items');
       setFormError(msg);
       toast.error(msg, 'Movement Failed');
     } finally {
@@ -1086,18 +1277,38 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
           };
         });
 
-      const scrapSplits = userScrapSplits.length > 0 ? userScrapSplits : computeFIFOSplits(qtyNum, fId);
+      const rawScrapSplits = userScrapSplits.length > 0 ? userScrapSplits : computeFIFOSplits(qtyNum, fId);
+      const scrapSplits =
+        userScrapSplits.length === 0 && scrapStage?.sequence_no === 2
+          ? prioritizeStoredBatchesForColoringFIFO({
+              qtyNeeded: qtyNum,
+              fromStageId: fId,
+              itemBatches,
+              perBatchStock,
+              finishingLotsByBatchId,
+              fallbackSplits: rawScrapSplits,
+            })
+          : rawScrapSplits;
       if (scrapSplits.length === 0) {
         setFormError(`Only ${formatNumber(available)} ${unitLabel} available in ${fromName}. Cannot scrap ${formatNumber(qtyNum)}.`);
         setSubmitting(false);
         return;
       }
 
-      const scrapStageId = stages?.find(
+      const scrapStageObj = stages?.find(
         (s) => s.name === 'Scrap / Defect' || s.name.toLowerCase().includes('scrap')
-      )?.id;
+      );
+      const scrapStageId = scrapStageObj?.id;
+      const scrapBatches = scrapSplits
+        .map((sp) => itemBatches.find((b) => b.id === sp.batch_id))
+        .filter((b): b is NonNullable<typeof b> => Boolean(b));
+      const scrapNeedsSync = requiresFinishingSyncRpc({
+        batches: scrapBatches,
+        fromStage: scrapStage,
+        toStage: scrapStageObj,
+      });
 
-      if (scrapSplits.length === 1 && stages) {
+      if (scrapSplits.length === 1 && stages && !scrapNeedsSync) {
         await insertScrapMovement({
           batch_id: scrapSplits[0].batch_id,
           from_stage_id: fId,
@@ -1110,13 +1321,23 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
           done_by: (operatorName || moveDoneBy.trim() || 'Operator').trim(),
           stages,
         });
-      } else if (scrapSplits.length > 1 && scrapStageId) {
+      } else if (scrapStageId) {
         await insertMultiBatchStageMovement({
           splits: scrapSplits,
           from_stage_id: fId,
           to_stage_id: scrapStageId,
+          variant_name: resolvedVariantName,
+          color: moveColor.trim() || selectedBatch?.color || null,
+          printing_design: movePrintingDesign.trim() || null,
+          coloring_vendor_id: moveColoringVendorId || null,
+          coloring_vendor_name: moveColoringVendorName.trim() || null,
+          source_location: selectedSourceLocation || null,
+          allocation_id: selectedAllocationId || null,
+          receive_from_vendor_first: canConfirmVendorReceipt && confirmVendorReceipt,
+          requireFinishingSyncRpc: scrapNeedsSync,
           remarks: `[SCRAP: ${scrapReason}] ${moveRemarks.trim() || ''}`.trim(),
           done_by: (operatorName || moveDoneBy.trim() || 'Operator').trim(),
+          stages,
         });
       }
 
@@ -1125,7 +1346,12 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
       setActiveAction(null);
       await refreshBatchData();
     } catch (err) {
-      const msg = getErrorMessage(err, 'Failed to record scrap defect');
+      const msg = isVendorReceiptRequiredError(err)
+        ? getErrorMessage(
+            err,
+            'At Vendor bottles must be received in Orders first (or confirmed by Admin / Inventory Controller).'
+          )
+        : getErrorMessage(err, 'Failed to record scrap defect');
       setFormError(msg);
       toast.error(msg, 'Scrap Error');
     } finally {
@@ -1544,6 +1770,20 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
         />
       ) : (
         <>
+          {orderFilterId && (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs text-indigo-950">
+              <span className="font-bold">
+                Viewing {activeOrderFilterLabel || 'Linked Order'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setOrderFilterId(null)}
+                className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+              >
+                Show All Orders
+              </button>
+            </div>
+          )}
           {/* Step 1: Batch Selection & Summary KPIs */}
           <BatchSelectorCard
             batches={batches}
@@ -1566,10 +1806,11 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
                 setBatchId(activeBId);
               }
             }}
-            itemGroups={itemGroups}
+            itemGroups={filteredItemGroups}
             selectedItem={selectedItem}
             batchStageDetails={batchStageDetails}
             stages={stages}
+            finishingLotsByBatchId={finishingLotsByBatchId}
           />
 
           {!batchId && !selectedItemId ? (
@@ -1592,6 +1833,10 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
                   unitLabel={unitLabel}
                   dispatchedTotal={dispatchedTotal}
                   dispatchesCount={dispatches.length}
+                  finishingLots={selectedItemFinishingLots}
+                  movements={movements}
+                  highlightStageName={highlightStageName}
+                  onSelectOrderFilter={(ordId) => setOrderFilterId(ordId)}
                   onViewDispatchLog={() => {
                     const el = document.getElementById('movement-audit-trail');
                     el?.scrollIntoView({ behavior: 'smooth' });
@@ -1691,6 +1936,8 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
                               onSubmit={handleMoveSubmit}
                               submitting={submitting}
                               formError={formError}
+                              pendingCoatingAllocs={activeOrderPendingCoatingAllocs}
+                              storedRooms={selectedColoringBreakdown.storedRooms}
                             />
                           ) : (
                             <SingleMovementForm
@@ -1753,6 +2000,20 @@ export function OutwardView({ initialBatchId, initialMovementId }: OutwardViewPr
                               onSubmit={handleMoveSubmit}
                               formError={formError}
                               fifoSplits={fifoSplitsForForm}
+                              linkedOrderLabel={
+                                selectedBatch?.order?.order_no
+                                  ? `${selectedBatch.order.order_no} · ${selectedBatch.order.product_name}`
+                                  : null
+                              }
+                              pendingCoatingAllocs={activeOrderPendingCoatingAllocs}
+                              selectedAllocationId={selectedAllocationId}
+                              setSelectedAllocationId={setSelectedAllocationId}
+                              storedRooms={selectedColoringBreakdown.storedRooms}
+                              selectedSourceLocation={selectedSourceLocation}
+                              setSelectedSourceLocation={setSelectedSourceLocation}
+                              vendorShortfallNotice={vendorShortfallNotice}
+                              confirmVendorReceipt={confirmVendorReceipt}
+                              setConfirmVendorReceipt={setConfirmVendorReceipt}
                             />
                           )}
                         </div>

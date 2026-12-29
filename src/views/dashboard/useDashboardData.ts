@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   fetchStages,
   fetchBatches,
@@ -7,9 +7,12 @@ import {
   fetchLocationStock,
   fetchSuppliers,
   fetchItems,
-  fetchComponentStockSummary,
+  normalizeComponentEntities,
+  computeComponentStockSummary,
   fetchBatchAllocations,
   fetchItemStockReceipts,
+  fetchFinishingLotStatuses,
+  groupFinishingLotsByBatchId,
 } from '@/lib/queries';
 import { invalidateCache } from '@/lib/cache';
 import type {
@@ -17,8 +20,10 @@ import type {
   BatchWithRelations,
   MovementWithRelations,
   Dispatch,
+  FinishingLotStatus,
   Supplier,
   Item,
+  ItemStockReceipt,
   ComponentStockSummary,
   BatchAllocationWithRelations,
 } from '@/lib/supabase';
@@ -43,8 +48,9 @@ export function useDashboardData(
   const [locations, setLocations] = useState<LocationStock[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [items, setItems] = useState<Item[]>([]);
-  const [componentStocks, setComponentStocks] = useState<ComponentStockSummary[]>([]);
+  const [receipts, setReceipts] = useState<ItemStockReceipt[]>([]);
   const [allocations, setAllocations] = useState<BatchAllocationWithRelations[]>([]);
+  const [finishingLots, setFinishingLots] = useState<FinishingLotStatus[]>([]);
   const [vendorPortalMetrics, setVendorPortalMetrics] = useState<VendorPortalMetrics>({
     activeOrdersCount: 0,
     pendingVendorAllocationsCount: 0,
@@ -53,6 +59,14 @@ export function useDashboardData(
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const onToastErrorRef = useRef(onToastError);
   useEffect(() => {
@@ -98,6 +112,7 @@ export function useDashboardData(
         allocationsData,
         metricsData,
         receiptsData,
+        finishingLotsData,
       ] = await Promise.all([
         fetchStages(),
         fetchBatches(),
@@ -113,17 +128,10 @@ export function useDashboardData(
           clientsCount: 0,
         })),
         fetchItemStockReceipts().catch(() => []),
+        fetchFinishingLotStatuses().catch(() => [] as FinishingLotStatus[]),
       ]);
 
-      const componentStocksData = await fetchComponentStockSummary(asOfDate || null, {
-        items: itemsData,
-        stages: stagesData,
-        batches: batchesData,
-        movements: movementsData,
-        dispatches: dispatchesData,
-        allocations: allocationsData,
-        receipts: receiptsData,
-      }).catch(() => [] as ComponentStockSummary[]);
+      if (!isMountedRef.current) return;
 
       setStages(stagesData);
       setBatches(batchesData);
@@ -132,34 +140,67 @@ export function useDashboardData(
       setLocations(locationsData);
       setSuppliers(suppliersData);
       setItems(itemsData);
-      setComponentStocks(componentStocksData);
+      setReceipts(receiptsData);
       setAllocations(allocationsData);
+      setFinishingLots(finishingLotsData);
       setVendorPortalMetrics(metricsData);
     } catch (err) {
+      if (!isMountedRef.current) return;
       const msg = getErrorMessage(err, 'Failed to load factory dashboard records');
       setError(msg);
       if (onToastErrorRef.current) onToastErrorRef.current(msg, 'Data sync failed');
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
-  }, [asOfDate, fetchVendorPortalMetrics]);
+  }, [fetchVendorPortalMetrics]);
+
+  const normalizedComponentEntities = useMemo(() => {
+    if (!stages || !batches) return null;
+    return normalizeComponentEntities({
+      items,
+      stages,
+      batches,
+      movements,
+      dispatches,
+      receipts,
+      allocations,
+    });
+  }, [items, stages, batches, movements, dispatches, receipts, allocations]);
+
+  const componentStocks = useMemo<ComponentStockSummary[]>(() => {
+    if (!normalizedComponentEntities) return [];
+    return computeComponentStockSummary(asOfDate || null, normalizedComponentEntities);
+  }, [asOfDate, normalizedComponentEntities]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  // Realtime live syncing with accumulated dirty-prefix invalidation
+  // Realtime live syncing with accumulated dirty-prefix invalidation & surgical patching
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const dirtyPrefixes = new Set<string>();
     let needsInventoryReload = false;
     let needsMetricsOnly = false;
+    let needsSuppliersPatch = false;
+    let needsItemsPatch = false;
 
-    const scheduleReload = (opts: { prefix?: string; metricsOnly?: boolean }) => {
+    const scheduleReload = (opts: {
+      prefix?: string;
+      metricsOnly?: boolean;
+      suppliersPatch?: boolean;
+      itemsPatch?: boolean;
+    }) => {
       if (opts.prefix) {
         dirtyPrefixes.add(opts.prefix);
       }
-      if (opts.metricsOnly) {
+      if (opts.suppliersPatch) {
+        needsSuppliersPatch = true;
+      } else if (opts.itemsPatch) {
+        needsItemsPatch = true;
+      } else if (opts.metricsOnly) {
         needsMetricsOnly = true;
       } else {
         needsInventoryReload = true;
@@ -167,12 +208,17 @@ export function useDashboardData(
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
+        if (!isMountedRef.current) return;
         const prefixes = Array.from(dirtyPrefixes);
         dirtyPrefixes.clear();
         const runFull = needsInventoryReload;
         const runMetrics = needsMetricsOnly;
+        const runSuppliers = needsSuppliersPatch;
+        const runItems = needsItemsPatch;
         needsInventoryReload = false;
         needsMetricsOnly = false;
+        needsSuppliersPatch = false;
+        needsItemsPatch = false;
 
         for (const prefix of prefixes) {
           invalidateCache(prefix);
@@ -180,9 +226,71 @@ export function useDashboardData(
 
         if (runFull) {
           void loadData();
-        } else if (runMetrics) {
+          return;
+        }
+        if (runSuppliers) {
+          // Keep future route navigations fresh without refetching 11 tables here
+          invalidateCache('batches');
+          invalidateCache('movements');
+          void fetchSuppliers()
+            .then((nextSuppliers) => {
+              if (!isMountedRef.current) return;
+              const supplierMap = new Map(nextSuppliers.map((s) => [s.id, s]));
+              setSuppliers(nextSuppliers);
+              setBatches((prev) =>
+                prev
+                  ? prev.map((b) => ({
+                      ...b,
+                      supplier: b.supplier_id ? supplierMap.get(b.supplier_id) ?? null : null,
+                    }))
+                  : prev
+              );
+              setMovements((prev) =>
+                prev.map((m) => ({
+                  ...m,
+                  coloring_vendor: m.coloring_vendor_id
+                    ? supplierMap.get(m.coloring_vendor_id) ?? null
+                    : null,
+                }))
+              );
+            })
+            .catch(() => {});
+        }
+        if (runItems) {
+          invalidateCache('batches');
+          invalidateCache('allocations');
+          void fetchItems()
+            .then((nextItems) => {
+              if (!isMountedRef.current) return;
+              const itemMap = new Map(nextItems.map((i) => [i.id, i]));
+              setItems(nextItems);
+              setBatches((prev) =>
+                prev
+                  ? prev.map((b) => ({
+                      ...b,
+                      item: b.item_id ? itemMap.get(b.item_id) ?? null : null,
+                      cap_item: b.cap_item_id ? itemMap.get(b.cap_item_id) ?? null : null,
+                      atomizer_item: b.atomizer_item_id
+                        ? itemMap.get(b.atomizer_item_id) ?? null
+                        : null,
+                      box_item: b.box_item_id ? itemMap.get(b.box_item_id) ?? null : null,
+                    }))
+                  : prev
+              );
+              setAllocations((prev) =>
+                prev.map((a) => ({
+                  ...a,
+                  item: a.item_id ? itemMap.get(a.item_id) ?? null : null,
+                }))
+              );
+            })
+            .catch(() => {});
+        }
+        if (runMetrics) {
           void fetchVendorPortalMetrics()
-            .then((m) => setVendorPortalMetrics(m))
+            .then((m) => {
+              if (isMountedRef.current) setVendorPortalMetrics(m);
+            })
             .catch(() => {});
         }
       }, 350);
@@ -209,10 +317,10 @@ export function useDashboardData(
         scheduleReload({ prefix: 'item_stock_receipts' })
       )
       .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, () =>
-        scheduleReload({ prefix: 'suppliers' })
+        scheduleReload({ prefix: 'suppliers', suppliersPatch: true })
       )
       .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () =>
-        scheduleReload({ prefix: 'items' })
+        scheduleReload({ prefix: 'items', itemsPatch: true })
       )
       .on('postgres_changes', { event: '*', schema: 'public', table: 'production_orders' }, () =>
         scheduleReload({ metricsOnly: true })
@@ -223,6 +331,9 @@ export function useDashboardData(
       .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, () =>
         scheduleReload({ prefix: 'clients', metricsOnly: true })
       )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'finishing_receipts' }, () =>
+        scheduleReload({ prefix: 'finishing_lots' })
+      )
       .subscribe();
 
     return () => {
@@ -230,6 +341,11 @@ export function useDashboardData(
       supabase.removeChannel(channel);
     };
   }, [loadData, fetchVendorPortalMetrics]);
+
+  const finishingLotsByBatchId = useMemo(
+    () => groupFinishingLotsByBatchId(finishingLots),
+    [finishingLots]
+  );
 
   return {
     stages,
@@ -240,8 +356,9 @@ export function useDashboardData(
     suppliers,
     items,
     componentStocks,
-    setComponentStocks,
     allocations,
+    finishingLots,
+    finishingLotsByBatchId,
     vendorPortalMetrics,
     loading,
     error,

@@ -1,7 +1,7 @@
 import { Zap, Truck, Flame, ArrowRight, Layers } from 'lucide-react';
 import { Card } from '@/components/ui';
 
-import type { Stage } from '@/lib/supabase';
+import type { FinishingLotStatus, MovementWithRelations, Stage } from '@/lib/supabase';
 import type { ActiveAction } from './types';
 import { formatNumber } from '@/lib/utils';
 import { useAuth } from '@/lib/auth';
@@ -17,6 +17,10 @@ export type PipelineVisualizerProps = {
   dispatchedTotal?: number;
   dispatchesCount?: number;
   onViewDispatchLog?: () => void;
+  finishingLots?: FinishingLotStatus[];
+  movements?: MovementWithRelations[];
+  highlightStageName?: string;
+  onSelectOrderFilter?: (orderId: string) => void;
 };
 
 export function PipelineVisualizer({
@@ -30,6 +34,10 @@ export function PipelineVisualizer({
   dispatchedTotal = 0,
   dispatchesCount = 0,
   onViewDispatchLog,
+  finishingLots = [],
+  movements = [],
+  highlightStageName,
+  onSelectOrderFilter,
 }: PipelineVisualizerProps) {
   const { role, roleDefinition, canPerform, canTransitionStage } = useAuth();
   const totalStockInPipeline = processStages.reduce((sum, s) => sum + qtyAt(s.id), 0);
@@ -172,7 +180,68 @@ export function PipelineVisualizer({
                     </div>
                     <div className="flex items-center justify-between text-[11px] font-medium text-slate-400 mt-0.5">
                       <span>{hasStock ? `${stagePct}% of stock` : 'No units here'}</span>
+                      {highlightStageName && stage.name.toLowerCase() === highlightStageName.toLowerCase() && (
+                        <span className="rounded bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.5 text-[9px] font-bold">
+                          Linked Stage
+                        </span>
+                      )}
                     </div>
+                    {stage.sequence_no === 2 && finishingLots.length > 0 && (
+                      <div className="mt-2 space-y-1">
+                        {finishingLots.map((lot) => (
+                          <div key={`${lot.allocation_id}:${lot.batch_id}`} className="flex flex-wrap gap-1">
+                            {lot.qty_at_vendor > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectOrderFilter?.(lot.order_id)}
+                                className="rounded-md bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 text-left cursor-pointer hover:bg-amber-100"
+                              >
+                                At Vendor: {lot.vendor_name || 'In-House'} ({formatNumber(lot.qty_at_vendor)})
+                              </button>
+                            )}
+                            {lot.stored_locations.map((loc) => (
+                              <button
+                                key={`${lot.allocation_id}:${loc.location}:${loc.color ?? ''}`}
+                                type="button"
+                                onClick={() => onSelectOrderFilter?.(lot.order_id)}
+                                className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900 text-left cursor-pointer hover:bg-emerald-100"
+                              >
+                                Stored · {loc.location || 'Room'} ({formatNumber(loc.qty)}) ✓
+                              </button>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {stage.sequence_no === 3 && (() => {
+                      const coatedIn = movements.filter(
+                        (m) =>
+                          m.to_stage_id === stage.id &&
+                          (m.movement_source === 'order_coating_receive_print' ||
+                            m.movement_source === 'outward_coating_forward')
+                      );
+                      if (coatedIn.length === 0) return null;
+                      return (
+                        <div className="mt-2 space-y-1">
+                          {coatedIn.slice(0, 3).map((m) => (
+                            <div
+                              key={`coated-print-${m.id}`}
+                              className="rounded-md bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900"
+                            >
+                              {[
+                                m.order?.order_no,
+                                m.order?.product_name,
+                                m.color,
+                                `${formatNumber(m.qty_moved)} ${unitLabel}`,
+                                'From Coating ✓',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

@@ -14,6 +14,8 @@ export function checkRowLimitGuard(count: number | undefined, tableName: string)
 
 export type FetchPagedOrder = { column: string; ascending?: boolean };
 
+export type FetchPagedInFilter = { column: string; values: unknown[] };
+
 /**
  * Safely fetches rows from a Supabase table with transparent chunked pagination
  * (1,000 rows per chunk) to overcome PostgREST default max-rows truncation limits.
@@ -24,6 +26,7 @@ export async function fetchPagedRows<T = Record<string, unknown>>(
     select?: string;
     order?: FetchPagedOrder | FetchPagedOrder[];
     eq?: { column: string; value: unknown };
+    inFilters?: FetchPagedInFilter[];
     notNull?: string;
     limit?: number;
   }
@@ -36,6 +39,7 @@ export async function fetchPagedRows<T = Record<string, unknown>>(
     : [];
   const eqCol = options?.eq?.column;
   const eqVal = options?.eq?.value;
+  const inFilters = options?.inFilters ?? [];
   const notNullCol = options?.notNull;
   const maxRows = options?.limit || QUERY_SAFETY_LIMIT;
 
@@ -52,6 +56,11 @@ export async function fetchPagedRows<T = Record<string, unknown>>(
     }
     if (eqCol && eqVal !== undefined) {
       query = query.eq(eqCol, eqVal);
+    }
+    for (const filter of inFilters) {
+      if (filter.values.length > 0) {
+        query = query.in(filter.column, filter.values);
+      }
     }
     if (notNullCol) {
       query = query.not(notNullCol, 'is', null);

@@ -107,7 +107,10 @@ export type AuthAction =
   | 'revert_bom_allocation'
   | 'manage_suppliers'
   | 'manage_clients'
-  | 'reverse_allocation';
+  | 'reverse_allocation'
+  | 'send_order_coating'
+  | 'receive_order_coating'
+  | 'revert_finishing_event';
 
 /**
  * Normalizes a database UserProfile for UI RBAC evaluation.

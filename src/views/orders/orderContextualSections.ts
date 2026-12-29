@@ -8,6 +8,7 @@ import type {
   UnifiedProductionOrder,
 } from '@/lib/types/database';
 import { getTodayDateString } from '@/lib/utils';
+import { sortBatchDetails } from '@/lib/orderSorting';
 import {
   computeOrderFollowUpStats,
   normalizeFollowUpItems,
@@ -138,15 +139,7 @@ export function formatBatchVariantsName(
   return detail.party_name?.trim() || fallback;
 }
 
-export function sortBatchDetails(details?: OrderBatchDetail[] | null): OrderBatchDetail[] {
-  if (!details || details.length === 0) return [];
-  return [...details].sort((a, b) => {
-    if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
-    const tA = a.created_at ? Date.parse(a.created_at) || 0 : 0;
-    const tB = b.created_at ? Date.parse(b.created_at) || 0 : 0;
-    return tA - tB;
-  });
-}
+export { sortBatchDetails } from '@/lib/orderSorting';
 
 export function resolveSectionForAllocation(alloc: MaterialAllocation): ContextualSectionId {
   if (alloc.sort_order > 10) {
@@ -159,11 +152,13 @@ export function resolveSectionForAllocation(alloc: MaterialAllocation): Contextu
     name === 'bottles' ||
     name === 'bottle' ||
     name === 'coating' ||
+    name === 'coloring' ||
+    name === 'colouring' ||
     name === 'printing' ||
     name.includes('bottle') ||
     name.includes('flask') ||
     name.includes('vial') ||
-    name.includes('coating') ||
+    /(coating|colou?ring)/i.test(name) ||
     name.includes('printing')
   ) {
     return 'bottles_finish';
@@ -263,7 +258,7 @@ function buildOrderedSlotsForSection(
 
     for (const a of secAllocs) {
       const name = (a.component_name || '').toLowerCase().trim();
-      if (name === 'coating' || name.includes('coating')) {
+      if (/(coating|colou?ring)/i.test(name) && !name.includes('printing')) {
         coatingAllocs.push(a);
       } else if (name === 'printing' || name.includes('printing')) {
         printingAllocs.push(a);
@@ -1039,6 +1034,194 @@ export function computeClientOrderCounts(
   return {
     totalCount: matchingOrders.length,
     countsByClientId,
+  };
+}
+
+export type OrdersViewFacets = {
+  filteredOrders: UnifiedProductionOrder[];
+  stepBottleneckCounts: StepBottleneckCount[];
+  readinessQuickCounts: ReadinessQuickCounts;
+  pendingBomOrderCount: number;
+  clientOrderCounts: ClientOrderCounts;
+};
+
+/**
+ * Single-pass filter + faceted counter replacing 5 redundant filterUnifiedOrders passes.
+ * For each order that passes the shared activeOnly/statusFilter gates, each axis predicate
+ * is evaluated once; an order contributes to a facet iff every OTHER axis passes.
+ */
+export function computeOrdersViewFacets(
+  orders: UnifiedProductionOrder[],
+  normalizedStages: FollowUpStage[],
+  filters: UnifiedOrderFilters
+): OrdersViewFacets {
+  const query = (filters.searchQuery ?? '').trim().toLowerCase();
+  const statusFilter = filters.statusFilter ?? 'all';
+  const clientId = filters.clientId && filters.clientId !== 'all' ? filters.clientId : '';
+  const readiness = filters.readiness ?? 'all';
+  const stepKey = filters.stepKey && filters.stepKey !== 'all' ? filters.stepKey : '';
+  const bomFilter = filters.bomFilter ?? 'all';
+
+  const stagesMeta = resolveOrderedStageMeta(orders, normalizedStages);
+  const stepBuckets = new Map<
+    string,
+    { pendingOrBlockedCount: number; blockedCount: number; doneCount: number; totalWithStepCount: number }
+  >();
+  for (const st of stagesMeta) {
+    stepBuckets.set(st.step_key, {
+      pendingOrBlockedCount: 0,
+      blockedCount: 0,
+      doneCount: 0,
+      totalWithStepCount: 0,
+    });
+  }
+
+  const filteredOrders: UnifiedProductionOrder[] = [];
+  const readinessQuickCounts: ReadinessQuickCounts = {
+    all: 0,
+    confirmed: 0,
+    unconfirmed: 0,
+    blocked: 0,
+    pending: 0,
+    ready: 0,
+  };
+  let pendingBomOrderCount = 0;
+  let clientTotalCount = 0;
+  const countsByClientId = new Map<string, number>();
+
+  for (const order of orders) {
+    const isActive = order.status === 'planning' || order.status === 'in_progress';
+    if (filters.activeOnly && !isActive) continue;
+    if (statusFilter !== 'all' && order.status !== statusFilter) continue;
+
+    const allocs = order.material_allocations ?? [];
+    const hasPendingBom = isActive && allocs.some((a) => a.status === 'pending');
+
+    const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
+    const stats = computeOrderFollowUpStats(steps);
+
+    const passClient = !clientId || order.client_id === clientId;
+    const passBom = bomFilter !== 'pending_bom' || hasPendingBom;
+    const passReadiness =
+      readiness === 'all' ||
+      (readiness === 'confirmed'
+        ? stats.isConfirmed
+        : readiness === 'unconfirmed'
+        ? !stats.isConfirmed
+        : readiness === 'blocked'
+        ? stats.isBlocked
+        : readiness === 'pending'
+        ? stats.pendingCount > 0
+        : stats.isFullyReady);
+
+    let passStep = true;
+    if (stepKey) {
+      const targetStep = steps.find((s) => s.step_key === stepKey);
+      passStep = Boolean(
+        targetStep && (targetStep.status === 'pending' || targetStep.status === 'no')
+      );
+    }
+
+    let failCount =
+      (passClient ? 0 : 1) +
+      (passBom ? 0 : 1) +
+      (passReadiness ? 0 : 1) +
+      (passStep ? 0 : 1);
+
+    // Only run expensive substring scan when at most one other axis can fail (query is never excluded by facets)
+    let passQuery = true;
+    if (query && failCount <= 1) {
+      passQuery =
+        order.order_no.toLowerCase().includes(query) ||
+        order.product_name.toLowerCase().includes(query) ||
+        (order.client?.name ?? '').toLowerCase().includes(query) ||
+        (order.client?.company_name ?? '').toLowerCase().includes(query) ||
+        (order.notes ?? '').toLowerCase().includes(query) ||
+        allocs.some(
+          (a) =>
+            isAllocationApplicable(a) &&
+            (a.component_name.toLowerCase().includes(query) ||
+              (a.description ?? '').toLowerCase().includes(query) ||
+              matchesPrintingDetailsQuery(a.printing_details, query))
+        ) ||
+        steps.some((s) => (s.custom_message ?? '').toLowerCase().includes(query)) ||
+        (order.batch_details ?? []).some(
+          (bd) =>
+            bd.fragrance_name.toLowerCase().includes(query) ||
+            (bd.party_name ?? '').toLowerCase().includes(query) ||
+            (bd.variants ?? []).some((v) => v.variant.toLowerCase().includes(query))
+        );
+      if (!passQuery) failCount += 1;
+    }
+
+    if (!passQuery || failCount > 1) continue;
+
+    if (failCount === 0) {
+      filteredOrders.push(order);
+    }
+
+    if (stagesMeta.length > 0 && (failCount === 0 || !passStep)) {
+      const seenKeys = new Set<string>();
+      for (const step of steps) {
+        if (seenKeys.has(step.step_key)) continue;
+        seenKeys.add(step.step_key);
+        const bucket = stepBuckets.get(step.step_key);
+        if (!bucket) continue;
+        bucket.totalWithStepCount += 1;
+        if (step.status === 'no') {
+          bucket.blockedCount += 1;
+          bucket.pendingOrBlockedCount += 1;
+        } else if (step.status === 'pending') {
+          bucket.pendingOrBlockedCount += 1;
+        } else if (step.status === 'yes') {
+          bucket.doneCount += 1;
+        }
+      }
+    }
+
+    if (failCount === 0 || !passReadiness) {
+      readinessQuickCounts.all += 1;
+      if (stats.isConfirmed) readinessQuickCounts.confirmed += 1;
+      else readinessQuickCounts.unconfirmed += 1;
+      if (stats.isBlocked) readinessQuickCounts.blocked += 1;
+      if (stats.pendingCount > 0) readinessQuickCounts.pending += 1;
+      if (stats.isFullyReady) readinessQuickCounts.ready += 1;
+    }
+
+    if ((failCount === 0 || !passBom) && hasPendingBom) {
+      pendingBomOrderCount += 1;
+    }
+
+    if (failCount === 0 || !passClient) {
+      clientTotalCount += 1;
+      if (order.client_id) {
+        countsByClientId.set(order.client_id, (countsByClientId.get(order.client_id) ?? 0) + 1);
+      }
+    }
+  }
+
+  const stepBottleneckCounts: StepBottleneckCount[] =
+    stagesMeta.length === 0
+      ? []
+      : stagesMeta.map((st) => ({
+          stepKey: st.step_key,
+          label: st.label,
+          shortLabel: st.shortLabel,
+          sortOrder: st.sort_order,
+          groupName: st.group_name,
+          partyType: st.party_type,
+          ...stepBuckets.get(st.step_key)!,
+        }));
+
+  return {
+    filteredOrders,
+    stepBottleneckCounts,
+    readinessQuickCounts,
+    pendingBomOrderCount,
+    clientOrderCounts: {
+      totalCount: clientTotalCount,
+      countsByClientId,
+    },
   };
 }
 

@@ -11,6 +11,8 @@ import {
   fetchBoxes,
   fetchSuppliers,
   fetchComponentStockSummary,
+  fetchFinishingLotStatuses,
+  groupFinishingLotsByBatchId,
 } from '@/lib/queries';
 import { invalidateCache } from '@/lib/cache';
 import { supabase } from '@/lib/supabase';
@@ -19,11 +21,14 @@ import type {
   Stage,
   MovementWithRelations,
   Dispatch,
+  FinishingLotStatus,
   Item,
+  MaterialAllocation,
   Supplier,
   ComponentStockSummary,
   BatchAllocationWithRelations,
 } from '@/lib/supabase';
+import { isCoatingComponent } from '@/views/orders/orderBomUtils';
 import type { BatchStock } from '@/lib/types';
 import { getErrorMessage } from '@/lib/utils';
 import type {
@@ -32,11 +37,49 @@ import type {
   BatchSplit,
   BatchStageDetail,
 } from './types';
+import { buildItemGroups } from './itemGroups';
 import {
-  sortBatchesByFIFO,
   calculateFIFOSplits,
   calculateFIFOSplitsFromRemaining,
 } from '@/lib/fifo';
+
+async function fetchPendingCoatingAllocsByOrder(
+  batches: BatchWithRelations[]
+): Promise<Map<string, MaterialAllocation[]>> {
+  const linkedOrderIds = Array.from(
+    new Set(batches.map((row) => row.order_id).filter((id): id is string => Boolean(id)))
+  );
+  if (linkedOrderIds.length === 0) return new Map();
+
+  const ORDER_CHUNK_SIZE = 40;
+  const orderChunks: string[][] = [];
+  for (let i = 0; i < linkedOrderIds.length; i += ORDER_CHUNK_SIZE) {
+    orderChunks.push(linkedOrderIds.slice(i, i + ORDER_CHUNK_SIZE));
+  }
+
+  const chunkResults = await Promise.all(
+    orderChunks.map(async (chunk) => {
+      const { data: allocRows, error: allocErr } = await supabase
+        .from('material_allocations')
+        .select('id, order_id, component_name, status, qty, description, vendor_id, source, timeline')
+        .in('order_id', chunk)
+        .eq('status', 'pending');
+      if (allocErr) throw allocErr;
+      return (allocRows ?? []) as MaterialAllocation[];
+    })
+  );
+
+  const coatingMap = new Map<string, MaterialAllocation[]>();
+  for (const rows of chunkResults) {
+    for (const row of rows) {
+      if (!isCoatingComponent(row.component_name)) continue;
+      const existing = coatingMap.get(row.order_id) ?? [];
+      existing.push(row);
+      coatingMap.set(row.order_id, existing);
+    }
+  }
+  return coatingMap;
+}
 
 export function useOutwardData(initialBatchId?: string) {
   const [stages, setStages] = useState<Stage[] | null>(null);
@@ -51,96 +94,89 @@ export function useOutwardData(initialBatchId?: string) {
   const [atomizers, setAtomizers] = useState<Item[]>([]);
   const [boxes, setBoxes] = useState<Item[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [finishingLots, setFinishingLots] = useState<FinishingLotStatus[]>([]);
+  const [pendingCoatingAllocsByOrderId, setPendingCoatingAllocsByOrderId] = useState<
+    Map<string, MaterialAllocation[]>
+  >(new Map());
   const [stockSummaryMap, setStockSummaryMap] = useState<Map<string, ComponentStockSummary>>(new Map());
   const [allocations, setAllocations] = useState<BatchAllocationWithRelations[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const isMountedRef = useRef(true);
+  const finishingLotsSeqRef = useRef(0);
   const hasAppliedInitialBatchRef = useRef(false);
   const batchesRef = useRef<BatchWithRelations[] | null>(batches);
   const stagesRef = useRef<Stage[] | null>(stages);
   batchesRef.current = batches;
   stagesRef.current = stages;
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   // Group all batches by item_id
   const itemGroups = useMemo<ItemGroup[]>(() => {
     if (!batches || batches.length === 0) return [];
-    const groupMap = new Map<
-      string,
-      {
-        item: Item;
-        batches: BatchWithRelations[];
-        supplierNames: Set<string>;
-        locations: Set<string>;
-        totalIntake: number;
-      }
-    >();
-
-    for (const b of batches) {
-      if (!b.item) continue;
-      const itemId = b.item_id;
-      if (!groupMap.has(itemId)) {
-        groupMap.set(itemId, {
-          item: b.item,
-          batches: [],
-          supplierNames: new Set<string>(),
-          locations: new Set<string>(),
-          totalIntake: 0,
-        });
-      }
-      const grp = groupMap.get(itemId)!;
-      grp.batches.push(b);
-      if (b.supplier?.name) grp.supplierNames.add(b.supplier.name);
-      if (b.location) grp.locations.add(b.location);
-      grp.totalIntake += b.qty_received || 0;
-    }
-
-    const groups: ItemGroup[] = [];
-    for (const [itemId, data] of groupMap.entries()) {
-      groups.push({
-        item_id: itemId,
-        item: data.item,
-        batches: sortBatchesByFIFO(data.batches),
-        supplierNames: Array.from(data.supplierNames),
-        locations: Array.from(data.locations),
-        totalIntake: data.totalIntake,
-      });
-    }
-
-    return groups;
+    return buildItemGroups(batches);
   }, [batches]);
 
-  // Initial load of global entities
+  // Initial load of global entities (2-stage parallelized waterfall, atomic state commit)
   const loadInitial = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const finishingSeq = finishingLotsSeqRef.current;
     try {
-      const [stg, b, c, a, bx, sup] = await Promise.all([
+      const [stg, b, c, a, bx, sup, fLots] = await Promise.all([
         fetchStages(),
         fetchBatches(),
         fetchCaps(),
         fetchAtomizers(),
         fetchBoxes(),
         fetchSuppliers().catch(() => [] as Supplier[]),
+        fetchFinishingLotStatuses().catch((err) => {
+          console.warn('Failed to load finishing lot statuses:', err);
+          return null;
+        }),
       ]);
-      const summary = await fetchComponentStockSummary(null, { stages: stg, batches: b }).catch(
-        () => [] as ComponentStockSummary[]
-      );
+      if (!isMountedRef.current) return;
 
+      // Stage 2: run stock summary and chunked pending Coating allocations in parallel
+      const [summary, coatingMap] = await Promise.all([
+        fetchComponentStockSummary(null, { stages: stg, batches: b }).catch(
+          () => [] as ComponentStockSummary[]
+        ),
+        fetchPendingCoatingAllocsByOrder(b),
+      ]);
+      if (!isMountedRef.current) return;
+
+      const sMap = new Map<string, ComponentStockSummary>();
+      for (const sm of summary) sMap.set(sm.item.id, sm);
+
+      // Commit all state atomically only after Stage 2 resolves
       setStages(stg);
       setBatches(b);
       setCaps(c);
       setAtomizers(a);
       setBoxes(bx);
       setSuppliers(sup);
-      const sMap = new Map<string, ComponentStockSummary>();
-      for (const sm of summary) sMap.set(sm.item.id, sm);
+      if (fLots !== null && finishingSeq === finishingLotsSeqRef.current) {
+        setFinishingLots(fLots);
+      }
+      setPendingCoatingAllocsByOrderId(coatingMap);
       setStockSummaryMap(sMap);
     } catch (err) {
-      setError(getErrorMessage(err, 'Failed to load outward workflow'));
+      if (isMountedRef.current) {
+        setError(getErrorMessage(err, 'Failed to load outward workflow'));
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -226,6 +262,7 @@ export function useOutwardData(initialBatchId?: string) {
           () => [] as BatchAllocationWithRelations[]
         ),
       ]);
+      if (!isMountedRef.current) return;
 
       setPerBatchStock(stkMap);
 
@@ -263,29 +300,50 @@ export function useOutwardData(initialBatchId?: string) {
     let needsBatchesRefresh = false;
     let needsStockSummaryRefresh = false;
     let needsSuppliersRefresh = false;
+    let needsItemDataRefresh = false;
+    let needsFinishingLotsRefresh = false;
+    let needsPendingCoatingAllocsRefresh = false;
 
     const scheduleSync = (opts: {
-      prefix: string;
+      prefix?: string;
+      prefixes?: string[];
       refreshBatches?: boolean;
       refreshStockSummary?: boolean;
       refreshSuppliers?: boolean;
+      refreshItemData?: boolean;
+      refreshFinishingLots?: boolean;
+      refreshPendingCoatingAllocs?: boolean;
     }) => {
-      dirtyPrefixes.add(opts.prefix);
+      if (opts.prefix) dirtyPrefixes.add(opts.prefix);
+      if (opts.prefixes) {
+        for (const p of opts.prefixes) dirtyPrefixes.add(p);
+      }
       if (opts.refreshBatches) needsBatchesRefresh = true;
       if (opts.refreshStockSummary) needsStockSummaryRefresh = true;
       if (opts.refreshSuppliers) needsSuppliersRefresh = true;
+      if (opts.refreshItemData) needsItemDataRefresh = true;
+      if (opts.refreshFinishingLots) needsFinishingLotsRefresh = true;
+      if (opts.refreshPendingCoatingAllocs) needsPendingCoatingAllocsRefresh = true;
 
       if (timer) clearTimeout(timer);
       timer = setTimeout(async () => {
         timer = null;
+        if (!isMountedRef.current) return;
+
         const prefixes = Array.from(dirtyPrefixes);
         dirtyPrefixes.clear();
         const doBatches = needsBatchesRefresh;
         const doStockSummary = needsStockSummaryRefresh;
         const doSuppliers = needsSuppliersRefresh;
+        const doItemData = needsItemDataRefresh;
+        const doFinishingLots = needsFinishingLotsRefresh;
+        const doPendingCoatingAllocs = needsPendingCoatingAllocsRefresh;
         needsBatchesRefresh = false;
         needsStockSummaryRefresh = false;
         needsSuppliersRefresh = false;
+        needsItemDataRefresh = false;
+        needsFinishingLotsRefresh = false;
+        needsPendingCoatingAllocsRefresh = false;
 
         for (const p of prefixes) {
           invalidateCache(p);
@@ -293,23 +351,48 @@ export function useOutwardData(initialBatchId?: string) {
 
         if (doSuppliers) {
           const latestSuppliers = await fetchSuppliers().catch(() => null);
+          if (!isMountedRef.current) return;
           if (latestSuppliers) setSuppliers(latestSuppliers);
         }
 
         let latestBatches = batchesRef.current ?? [];
         if (doBatches) {
           latestBatches = await fetchBatches().catch(() => latestBatches);
+          if (!isMountedRef.current) return;
           batchesRef.current = latestBatches;
           setBatches(latestBatches);
         }
 
-        await refreshItemDataRef.current();
+        if (doFinishingLots) {
+          const fLotSeq = ++finishingLotsSeqRef.current;
+          const lots = await fetchFinishingLotStatuses().catch(() => null);
+          if (!isMountedRef.current) return;
+          if (lots && fLotSeq === finishingLotsSeqRef.current) {
+            setFinishingLots(lots);
+          }
+        }
+
+        if (doPendingCoatingAllocs || doBatches) {
+          const nextCoatingMap = await fetchPendingCoatingAllocsByOrder(latestBatches).catch(
+            () => null
+          );
+          if (!isMountedRef.current) return;
+          if (nextCoatingMap) {
+            setPendingCoatingAllocsByOrderId(nextCoatingMap);
+          }
+        }
+
+        if (doItemData) {
+          await refreshItemDataRef.current();
+          if (!isMountedRef.current) return;
+        }
 
         if (doStockSummary) {
           const summary = await fetchComponentStockSummary(null, {
             stages: stagesRef.current ?? undefined,
             batches: latestBatches,
           }).catch(() => null);
+          if (!isMountedRef.current) return;
           if (summary) {
             const sMap = new Map<string, ComponentStockSummary>();
             for (const sm of summary) sMap.set(sm.item.id, sm);
@@ -323,24 +406,36 @@ export function useOutwardData(initialBatchId?: string) {
       .channel('outward-realtime-sync-global')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'inward_batches' }, () => {
         invalidateCache('location_stock');
-        scheduleSync({ prefix: 'batches', refreshBatches: true, refreshStockSummary: true });
+        scheduleSync({ prefix: 'batches', refreshBatches: true, refreshStockSummary: true, refreshItemData: true });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'batch_allocations' }, () =>
-        scheduleSync({ prefix: 'allocations', refreshBatches: true, refreshStockSummary: true })
+        scheduleSync({ prefix: 'allocations', refreshBatches: true, refreshStockSummary: true, refreshItemData: true })
       )
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stage_movements' }, () => {
         invalidateCache('location_stock');
-        scheduleSync({ prefix: 'movements', refreshStockSummary: true });
+        scheduleSync({ prefix: 'movements', refreshStockSummary: true, refreshItemData: true });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'dispatches' }, () => {
         invalidateCache('location_stock');
-        scheduleSync({ prefix: 'dispatches', refreshStockSummary: true });
+        scheduleSync({ prefix: 'dispatches', refreshStockSummary: true, refreshItemData: true });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'item_stock_receipts' }, () =>
         scheduleSync({ prefix: 'item_stock_receipts', refreshStockSummary: true })
       )
       .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, () =>
         scheduleSync({ prefix: 'suppliers', refreshSuppliers: true })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'finishing_receipts' }, () =>
+        scheduleSync({
+          prefixes: ['finishing_lots', 'movements'],
+          refreshFinishingLots: true,
+          refreshItemData: true,
+        })
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'material_allocations' }, () =>
+        scheduleSync({
+          refreshPendingCoatingAllocs: true,
+        })
       )
       .subscribe();
 
@@ -541,6 +636,11 @@ export function useOutwardData(initialBatchId?: string) {
     return scrapStage ? qtyAt(scrapStage.id) : 0;
   }, [stages, qtyAt]);
 
+  const finishingLotsByBatchId = useMemo(
+    () => groupFinishingLotsByBatchId(finishingLots),
+    [finishingLots]
+  );
+
   const unitLabel = selectedItem?.unit || 'units';
 
   return {
@@ -556,6 +656,9 @@ export function useOutwardData(initialBatchId?: string) {
     atomizers,
     boxes,
     suppliers,
+    finishingLots,
+    finishingLotsByBatchId,
+    pendingCoatingAllocsByOrderId,
     stockSummaryMap,
     allocations,
     loading,

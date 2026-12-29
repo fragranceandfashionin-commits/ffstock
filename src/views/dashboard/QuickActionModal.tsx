@@ -3,9 +3,15 @@ import { Zap, Flame, Truck, CheckCircle2, AlertTriangle, AlertCircle } from 'luc
 import { Modal, Field, Button, ErrorBanner, Badge, ColorChipsInput, PrintingChipsInput, QuantityInput } from '@/components/ui';
 import { ColoringVendorField } from '@/components/ColoringVendorField';
 import { BatchSearchSelect } from '@/components/BatchSearchSelect';
-import type { BatchWithRelations, Stage, Item, Supplier, ComponentStockSummary } from '@/lib/supabase';
-import { SCRAP_REASONS, COMMON_COLORS, COMMON_PRINTING_DESIGNS } from '@/lib/supabase';
-import { insertStageMovement, insertScrapMovement, insertDispatch } from '@/lib/queries';
+import type { BatchWithRelations, Stage, Item, Supplier, ComponentStockSummary, FinishingLotStatus, MaterialAllocation } from '@/lib/supabase';
+import { supabase, SCRAP_REASONS, COMMON_COLORS, COMMON_PRINTING_DESIGNS } from '@/lib/supabase';
+import { insertStageMovement, insertScrapMovement, insertMultiBatchStageMovement, insertDispatch } from '@/lib/queries';
+import { isCoatingComponent } from '@/views/orders/orderBomUtils';
+import {
+  getColoringLotBreakdown,
+  isVendorReceiptRequiredError,
+  requiresFinishingSyncRpc,
+} from '@/views/outward/outwardFinishingHelpers';
 import { formatNumber, getErrorMessage, getTodayDateString } from '@/lib/utils';
 import type { DashboardCalculations } from './dashboardCalculations';
 import { useAuth } from '@/lib/auth';
@@ -22,6 +28,7 @@ export type QuickActionModalProps = {
   boxes: Item[];
   suppliers?: Supplier[];
   calculations: DashboardCalculations;
+  finishingLotsByBatchId?: Map<string, FinishingLotStatus[]>;
   onSuccess: () => Promise<void>;
   onNavigateToOutward?: (batchId: string) => void;
 };
@@ -38,6 +45,7 @@ export function QuickActionModal({
   boxes,
   suppliers = [],
   calculations,
+  finishingLotsByBatchId,
   onSuccess,
   onNavigateToOutward,
 }: QuickActionModalProps) {
@@ -68,6 +76,11 @@ export function QuickActionModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [selectedAllocationId, setSelectedAllocationId] = useState('');
+  const [selectedSourceLocation, setSelectedSourceLocation] = useState('');
+  const [confirmVendorReceipt, setConfirmVendorReceipt] = useState(false);
+  const [vendorReceiptPrompt, setVendorReceiptPrompt] = useState<string | null>(null);
+  const [orderCoatingAllocs, setOrderCoatingAllocs] = useState<MaterialAllocation[]>([]);
 
   const processStages = useMemo(() => stages.filter((s) => s.name !== 'Dispatched'), [stages]);
 
@@ -103,6 +116,10 @@ export function QuickActionModal({
       setDispatchDate(getTodayDateString());
       setError(null);
       setSuccess(null);
+      setSelectedAllocationId('');
+      setSelectedSourceLocation('');
+      setConfirmVendorReceipt(false);
+      setVendorReceiptPrompt(null);
 
       if (targetBatchId && calculations) {
         const bItem = calculations.batchMatrix.find((bm) => bm.batch.id === targetBatchId);
@@ -158,6 +175,58 @@ export function QuickActionModal({
     const fromName = stages.find((s) => s.id === fromStageId)?.name?.toLowerCase() || '';
     return fromName.includes('color') || fromName.includes('coating');
   }, [stages, fromStageId]);
+
+  const selectedBatchFinishingLots = useMemo(
+    () => (batchId ? finishingLotsByBatchId?.get(batchId) ?? [] : []),
+    [batchId, finishingLotsByBatchId]
+  );
+
+  const selectedColoringBreakdown = useMemo(
+    () =>
+      getColoringLotBreakdown({
+        stageAvailableQty: maxQtyAvailable,
+        lots: selectedBatchFinishingLots,
+      }),
+    [maxQtyAvailable, selectedBatchFinishingLots]
+  );
+
+  const canConfirmVendorReceipt = role === 'admin' || role === 'stock_manager';
+
+  useEffect(() => {
+    setSelectedSourceLocation('');
+    setConfirmVendorReceipt(false);
+    setVendorReceiptPrompt(null);
+  }, [batchId, fromStageId, toStageId]);
+
+  useEffect(() => {
+    setVendorReceiptPrompt(null);
+  }, [qty]);
+
+  useEffect(() => {
+    const linkedOrderId = selectedBatchItem?.batch.order_id;
+    if (!isOpen || !linkedOrderId) {
+      setOrderCoatingAllocs([]);
+      setSelectedAllocationId('');
+      return;
+    }
+    let cancelled = false;
+    void supabase
+      .from('material_allocations')
+      .select('*')
+      .eq('order_id', linkedOrderId)
+      .eq('status', 'pending')
+      .then(({ data }) => {
+        if (cancelled) return;
+        const rows = ((data ?? []) as MaterialAllocation[]).filter((r) =>
+          isCoatingComponent(r.component_name)
+        );
+        setOrderCoatingAllocs(rows);
+        setSelectedAllocationId(rows.length === 1 ? rows[0].id : '');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, selectedBatchItem?.batch.order_id]);
 
   const isPrintingStage = useMemo(() => {
     const fromName = stages.find((s) => s.id === fromStageId)?.name?.toLowerCase() || '';
@@ -332,6 +401,7 @@ export function QuickActionModal({
       }
 
       setSubmitting(true);
+      setVendorReceiptPrompt(null);
       try {
         const latestM = selectedBatchItem?.movements?.slice().reverse().find((m) => m.variant_name?.trim());
         const resolvedVariantName = variantName.trim() || latestM?.variant_name?.trim() || null;
@@ -340,34 +410,86 @@ export function QuickActionModal({
           coloringVendorName.trim() ||
           (resolvedVendorId ? suppliers.find((s) => s.id === resolvedVendorId)?.name?.trim() || null : null);
 
-        await insertStageMovement({
-          batch_id: batchId,
-          from_stage_id: fromStageId,
-          to_stage_id: toStageId,
-          qty_moved: qtyNum,
-          moved_on: getTodayDateString(),
-          variant_name: resolvedVariantName,
-          color: color.trim() || null,
-          coloring_vendor_id: resolvedVendorId,
-          coloring_vendor_name: resolvedVendorName,
-          printing_design: printingDesign.trim() || null,
-          cap_item_id: capItemId || null,
-          atomizer_item_id: atomizerItemId || null,
-          box_item_id: boxItemId || null,
-          cap_name: capName.trim() || null,
-          atomizer_name: atomizerName.trim() || null,
-          box_name: boxName.trim() || null,
-          cap_qty_used: capItemId ? qtyNum : null,
-          atomizer_qty_used: atomizerItemId ? qtyNum : null,
-          box_qty_used: boxItemId ? qtyNum : null,
-          remarks: remarks.trim() || null,
-          done_by: (doneBy.trim() || operatorName || 'Operator').trim(),
+        const needsSyncRpc = requiresFinishingSyncRpc({
+          batch: selectedBatchItem?.batch,
+          fromStage: fromStageObj,
+          toStage: toStageObj,
         });
+
+        if (needsSyncRpc && fromStageObj?.sequence_no === 1 && toStageObj?.sequence_no === 2 && orderCoatingAllocs.length > 1 && !selectedAllocationId) {
+          setError('Multiple pending Coating rows exist on this order. Select the target Coating allocation below.');
+          setSubmitting(false);
+          return;
+        }
+
+        if (needsSyncRpc && selectedBatchItem?.batch) {
+          await insertMultiBatchStageMovement({
+            splits: [
+              {
+                batch_id: batchId,
+                batch_no: selectedBatchItem.batch.batch_no,
+                location: selectedBatchItem.batch.location || '',
+                qty: qtyNum,
+              },
+            ],
+            from_stage_id: fromStageId,
+            to_stage_id: toStageId,
+            moved_on: getTodayDateString(),
+            variant_name: resolvedVariantName,
+            color: color.trim() || null,
+            coloring_vendor_id: resolvedVendorId,
+            coloring_vendor_name: resolvedVendorName,
+            printing_design: printingDesign.trim() || null,
+            cap_item_id: capItemId || null,
+            atomizer_item_id: atomizerItemId || null,
+            box_item_id: boxItemId || null,
+            cap_name: capName.trim() || null,
+            atomizer_name: atomizerName.trim() || null,
+            box_name: boxName.trim() || null,
+            source_location: selectedSourceLocation || null,
+            allocation_id: selectedAllocationId || null,
+            receive_from_vendor_first: canConfirmVendorReceipt && confirmVendorReceipt,
+            requireFinishingSyncRpc: true,
+            remarks: remarks.trim() || null,
+            done_by: (doneBy.trim() || operatorName || 'Operator').trim(),
+            stages,
+          });
+        } else {
+          await insertStageMovement({
+            batch_id: batchId,
+            from_stage_id: fromStageId,
+            to_stage_id: toStageId,
+            qty_moved: qtyNum,
+            moved_on: getTodayDateString(),
+            variant_name: resolvedVariantName,
+            color: color.trim() || null,
+            coloring_vendor_id: resolvedVendorId,
+            coloring_vendor_name: resolvedVendorName,
+            printing_design: printingDesign.trim() || null,
+            cap_item_id: capItemId || null,
+            atomizer_item_id: atomizerItemId || null,
+            box_item_id: boxItemId || null,
+            cap_name: capName.trim() || null,
+            atomizer_name: atomizerName.trim() || null,
+            box_name: boxName.trim() || null,
+            cap_qty_used: capItemId ? qtyNum : null,
+            atomizer_qty_used: atomizerItemId ? qtyNum : null,
+            box_qty_used: boxItemId ? qtyNum : null,
+            remarks: remarks.trim() || null,
+            done_by: (doneBy.trim() || operatorName || 'Operator').trim(),
+          });
+        }
         setSuccess(`Successfully transferred ${formatNumber(qtyNum)} units.`);
         await onSuccess();
         setTimeout(() => onClose(), 800);
       } catch (err) {
-        setError(getErrorMessage(err, 'Failed to record stage transition'));
+        if (isVendorReceiptRequiredError(err)) {
+          const msg = getErrorMessage(err, 'At Vendor stock must be received first.');
+          setVendorReceiptPrompt(msg);
+          setError(msg);
+        } else {
+          setError(getErrorMessage(err, 'Failed to record stage transition'));
+        }
       } finally {
         setSubmitting(false);
       }
@@ -378,6 +500,11 @@ export function QuickActionModal({
       }
       if (!fromStageId) {
         setError('Please select the origin stage where scrap occurred.');
+        return;
+      }
+      const fromStageObj = stages.find((s) => s.id === fromStageId);
+      if (fromStageObj && role !== 'admin' && !canTransitionStage(fromStageObj.sequence_no, 8)) {
+        setError(`Permission denied: Your role (${role}) is not authorized to record scrap from "${fromStageObj.name}".`);
         return;
       }
       const qtyNum = Number(qty);
@@ -391,27 +518,71 @@ export function QuickActionModal({
       }
 
       setSubmitting(true);
+      setVendorReceiptPrompt(null);
       try {
         const latestM = selectedBatchItem?.movements?.slice().reverse().find((m) => m.variant_name?.trim());
         const resolvedVariantName = variantName.trim() || latestM?.variant_name?.trim() || null;
+        const scrapStageObj = stages.find((s) => s.name === 'Scrap / Defect' || s.name.toLowerCase().includes('scrap'));
+        const needsSyncRpc = Boolean(
+          scrapStageObj &&
+            requiresFinishingSyncRpc({
+              batch: selectedBatchItem?.batch,
+              fromStage: fromStageObj,
+              toStage: scrapStageObj,
+            })
+        );
 
-        await insertScrapMovement({
-          batch_id: batchId,
-          from_stage_id: fromStageId,
-          qty_scrapped: qtyNum,
-          reason: scrapReason,
-          variant_name: resolvedVariantName,
-          color: color.trim() || null,
-          printing_design: printingDesign.trim() || null,
-          remarks: remarks.trim() || null,
-          done_by: (doneBy.trim() || operatorName || 'Operator').trim(),
-          stages,
-        });
+        if (needsSyncRpc && scrapStageObj && selectedBatchItem?.batch) {
+          await insertMultiBatchStageMovement({
+            splits: [
+              {
+                batch_id: batchId,
+                batch_no: selectedBatchItem.batch.batch_no,
+                location: selectedBatchItem.batch.location || '',
+                qty: qtyNum,
+              },
+            ],
+            from_stage_id: fromStageId,
+            to_stage_id: scrapStageObj.id,
+            moved_on: getTodayDateString(),
+            variant_name: resolvedVariantName,
+            color: color.trim() || null,
+            coloring_vendor_id: coloringVendorId.trim() || null,
+            coloring_vendor_name: coloringVendorName.trim() || null,
+            printing_design: printingDesign.trim() || null,
+            source_location: selectedSourceLocation || null,
+            allocation_id: selectedAllocationId || null,
+            receive_from_vendor_first: canConfirmVendorReceipt && confirmVendorReceipt,
+            requireFinishingSyncRpc: true,
+            remarks: `[SCRAP: ${scrapReason}] ${remarks.trim() || ''}`.trim(),
+            done_by: (doneBy.trim() || operatorName || 'Operator').trim(),
+            stages,
+          });
+        } else {
+          await insertScrapMovement({
+            batch_id: batchId,
+            from_stage_id: fromStageId,
+            qty_scrapped: qtyNum,
+            reason: scrapReason,
+            variant_name: resolvedVariantName,
+            color: color.trim() || null,
+            printing_design: printingDesign.trim() || null,
+            remarks: remarks.trim() || null,
+            done_by: (doneBy.trim() || operatorName || 'Operator').trim(),
+            stages,
+          });
+        }
         setSuccess(`Successfully recorded defect write-off of ${formatNumber(qtyNum)} units.`);
         await onSuccess();
         setTimeout(() => onClose(), 800);
       } catch (err) {
-        setError(getErrorMessage(err, 'Failed to record defect loss'));
+        if (isVendorReceiptRequiredError(err)) {
+          const msg = getErrorMessage(err, 'At Vendor stock must be received first.');
+          setVendorReceiptPrompt(msg);
+          setError(msg);
+        } else {
+          setError(getErrorMessage(err, 'Failed to record defect loss'));
+        }
       } finally {
         setSubmitting(false);
       }
@@ -543,7 +714,62 @@ export function QuickActionModal({
               }}
               placeholder="Search or pick batch..."
               compact={false}
+              finishingLotsByBatchId={finishingLotsByBatchId}
             />
+            {isEnteringColoring && orderCoatingAllocs.length > 1 && (
+              <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 space-y-1.5 text-xs">
+                <label htmlFor="quick-coating-alloc" className="font-bold text-amber-950 block">
+                  Select Target Order Coating Line
+                </label>
+                <select
+                  id="quick-coating-alloc"
+                  value={selectedAllocationId}
+                  onChange={(e) => setSelectedAllocationId(e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Choose Coating row…</option>
+                  {orderCoatingAllocs.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.component_name}{a.description ? ` · ${a.description}` : ''} ({formatNumber(a.qty || 0)} pcs)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {isLeavingColoring && selectedColoringBreakdown.storedRooms.length > 0 && (
+              <div className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5 space-y-1.5 text-xs">
+                <span className="font-bold text-emerald-950 block">Stored Room (FIFO preferred)</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedColoringBreakdown.storedRooms.map((room) => {
+                    const active = selectedSourceLocation === room.location;
+                    return (
+                      <button
+                        key={`${room.location}:${room.color ?? ''}`}
+                        type="button"
+                        onClick={() => setSelectedSourceLocation(active ? '' : room.location)}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-bold cursor-pointer ${
+                          active
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {room.location || 'Room'} ({formatNumber(room.qty)})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {vendorReceiptPrompt && canConfirmVendorReceipt && (
+              <label className="mt-2 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs font-bold text-amber-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmVendorReceipt}
+                  onChange={(e) => setConfirmVendorReceipt(e.target.checked)}
+                />
+                Also record remaining At Vendor pcs as Received from {selectedColoringBreakdown.primaryVendorName} and advance now
+              </label>
+            )}
           </div>
 
           {/* Stage Move Fields */}

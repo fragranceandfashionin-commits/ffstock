@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import type {
   Item,
   MaterialAllocation,
@@ -27,6 +28,7 @@ export type OrderPrintSheetProps = {
   printJob: OrderPrintJob | null;
   suppliers: Supplier[];
   items: Item[];
+  onReady?: (job: OrderPrintJob) => void;
 };
 
 const STEP_STATUS_LABEL = {
@@ -182,7 +184,12 @@ function renderPrintBatchDetailsBlock(batchDetails: OrderBatchDetail[]) {
   );
 }
 
-export function OrderPrintSheet({ printJob, suppliers, items }: OrderPrintSheetProps) {
+export function OrderPrintSheet({ printJob, suppliers, items, onReady }: OrderPrintSheetProps) {
+  useEffect(() => {
+    if (!printJob || !onReady) return;
+    onReady(printJob);
+  }, [printJob, onReady]);
+
   if (!printJob) return null;
 
   const today = getTodayDateString();

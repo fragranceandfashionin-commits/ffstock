@@ -63,6 +63,9 @@ export type VariantRow = {
   atomizer_item_id?: string;
   coloring_vendor_id?: string;
   coloring_vendor_name?: string;
+  allocation_id?: string;
+  source_location?: string;
+  location?: string;
   qty: string;
 };
 

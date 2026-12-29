@@ -9,9 +9,9 @@ import {
   fetchSuppliers,
   fetchBatches,
   fetchUsedBatchIds,
-  fetchCaps,
-  fetchAtomizers,
-  fetchBoxes,
+  filterCaps,
+  filterAtomizers,
+  filterBoxes,
   fetchBatchAllocations,
   fetchMovements,
   fetchDispatches,
@@ -61,10 +61,11 @@ export function ItemsView({
   const [batches, setBatches] = useState<BatchWithRelations[]>([]);
   const [usedBatchIds, setUsedBatchIds] = useState<Set<string>>(new Set());
   const [stockSummaryMap, setStockSummaryMap] = useState<Map<string, ComponentStockSummary>>(new Map());
-  const [caps, setCaps] = useState<Item[]>([]);
-  const [atomizers, setAtomizers] = useState<Item[]>([]);
-  const [boxes, setBoxes] = useState<Item[]>([]);
   const [allocations, setAllocations] = useState<BatchAllocationWithRelations[]>([]);
+
+  const caps = useMemo(() => filterCaps(items ?? []), [items]);
+  const atomizers = useMemo(() => filterAtomizers(items ?? []), [items]);
+  const boxes = useMemo(() => filterBoxes(items ?? []), [items]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -108,7 +109,7 @@ export function ItemsView({
         }).catch(() => [] as { inward_batch_id?: string | null }[]),
       ]);
 
-      const [summary, used, c, a, bx] = await Promise.all([
+      const [summary, used] = await Promise.all([
         fetchComponentStockSummary(null, {
           items: itms,
           stages: stgs,
@@ -124,18 +125,12 @@ export function ItemsView({
           allocations: allocs,
           orderAllocations: orderAllocs,
         }).catch(() => new Set<string>()),
-        fetchCaps().catch(() => [] as Item[]),
-        fetchAtomizers().catch(() => [] as Item[]),
-        fetchBoxes().catch(() => [] as Item[]),
       ]);
 
       setItems(itms);
       setSuppliers(supps);
       setBatches(b);
       setUsedBatchIds(used);
-      setCaps(c);
-      setAtomizers(a);
-      setBoxes(bx);
       setAllocations(allocs);
 
       const sMap = new Map<string, ComponentStockSummary>();
@@ -211,7 +206,22 @@ export function ItemsView({
         invalidateCache('location_stock');
         debouncedReload('dispatches');
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, () => debouncedReload('suppliers'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, () => {
+        invalidateCache('suppliers');
+        invalidateCache('batches');
+        void fetchSuppliers()
+          .then((nextSuppliers) => {
+            const supplierMap = new Map(nextSuppliers.map((s) => [s.id, s]));
+            setSuppliers(nextSuppliers);
+            setBatches((prev) =>
+              prev.map((batch) => ({
+                ...batch,
+                supplier: batch.supplier_id ? supplierMap.get(batch.supplier_id) ?? null : null,
+              }))
+            );
+          })
+          .catch(() => {});
+      })
       .subscribe();
 
     return () => {

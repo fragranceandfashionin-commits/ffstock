@@ -353,6 +353,9 @@ describe('orders-unified query layer', () => {
       if (table === 'order_batch_details') {
         return makeProbeChain({ code: 'PGRST205', message: "Could not find the table 'public.order_batch_details'" });
       }
+      if (table === 'finishing_receipts') {
+        return makeProbeChain({ code: 'PGRST205', message: "Could not find the table 'public.finishing_receipts'" });
+      }
       throw new Error(`Unexpected table ${table}`);
     });
 
@@ -361,6 +364,7 @@ describe('orders-unified query layer', () => {
       missingPrintingDetails: true,
       missingOrderDate: true,
       missingBatchDetails: true,
+      missingFinishingReceipts: true,
     });
 
     mockFrom.mockImplementation(() => makeProbeChain(null));
@@ -369,6 +373,7 @@ describe('orders-unified query layer', () => {
       missingPrintingDetails: false,
       missingOrderDate: false,
       missingBatchDetails: false,
+      missingFinishingReceipts: false,
     });
   });
 });

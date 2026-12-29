@@ -1,5 +1,5 @@
 import { supabase } from '../supabase';
-import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
+import { buildCompactIdListKey, fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import type { BatchAllocation, BatchAllocationWithRelations, BatchWithRelations, Item } from '../types/database';
 import { getTodayDateString } from '../utils';
 import { fetchPagedRows } from './core';
@@ -156,7 +156,7 @@ export async function fetchAllocationsForBatches(
 ): Promise<BatchAllocationWithRelations[]> {
   if (!batchIds || batchIds.length === 0) return [];
   const uniqueIds = Array.from(new Set(batchIds)).sort();
-  const cacheKey = `allocations_batches_${uniqueIds.join(',')}`;
+  const cacheKey = buildCompactIdListKey('allocations_batches_', uniqueIds);
 
   return fetchWithCache(cacheKey, async () => {
     try {

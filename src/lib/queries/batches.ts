@@ -42,9 +42,49 @@ async function enrichBatchComponents(rawBatches: RawBatchJoinRow[]): Promise<Bat
   }
 }
 
+const SCHEMA_OR_RELATION_ERROR_CODES = new Set([
+  'PGRST200', // missing relationship
+  'PGRST201', // ambiguous relationship (e.g. items!item_id hint needed/invalid)
+  'PGRST204', // missing column in schema cache
+  'PGRST205', // missing table/view in schema cache
+  '42703', // undefined column
+  '42P01', // undefined table
+]);
+
+function isSchemaHintOrRelationError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = typeof e.code === 'string' ? e.code : '';
+  if (SCHEMA_OR_RELATION_ERROR_CODES.has(code)) return true;
+
+  const msg = typeof e.message === 'string' ? e.message.toLowerCase() : '';
+  return (
+    msg.includes('could not find a relationship') ||
+    msg.includes('more than one relationship') ||
+    msg.includes('schema cache') ||
+    (msg.includes('relation') && msg.includes('does not exist')) ||
+    (msg.includes('column') && msg.includes('does not exist'))
+  );
+}
+
 export async function fetchBatches(): Promise<BatchWithRelations[]> {
   return fetchWithCache('batches', async () => {
-    // 1. Try relational query (paginated in 1,000-row chunks)
+    // 1. Try relational query (paginated in 1,000-row chunks) including linked order summary
+    try {
+      const rawBatches = await fetchPagedRows<RawBatchJoinRow>('inward_batches', {
+        select: '*, supplier:suppliers(*), item:items!item_id(*), order:production_orders(id, order_no, product_name, status, client:clients(id, name, company_name))',
+        order: [
+          { column: 'received_on', ascending: false },
+          { column: 'id', ascending: false },
+        ],
+      });
+      return await enrichBatchComponents(rawBatches);
+    } catch (err) {
+      if (!isSchemaHintOrRelationError(err)) throw err;
+      // Fall through to standard join
+    }
+
+    // 2. Fallback: If order join or `items!item_id` hint fails, try without order join
     try {
       const rawBatches = await fetchPagedRows<RawBatchJoinRow>('inward_batches', {
         select: '*, supplier:suppliers(*), item:items!item_id(*)',
@@ -54,11 +94,12 @@ export async function fetchBatches(): Promise<BatchWithRelations[]> {
         ],
       });
       return await enrichBatchComponents(rawBatches);
-    } catch {
+    } catch (err) {
+      if (!isSchemaHintOrRelationError(err)) throw err;
       // Fall through to standard join
     }
 
-    // 2. Fallback: If `items!item_id` hint fails or schema cache issue, try standard join
+    // 3. Fallback: If `items!item_id` hint fails or schema cache issue, try standard join
     try {
       const rawBatches = await fetchPagedRows<RawBatchJoinRow>('inward_batches', {
         select: '*, supplier:suppliers(*), item:items(*)',
@@ -68,11 +109,12 @@ export async function fetchBatches(): Promise<BatchWithRelations[]> {
         ],
       });
       return await enrichBatchComponents(rawBatches);
-    } catch {
+    } catch (err) {
+      if (!isSchemaHintOrRelationError(err)) throw err;
       // Fall through to manual in-memory join
     }
 
-    // 3. Fallback: Manual in-memory join
+    // 4. Fallback: Manual in-memory join
     const [rawRows, suppliers, items] = await Promise.all([
       fetchPagedRows<Record<string, unknown>>('inward_batches', {
         order: [

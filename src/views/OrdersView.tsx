@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -19,30 +19,93 @@ import { useToast } from '@/components/Toast';
 import { useAuth } from '@/lib/auth';
 import type { View } from '@/lib/types';
 import type { NavigationContext } from '@/components/AppShell';
-import type { MaterialAllocation, UnifiedProductionOrder } from '@/lib/types/database';
+import type {
+  BatchWithRelations,
+  FinishingReceipt,
+  MaterialAllocation,
+  UnifiedProductionOrder,
+} from '@/lib/types/database';
+import {
+  fetchBatches,
+  fetchBatchesStock,
+  fetchFinishingReceiptsForOrders,
+} from '@/lib/queries';
 import { classNames, downloadCSV, getTodayDateString, isValidIsoDateString } from '@/lib/utils';
 import { normalizeFollowUpItems } from './follow-up/followUpUtils';
 import type { FollowUpReadinessFilter } from './follow-up/followUpUtils';
-import { AddItemModal } from './items/AddItemModal';
-import { OrderPrintSheet, type OrderPrintJob } from './orders/OrderPrintSheet';
-import { ComponentTrackerPanel } from './orders/ComponentTrackerPanel';
-import { PendingBySupplierPanel } from './orders/PendingBySupplierPanel';
-import { ReceiveAllocationModal } from './orders/ReceiveAllocationModal';
-import { RecentlyInwardedPanel } from './orders/RecentlyInwardedPanel';
+import type { OrderPrintJob } from './orders/OrderPrintSheet';
+import type { CoatingBatchOption } from './orders/CoatingSendModal';
 import { UnifiedOrderCard, type OrderCardUiState } from './orders/UnifiedOrderCard';
-import { OrdersChecklistView } from './orders/OrdersChecklistView';
 import { OrdersKpiStrip } from './orders/OrdersKpiStrip';
 import { OrdersFilterToolbar, type OrderViewLayout } from './orders/OrdersFilterToolbar';
-import { CreateOrderBatchModal } from './orders/CreateOrderBatchModal';
-import { EditOrderModal } from './orders/EditOrderModal';
-import { QuickClientModal } from './orders/QuickClientModal';
-import { OrderLifecycleModals } from './orders/OrderLifecycleModals';
+
+const loadComponentTrackerPanel = () => import('./orders/ComponentTrackerPanel');
+const loadPendingBySupplierPanel = () => import('./orders/PendingBySupplierPanel');
+const loadRecentlyInwardedPanel = () => import('./orders/RecentlyInwardedPanel');
+const loadOrdersChecklistView = () => import('./orders/OrdersChecklistView');
+
+function preloadOrdersPanelForMode(mode: OrdersWorkspaceMode) {
+  if (mode === 'by-component') {
+    void loadComponentTrackerPanel();
+  } else if (mode === 'supplier-pending') {
+    void loadPendingBySupplierPanel();
+  } else if (mode === 'recent-inward') {
+    void loadRecentlyInwardedPanel();
+  }
+}
+
+function preloadOrdersLayout(layout: OrderViewLayout) {
+  if (layout === 'checklist') {
+    void loadOrdersChecklistView();
+  }
+}
+
+const AddItemModal = lazy(() =>
+  import('./items/AddItemModal').then((m) => ({ default: m.AddItemModal }))
+);
+const OrderPrintSheet = lazy(() =>
+  import('./orders/OrderPrintSheet').then((m) => ({ default: m.OrderPrintSheet }))
+);
+const ComponentTrackerPanel = lazy(() =>
+  loadComponentTrackerPanel().then((m) => ({ default: m.ComponentTrackerPanel }))
+);
+const PendingBySupplierPanel = lazy(() =>
+  loadPendingBySupplierPanel().then((m) => ({ default: m.PendingBySupplierPanel }))
+);
+const ReceiveAllocationModal = lazy(() =>
+  import('./orders/ReceiveAllocationModal').then((m) => ({ default: m.ReceiveAllocationModal }))
+);
+const CoatingSendModal = lazy(() =>
+  import('./orders/CoatingSendModal').then((m) => ({ default: m.CoatingSendModal }))
+);
+const CoatingReceiveModal = lazy(() =>
+  import('./orders/CoatingReceiveModal').then((m) => ({ default: m.CoatingReceiveModal }))
+);
+const RecentlyInwardedPanel = lazy(() =>
+  loadRecentlyInwardedPanel().then((m) => ({ default: m.RecentlyInwardedPanel }))
+);
+const OrdersChecklistView = lazy(() =>
+  loadOrdersChecklistView().then((m) => ({ default: m.OrdersChecklistView }))
+);
+const CreateOrderBatchModal = lazy(() =>
+  import('./orders/CreateOrderBatchModal').then((m) => ({ default: m.CreateOrderBatchModal }))
+);
+const EditOrderModal = lazy(() =>
+  import('./orders/EditOrderModal').then((m) => ({ default: m.EditOrderModal }))
+);
+const QuickClientModal = lazy(() =>
+  import('./orders/QuickClientModal').then((m) => ({ default: m.QuickClientModal }))
+);
+const OrderLifecycleModals = lazy(() =>
+  import('./orders/OrderLifecycleModals').then((m) => ({ default: m.OrderLifecycleModals }))
+);
 import {
   buildSkuOptionsByCategoryMap,
   buildSupplierOptions,
   commitVariantTokens,
   getDefaultDueDateFromOrderDate,
   hasPendingBottles,
+  isCoatingComponent,
   isServiceComponent,
   type PrintingTrackEntry,
   mapFailedBatchOrderLines,
@@ -52,16 +115,13 @@ import {
 import {
   CONTEXTUAL_SECTIONS,
   buildUnifiedOrdersCsvRows,
-  computeClientOrderCounts,
-  computePendingBomOrderCount,
-  computeReadinessQuickCounts,
-  computeStepBottleneckCounts,
+  computeOrdersViewFacets,
   computeUnifiedOrderKpis,
   extractMatchedOrderContext,
-  filterUnifiedOrders,
   type ComponentCategoryStatusFilter,
   type ContextualSectionId,
   type MatchedOrderContext,
+  type RetainedOrderTargets,
   type UnifiedOrderBomFilter,
   type UnifiedOrderStatusFilter,
 } from './orders/orderContextualSections';
@@ -184,16 +244,23 @@ export function OrdersView({
   navKey,
   onViewChange,
 }: OrdersViewProps) {
-  const { canPerform, canAccessView } = useAuth();
+  const { canPerform, canAccessView, operatorName } = useAuth();
   const canEditOrders = canPerform('manage_orders');
   const canEditFollowUps = canPerform('manage_follow_ups');
   const canAllocateStockBom = canPerform('allocate_stock_bom');
   const canReverseAllocation = canPerform('revert_bom_allocation');
+  const canSendCoating = canPerform('send_order_coating');
+  const canReceiveCoating = canPerform('receive_order_coating');
+  const canRevertFinishing = canPerform('revert_finishing_event');
   const canManageClients = canPerform('manage_clients');
   const toast = useToast();
 
   const {
     orders,
+    finishingLotsByAllocationId,
+    handleSendOrderCoating,
+    handleReceiveOrderCoating,
+    handleRevertFinishingEvent,
     recentlyReceived,
     recentSourceFilter,
     setRecentSourceFilter,
@@ -405,20 +472,31 @@ export function OrdersView({
   const [quickClientPref, setQuickClientPref] = useState('');
   const [creatingClient, setCreatingClient] = useState(false);
 
-  // Double-rAF print synchronization (ensures React commits OrderPrintSheet DOM before window.print)
-  useEffect(() => {
-    if (!printJob) return;
-    let raf2: number | null = null;
-    const raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
+  const printRafRef = useRef<{ raf1: number | null; raf2: number | null }>({
+    raf1: null,
+    raf2: null,
+  });
+
+  // Ensure window.print fires only after lazy OrderPrintSheet has committed to the DOM
+  const handlePrintSheetReady = useCallback(() => {
+    if (printRafRef.current.raf1 !== null) window.cancelAnimationFrame(printRafRef.current.raf1);
+    if (printRafRef.current.raf2 !== null) window.cancelAnimationFrame(printRafRef.current.raf2);
+    printRafRef.current.raf1 = window.requestAnimationFrame(() => {
+      printRafRef.current.raf2 = window.requestAnimationFrame(() => {
+        printRafRef.current.raf1 = null;
+        printRafRef.current.raf2 = null;
         window.print();
       });
     });
+  }, []);
+
+  useEffect(() => {
+    const refs = printRafRef.current;
     return () => {
-      window.cancelAnimationFrame(raf1);
-      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+      if (refs.raf1 !== null) window.cancelAnimationFrame(refs.raf1);
+      if (refs.raf2 !== null) window.cancelAnimationFrame(refs.raf2);
     };
-  }, [printJob]);
+  }, []);
 
   // Clean up print sheet after print dialog closes
   useEffect(() => {
@@ -556,6 +634,7 @@ export function OrdersView({
 
   const handleModeSwitch = useCallback(
     (nextMode: OrdersWorkspaceMode) => {
+      preloadOrdersPanelForMode(nextMode);
       if (focusedOrderId !== null) {
         restoreSavedOrderFilters();
       }
@@ -563,6 +642,35 @@ export function OrdersView({
     },
     [focusedOrderId, restoreSavedOrderFilters]
   );
+
+  const handleOrderViewLayoutChange = useCallback((nextLayout: OrderViewLayout) => {
+    preloadOrdersLayout(nextLayout);
+    setOrderViewLayout(nextLayout);
+  }, []);
+
+  useEffect(() => {
+    if (loading) return;
+    const warmPanels = () => {
+      void loadComponentTrackerPanel();
+      void loadPendingBySupplierPanel();
+      void loadRecentlyInwardedPanel();
+      void loadOrdersChecklistView();
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(warmPanels);
+      return () => {
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timerId = window.setTimeout(warmPanels, 150);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [loading]);
 
   const handleFocusOrder = useCallback(
     (orderId: string) => {
@@ -669,6 +777,67 @@ export function OrdersView({
     ]
   );
 
+  const [coatingSendBatches, setCoatingSendBatches] = useState<CoatingBatchOption[]>([]);
+  const [coatingSendBatchesLoading, setCoatingSendBatchesLoading] = useState(false);
+  const [coatingModalReceipts, setCoatingModalReceipts] = useState<FinishingReceipt[]>([]);
+  const [coatingModalMode, setCoatingModalMode] = useState<'auto' | 'history'>('auto');
+
+  const isCoatingTarget = Boolean(
+    receiveModalTarget && isCoatingComponent(receiveModalTarget.alloc.component_name)
+  );
+  const coatingTargetLots = isCoatingTarget && receiveModalTarget
+    ? finishingLotsByAllocationId?.get(receiveModalTarget.alloc.id) ?? []
+    : [];
+  const shouldShowCoatingReceive =
+    isCoatingTarget &&
+    (coatingModalMode === 'history' || coatingTargetLots.some((l) => l.qty_at_vendor > 0));
+
+  useEffect(() => {
+    if (!receiveModalTarget || !isCoatingTarget || !receiveModalTarget.order) {
+      setCoatingSendBatches([]);
+      setCoatingModalReceipts([]);
+      return;
+    }
+    let cancelled = false;
+    const orderId = receiveModalTarget.order.id;
+
+    if (shouldShowCoatingReceive) {
+      void fetchFinishingReceiptsForOrders([orderId])
+        .then((rows) => {
+          if (!cancelled) setCoatingModalReceipts(rows);
+        })
+        .catch(() => {
+          if (!cancelled) setCoatingModalReceipts([]);
+        });
+    } else {
+      setCoatingSendBatchesLoading(true);
+      void fetchBatches()
+        .then(async (allBatches: BatchWithRelations[]) => {
+          const linked = allBatches.filter((b) => b.order_id === orderId);
+          if (linked.length === 0) return [] as CoatingBatchOption[];
+          const stockMap = await fetchBatchesStock(linked.map((b) => b.id));
+          return linked.map((batch) => ({
+            batch,
+            rawAvailable:
+              stockMap.get(batch.id)?.find((s) => s.sequence_no === 1)?.qty ?? 0,
+          }));
+        })
+        .then((options) => {
+          if (!cancelled) setCoatingSendBatches(options);
+        })
+        .catch(() => {
+          if (!cancelled) setCoatingSendBatches([]);
+        })
+        .finally(() => {
+          if (!cancelled) setCoatingSendBatchesLoading(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [receiveModalTarget, isCoatingTarget, shouldShowCoatingReceive]);
+
   const handleRequestReceive = useCallback(
     (
       alloc: MaterialAllocation,
@@ -676,16 +845,23 @@ export function OrdersView({
       drafts: AllocationDraftOverride | undefined,
       mode: 'initiate' | 'custom'
     ) => {
+      const isCoating = isCoatingComponent(alloc.component_name);
+      if (isCoating) {
+        setCoatingModalMode(mode === 'custom' ? 'history' : 'auto');
+      }
       if (
         activeMode === 'orders' &&
         bomFilter === 'pending_bom' &&
         order &&
-        (canEditOrders || (alloc.source === 'stock' && canAllocateStockBom))
+        (canEditOrders ||
+          (alloc.source === 'stock' && canAllocateStockBom) ||
+          (isCoating && (canSendCoating || canReceiveCoating)))
       ) {
         pendingReceiveTargetRef.current = { orderId: order.id, allocId: alloc.id };
       }
       if (
         isServiceComponent(alloc.component_name) &&
+        !isCoating &&
         order &&
         hasPendingBottles(order.material_allocations)
       ) {
@@ -703,6 +879,8 @@ export function OrdersView({
       bomFilter,
       canAllocateStockBom,
       canEditOrders,
+      canReceiveCoating,
+      canSendCoating,
       handleInitiateReceive,
       handleOpenCustomReceive,
     ]
@@ -764,6 +942,18 @@ export function OrdersView({
       });
     },
     [resolvedOrdersRef]
+  );
+
+  const handleMarkAllocationNotApplicable = useCallback(
+    (alloc: MaterialAllocation, ord: UnifiedProductionOrder) =>
+      handleSetAllocationNotApplicable(alloc, ord, true),
+    [handleSetAllocationNotApplicable]
+  );
+
+  const handleRestoreAllocationNotApplicable = useCallback(
+    (alloc: MaterialAllocation, ord: UnifiedProductionOrder) =>
+      handleSetAllocationNotApplicable(alloc, ord, false),
+    [handleSetAllocationNotApplicable]
   );
 
   const handleCardPrintOrder = useCallback(
@@ -839,8 +1029,10 @@ export function OrdersView({
     clearRecentlyResolved,
   ]);
 
-  const hasFocusedFilter = Boolean(
-    searchQuery.trim() ||
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const deferredHasFocusedFilter = Boolean(
+    deferredSearchQuery.trim() ||
       readinessFilter !== 'all' ||
       stepFilter !== 'all' ||
       bomFilter !== 'all'
@@ -862,10 +1054,16 @@ export function OrdersView({
     }
   }, [orders, activeMode, bomFilter, recordResolvedAlloc]);
 
-  const filteredOrders = useMemo(
+  const {
+    filteredOrders,
+    stepBottleneckCounts,
+    readinessQuickCounts,
+    pendingBomOrderCount,
+    clientOrderCounts,
+  } = useMemo(
     () =>
-      filterUnifiedOrders(orders, {
-        searchQuery,
+      computeOrdersViewFacets(orders, normalizedStages, {
+        searchQuery: deferredSearchQuery,
         statusFilter,
         activeOnly,
         clientId: selectedClientId,
@@ -873,7 +1071,17 @@ export function OrdersView({
         stepKey: stepFilter,
         bomFilter,
       }),
-    [orders, searchQuery, statusFilter, activeOnly, selectedClientId, readinessFilter, stepFilter, bomFilter]
+    [
+      orders,
+      normalizedStages,
+      deferredSearchQuery,
+      statusFilter,
+      activeOnly,
+      selectedClientId,
+      readinessFilter,
+      stepFilter,
+      bomFilter,
+    ]
   );
 
   const rawFilteredIds = useMemo(
@@ -911,88 +1119,59 @@ export function OrdersView({
     statusFilter,
   ]);
 
-  const stepBottleneckCounts = useMemo(
-    () =>
-      computeStepBottleneckCounts(orders, normalizedStages, {
-        searchQuery,
-        statusFilter,
-        activeOnly,
-        clientId: selectedClientId,
-        readiness: readinessFilter,
-        bomFilter,
-      }),
-    [
-      orders,
-      normalizedStages,
-      searchQuery,
-      statusFilter,
-      activeOnly,
-      selectedClientId,
-      readinessFilter,
-      bomFilter,
-    ]
-  );
-
-  const readinessQuickCounts = useMemo(
-    () =>
-      computeReadinessQuickCounts(orders, {
-        searchQuery,
-        statusFilter,
-        activeOnly,
-        clientId: selectedClientId,
-        stepKey: stepFilter,
-        bomFilter,
-      }),
-    [orders, searchQuery, statusFilter, activeOnly, selectedClientId, stepFilter, bomFilter]
-  );
-
-  const pendingBomOrderCount = useMemo(
-    () =>
-      computePendingBomOrderCount(orders, {
-        searchQuery,
-        statusFilter,
-        activeOnly,
-        clientId: selectedClientId,
-        readiness: readinessFilter,
-        stepKey: stepFilter,
-      }),
-    [orders, searchQuery, statusFilter, activeOnly, selectedClientId, readinessFilter, stepFilter]
-  );
-
-  const clientOrderCounts = useMemo(
-    () =>
-      computeClientOrderCounts(orders, {
-        searchQuery,
-        statusFilter,
-        activeOnly,
-        readiness: readinessFilter,
-        stepKey: stepFilter,
-        bomFilter,
-      }),
-    [orders, searchQuery, statusFilter, activeOnly, readinessFilter, stepFilter, bomFilter]
-  );
+  const matchedContextCacheRef = useRef<{
+    filterKey: string;
+    entries: Map<
+      string,
+      {
+        order: UnifiedProductionOrder;
+        retained: RetainedOrderTargets | undefined;
+        context: MatchedOrderContext;
+      }
+    >;
+  }>({ filterKey: '', entries: new Map() });
 
   const matchedContextByOrderId = useMemo(() => {
+    const filterKey = `${deferredSearchQuery}\0${readinessFilter}\0${stepFilter}\0${bomFilter}`;
+    const prevCache = matchedContextCacheRef.current;
+    const prevEntries = prevCache.filterKey === filterKey ? prevCache.entries : new Map();
+    const nextEntries = new Map<
+      string,
+      {
+        order: UnifiedProductionOrder;
+        retained: RetainedOrderTargets | undefined;
+        context: MatchedOrderContext;
+      }
+    >();
     const map = new Map<string, MatchedOrderContext>();
+
     for (const order of displayedOrders) {
-      map.set(
-        order.id,
-        extractMatchedOrderContext(
+      const retained = recentlyResolvedTargets.get(order.id);
+      const cached = prevEntries.get(order.id);
+      let context: MatchedOrderContext;
+      if (cached && cached.order === order && cached.retained === retained) {
+        context = cached.context;
+      } else {
+        context = extractMatchedOrderContext(
           order,
           {
-            searchQuery,
+            searchQuery: deferredSearchQuery,
             readiness: readinessFilter,
             stepKey: stepFilter,
             bomFilter,
           },
-          recentlyResolvedTargets.get(order.id)
-        )
-      );
+          retained
+        );
+      }
+      nextEntries.set(order.id, { order, retained, context });
+      map.set(order.id, context);
     }
+
+    matchedContextCacheRef.current = { filterKey, entries: nextEntries };
     return map;
   }, [
     displayedOrders,
-    searchQuery,
+    deferredSearchQuery,
     readinessFilter,
     stepFilter,
     bomFilter,
@@ -1016,7 +1195,7 @@ export function OrdersView({
 
       for (const [id, state] of prev.entries()) {
         const updated =
-          hasFocusedFilter && currentExpanded.has(id)
+          deferredHasFocusedFilter && currentExpanded.has(id)
             ? applyMatchedContextToOrderCardUi(state, currentContexts.get(id))
             : applyMatchedContextToOrderCardUi(state, undefined);
         if (updated !== state) {
@@ -1025,7 +1204,7 @@ export function OrdersView({
         }
       }
 
-      if (hasFocusedFilter) {
+      if (deferredHasFocusedFilter) {
         for (const id of currentExpanded) {
           if (next.has(id)) continue;
           const seeded = applyMatchedContextToOrderCardUi(
@@ -1041,7 +1220,14 @@ export function OrdersView({
 
       return changed ? next : prev;
     });
-  }, [stepFilter, readinessFilter, bomFilter, searchQuery, focusedOrderId, hasFocusedFilter]);
+  }, [
+    stepFilter,
+    readinessFilter,
+    bomFilter,
+    deferredSearchQuery,
+    focusedOrderId,
+    deferredHasFocusedFilter,
+  ]);
 
   const seedOrderCardUiForExpand = useCallback(
     (orderId: string, explicitSectionId?: ContextualSectionId) => {
@@ -1567,6 +1753,7 @@ export function OrdersView({
                 setReadinessFilter('all');
               }}
               onSelectOverdueVendor={() => {
+                preloadOrdersPanelForMode('supplier-pending');
                 clearFocusIsolation();
                 setSupplierSearchQuery('');
                 setSupplierSelectedVendorId('all');
@@ -1576,13 +1763,16 @@ export function OrdersView({
                 setSupplierExpansionNonce((n) => n + 1);
                 setActiveMode('supplier-pending');
               }}
+              onPreloadOverdueVendor={() => preloadOrdersPanelForMode('supplier-pending')}
             />
 
             <OrdersFilterToolbar
               activeMode={activeMode}
               onModeSwitch={handleModeSwitch}
+              onPreloadMode={preloadOrdersPanelForMode}
               orderViewLayout={orderViewLayout}
-              onOrderViewLayoutChange={setOrderViewLayout}
+              onOrderViewLayoutChange={handleOrderViewLayoutChange}
+              onPreloadLayout={preloadOrdersLayout}
               loading={loading}
               orders={orders}
               displayedOrdersCount={displayedOrders.length}
@@ -1671,6 +1861,7 @@ export function OrdersView({
           !error &&
           (schemaReadiness?.missingPrintingDetails ||
             schemaReadiness?.missingOrderDate ||
+            schemaReadiness?.missingFinishingReceipts ||
             (!missingStickerStagesInDb && schemaReadiness?.missingBatchDetails)) && (
             <div
               role="status"
@@ -1679,7 +1870,9 @@ export function OrdersView({
               <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <p className="font-bold">
-                  Database Migration Required for Printing Details &amp; Order Dates
+                  {schemaReadiness?.missingFinishingReceipts
+                    ? 'Database Migration Required for Orders Schema Updates'
+                    : 'Database Migration Required for Printing Details & Order Dates'}
                 </p>
                 <p className="text-rose-900">
                   Your connected Supabase database is missing required schema updates (
@@ -1691,6 +1884,9 @@ export function OrdersView({
                       ? 'Structured Printing Details column'
                       : null,
                     schemaReadiness?.missingOrderDate ? 'Order Date column & RPC' : null,
+                    schemaReadiness?.missingFinishingReceipts
+                      ? 'Coating / Finishing Receipts sync table'
+                      : null,
                   ]
                     .filter(Boolean)
                     .join(', ')}
@@ -1705,7 +1901,12 @@ export function OrdersView({
                     schemaReadiness?.missingOrderDate
                       ? '20261210000000_add_order_date_and_mandatory_due_date.sql'
                       : null,
-                    '20261210120000_fix_orders_printing_and_date_constraints.sql',
+                    schemaReadiness?.missingFinishingReceipts
+                      ? '20261229000000_orders_coating_outward_sync.sql'
+                      : null,
+                    schemaReadiness?.missingPrintingDetails || schemaReadiness?.missingOrderDate
+                      ? '20261210120000_fix_orders_printing_and_date_constraints.sql'
+                      : null,
                   ]
                     .filter(Boolean)
                     .map((file, idx, arr) => (
@@ -1714,13 +1915,17 @@ export function OrdersView({
                         {idx < arr.length - 1 ? ', ' : ''}
                       </span>
                     ))}{' '}
-                  in Supabase SQL Editor before editing Printing rows or creating orders.
+                  in Supabase SQL Editor before{' '}
+                  {schemaReadiness?.missingPrintingDetails || schemaReadiness?.missingOrderDate
+                    ? 'editing Printing rows or creating orders.'
+                    : 'using Coating / Outward sync actions.'}
                 </p>
               </div>
             </div>
           )}
 
         {/* Workspace Mode Body */}
+        <Suspense fallback={<TableSkeleton rows={6} cols={5} />}>
         {loading ? (
           <TableSkeleton rows={6} cols={5} />
         ) : hideZeroedKpisOnFatalError ? null : activeMode === 'by-component' ? (
@@ -1733,6 +1938,9 @@ export function OrdersView({
             canEditFollowUps={canEditFollowUps}
             canAllocateStockBom={canAllocateStockBom}
             canReverseAllocation={canReverseAllocation}
+            canSendCoating={canSendCoating}
+            canReceiveCoating={canReceiveCoating}
+            finishingLotsByAllocationId={finishingLotsByAllocationId}
             canAccessView={canAccessView}
             duplicatingAllocId={duplicatingAllocId}
             missingStickerStagesInDb={missingStickerStagesInDb}
@@ -1771,9 +1979,7 @@ export function OrdersView({
                 orderNo: orders.find((o) => o.id === alloc.order_id)?.order_no,
               })
             }
-            onMarkNotApplicable={(alloc, ord) =>
-              handleSetAllocationNotApplicable(alloc, ord, true)
-            }
+            onMarkNotApplicable={handleMarkAllocationNotApplicable}
             onOpenNewSkuModal={setSkuTargetAllocation}
             onInitFollowUpSteps={handleInitFollowUpSteps}
             sharedPrintingTrackRef={resolvedPrintingTrackRef}
@@ -1781,10 +1987,13 @@ export function OrdersView({
         ) : activeMode === 'supplier-pending' ? (
           <PendingBySupplierPanel
             items={pendingVendorAllocations}
+            finishingLotsByAllocationId={finishingLotsByAllocationId}
             suppliers={suppliers}
             clients={sortedClients}
             itemsCatalog={items}
             canEditOrders={canEditOrders}
+            canSendCoating={canSendCoating}
+            canReceiveCoating={canReceiveCoating}
             canAccessClients={canAccessView('clients')}
             searchQuery={supplierSearchQuery}
             onSearchQueryChange={setSupplierSearchQuery}
@@ -1822,6 +2031,7 @@ export function OrdersView({
         ) : activeMode === 'recent-inward' ? (
           <RecentlyInwardedPanel
             items={recentlyReceived}
+            finishingLotsByAllocationId={finishingLotsByAllocationId}
             clients={sortedClients}
             sourceFilter={recentSourceFilter}
             onSourceFilterChange={setRecentSourceFilter}
@@ -1911,13 +2121,16 @@ export function OrdersView({
                 normalizedStages={normalizedStages}
                 suppliers={suppliers}
                 today={today}
-                searchQuery={searchQuery}
+                searchQuery={deferredSearchQuery}
                 readinessFilter={readinessFilter}
                 stepFilter={stepFilter}
                 bomFilter={bomFilter}
                 canEditOrders={canEditOrders}
                 canEditFollowUps={canEditFollowUps}
                 canAllocateStockBom={canAllocateStockBom}
+                canSendCoating={canSendCoating}
+                canReceiveCoating={canReceiveCoating}
+                finishingLotsByAllocationId={finishingLotsByAllocationId}
                 missingStickerStagesInDb={missingStickerStagesInDb}
                 matchedContextByOrderId={matchedContextByOrderId}
                 recentlyResolvedTargets={recentlyResolvedTargets}
@@ -1925,10 +2138,8 @@ export function OrdersView({
                 onStepStatusChange={handleOrderStepStatusChange}
                 onStepMessageSave={handleStepMessageSave}
                 onInitFollowUpSteps={handleInitFollowUpSteps}
-                onInitiateReceive={(alloc, ord) => handleRequestReceive(alloc, ord, undefined, 'initiate')}
-                onMarkNotApplicable={(alloc, ord) =>
-                  handleSetAllocationNotApplicable(alloc, ord, true)
-                }
+                onInitiateReceive={handleCardInitiateReceive}
+                onMarkNotApplicable={handleMarkAllocationNotApplicable}
                 onOpenOrderCard={handleOpenOrderCardFromChecklist}
               />
             ) : (
@@ -1952,6 +2163,9 @@ export function OrdersView({
                     canEditFollowUps={canEditFollowUps}
                     canAllocateStockBom={canAllocateStockBom}
                     canReverseAllocation={canReverseAllocation}
+                    canSendCoating={canSendCoating}
+                    canReceiveCoating={canReceiveCoating}
+                    finishingLotsByAllocationId={finishingLotsByAllocationId}
                     canAccessItems={canAccessItems}
                     canAccessView={canAccessView}
                     today={today}
@@ -1973,12 +2187,8 @@ export function OrdersView({
                     onInitiateReceive={handleCardInitiateReceive}
                     onOpenCustomReceive={handleCardOpenCustomReceive}
                     onRevertAllocation={handleCardRevertAllocation}
-                    onMarkNotApplicable={(alloc, ord) =>
-                      handleSetAllocationNotApplicable(alloc, ord, true)
-                    }
-                    onRestoreNotApplicable={(alloc, ord) =>
-                      handleSetAllocationNotApplicable(alloc, ord, false)
-                    }
+                    onMarkNotApplicable={handleMarkAllocationNotApplicable}
+                    onRestoreNotApplicable={handleRestoreAllocationNotApplicable}
                     onOpenNewSkuModal={setSkuTargetAllocation}
                     onCopySummary={handleCopySummary}
                     onPrintOrder={handleCardPrintOrder}
@@ -1997,7 +2207,10 @@ export function OrdersView({
             )}
           </div>
         )}
+        </Suspense>
 
+        <Suspense fallback={null}>
+        {showCreateModal && (
         <CreateOrderBatchModal
           isOpen={showCreateModal}
           onClose={() => setShowCreateModal(false)}
@@ -2022,7 +2235,9 @@ export function OrdersView({
             setShowQuickClientModal(true);
           }}
         />
+        )}
 
+        {showQuickClientModal && (
         <QuickClientModal
           isOpen={showQuickClientModal}
           onClose={() => setShowQuickClientModal(false)}
@@ -2039,7 +2254,9 @@ export function OrdersView({
           onPreferencesChange={setQuickClientPref}
           onSubmit={handleCreateQuickClientSubmit}
         />
+        )}
 
+        {editModalOrder && (
         <EditOrderModal
           order={editModalOrder}
           onClose={() => setEditModalOrder(null)}
@@ -2062,10 +2279,12 @@ export function OrdersView({
           onSyncPendingBomQtyChange={setEditSyncPendingBomQty}
           onSubmit={handleSaveEditOrder}
         />
+        )}
 
-        {/* RECEIVE / LINK SKU MODAL */}
+        {/* RECEIVE / LINK SKU MODAL (non-coating) */}
+        {!isCoatingTarget && receiveModalTarget && (
         <ReceiveAllocationModal
-          target={receiveModalTarget}
+          target={isCoatingTarget ? null : receiveModalTarget}
           itemsCatalog={items}
           suppliers={suppliers}
           orderReservedByItem={orderReservedByItem}
@@ -2090,6 +2309,70 @@ export function OrdersView({
             return ok;
           }}
         />
+        )}
+
+        {/* COATING SEND MODAL */}
+        {isCoatingTarget && !shouldShowCoatingReceive && receiveModalTarget && (
+        <CoatingSendModal
+          isOpen={Boolean(isCoatingTarget && !shouldShowCoatingReceive && receiveModalTarget)}
+          onClose={() => {
+            pendingReceiveTargetRef.current = null;
+            setReceiveModalTarget(null);
+            setCoatingModalMode('auto');
+          }}
+          alloc={receiveModalTarget?.alloc ?? null}
+          order={receiveModalTarget?.order ?? null}
+          linkedBatches={coatingSendBatches}
+          loadingBatches={coatingSendBatchesLoading}
+          suppliers={suppliers}
+          defaultOperator={operatorName || ''}
+          onSubmit={async (payload) => {
+            const ok = await handleSendOrderCoating(payload, receiveModalTarget?.order?.id);
+            if (ok) pendingReceiveTargetRef.current = null;
+            return ok;
+          }}
+        />
+        )}
+
+        {/* COATING RECEIVE MODAL */}
+        {isCoatingTarget && shouldShowCoatingReceive && receiveModalTarget && (
+        <CoatingReceiveModal
+          isOpen={Boolean(isCoatingTarget && shouldShowCoatingReceive && receiveModalTarget)}
+          onClose={() => {
+            pendingReceiveTargetRef.current = null;
+            setReceiveModalTarget(null);
+            setCoatingModalMode('auto');
+          }}
+          alloc={receiveModalTarget?.alloc ?? null}
+          order={receiveModalTarget?.order ?? null}
+          lots={coatingTargetLots}
+          receipts={coatingModalReceipts}
+          canRevertFinishing={canRevertFinishing}
+          defaultOperator={operatorName || ''}
+          onSubmit={async (payload) => {
+            const ok = await handleReceiveOrderCoating(payload, receiveModalTarget?.order?.id);
+            if (ok && activeMode === 'orders' && bomFilter === 'pending_bom' && receiveModalTarget) {
+              recordResolvedAlloc(receiveModalTarget.alloc.order_id, receiveModalTarget.alloc.id);
+              pendingReceiveTargetRef.current = null;
+            }
+            return ok;
+          }}
+          onRevertReceipt={async (receiptId, reason) => {
+            const ok = await handleRevertFinishingEvent(
+              { receiptId, reason, doneBy: operatorName || null },
+              receiveModalTarget?.alloc.id,
+              receiveModalTarget?.order?.id
+            );
+            if (ok && receiveModalTarget?.order?.id) {
+              const refreshed = await fetchFinishingReceiptsForOrders([receiveModalTarget.order.id]).catch(
+                () => coatingModalReceipts
+              );
+              setCoatingModalReceipts(refreshed);
+            }
+            return ok;
+          }}
+        />
+        )}
 
         {/* INLINE ADD SKU FROM BOM ROW */}
         {skuTargetAllocation && (
@@ -2124,6 +2407,15 @@ export function OrdersView({
           />
         )}
 
+        {(finishingConfirmTarget ||
+          completeModalOrder ||
+          cancelModalOrder ||
+          reopenModalOrder ||
+          repeatModalOrder ||
+          revertModalTarget ||
+          deleteModalOrder ||
+          deleteAllocTarget ||
+          deleteBatchTarget) && (
         <OrderLifecycleModals
           finishingConfirmTarget={finishingConfirmTarget}
           onCloseFinishing={() => {
@@ -2184,10 +2476,21 @@ export function OrdersView({
           onCloseDeleteBatch={handleCancelDeleteBatch}
           onConfirmDeleteBatch={() => void handleConfirmDeleteBatch()}
         />
+        )}
+        </Suspense>
       </div>
 
       {/* Sibling Print Sheet (Outside print:hidden wrapper) */}
-      <OrderPrintSheet printJob={resolvedPrintJob} suppliers={suppliers} items={items} />
+      {resolvedPrintJob && (
+        <Suspense fallback={null}>
+          <OrderPrintSheet
+            printJob={resolvedPrintJob}
+            suppliers={suppliers}
+            items={items}
+            onReady={handlePrintSheetReady}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

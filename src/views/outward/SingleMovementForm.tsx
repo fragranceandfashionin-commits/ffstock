@@ -2,7 +2,7 @@ import { Zap, ArrowRight, AlertTriangle, AlertCircle } from 'lucide-react';
 import { Field, inputClass, Button, ErrorBanner, Badge, ColorChipsInput, PrintingChipsInput, QuantityInput } from '@/components/ui';
 import { ColoringVendorField } from '@/components/ColoringVendorField';
 import { COMMON_COLORS, COMMON_PRINTING_DESIGNS, SCRAP_REASONS } from '@/lib/supabase';
-import type { Item, Supplier, ComponentStockSummary } from '@/lib/supabase';
+import type { Item, Supplier, ComponentStockSummary, MaterialAllocation, StoredLocationEntry } from '@/lib/supabase';
 import type { BatchSplit } from './types';
 import { formatNumber } from '@/lib/utils';
 import { useAuth } from '@/lib/auth';
@@ -68,6 +68,16 @@ export type SingleMovementFormProps = {
   onSubmit: () => void;
   formError: string | null;
   fifoSplits?: BatchSplit[];
+  linkedOrderLabel?: string | null;
+  pendingCoatingAllocs?: MaterialAllocation[];
+  selectedAllocationId?: string;
+  setSelectedAllocationId?: (val: string) => void;
+  storedRooms?: StoredLocationEntry[];
+  selectedSourceLocation?: string;
+  setSelectedSourceLocation?: (val: string) => void;
+  vendorShortfallNotice?: { qty: number; vendorName: string; canConfirm: boolean } | null;
+  confirmVendorReceipt?: boolean;
+  setConfirmVendorReceipt?: (val: boolean) => void;
 };
 
 export function SingleMovementForm({
@@ -125,6 +135,16 @@ export function SingleMovementForm({
   onSubmit,
   formError,
   fifoSplits,
+  linkedOrderLabel,
+  pendingCoatingAllocs = [],
+  selectedAllocationId = '',
+  setSelectedAllocationId,
+  storedRooms = [],
+  selectedSourceLocation = '',
+  setSelectedSourceLocation,
+  vendorShortfallNotice,
+  confirmVendorReceipt = false,
+  setConfirmVendorReceipt,
 }: SingleMovementFormProps) {
   const { profile, isAuthenticated, roleDefinition } = useAuth();
   const numericQty = Number(moveQty) || 0;
@@ -761,6 +781,83 @@ export function SingleMovementForm({
           />
         </Field>
       </div>
+
+      {linkedOrderLabel && isColoringStage && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+          <span className="font-bold">{linkedOrderLabel}</span>
+          {pendingCoatingAllocs.length === 1 && (
+            <span className="text-[11px] font-semibold text-indigo-700">
+              Will sync to Order Coating ({pendingCoatingAllocs[0].component_name})
+            </span>
+          )}
+        </div>
+      )}
+
+      {isColoringStage && pendingCoatingAllocs.length > 1 && setSelectedAllocationId && (
+        <Field label="Target Coating Allocation" required>
+          <select
+            className={inputClass}
+            value={selectedAllocationId}
+            onChange={(e) => setSelectedAllocationId(e.target.value)}
+            disabled={submitting}
+          >
+            <option value="">Select Coating row…</option>
+            {pendingCoatingAllocs.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.component_name}{a.description ? ` · ${a.description}` : ''} ({formatNumber(a.qty || 0)} pcs)
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+
+      {isLeavingColoring && storedRooms.length > 0 && setSelectedSourceLocation && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1.5 text-xs">
+          <span className="font-bold text-emerald-950 block">Stored Room (FIFO default)</span>
+          <div className="flex flex-wrap gap-1.5">
+            {storedRooms.map((room) => {
+              const active = selectedSourceLocation === room.location;
+              return (
+                <button
+                  key={`${room.location}:${room.color ?? ''}:${room.vendor_name ?? ''}`}
+                  type="button"
+                  onClick={() => setSelectedSourceLocation(active ? '' : room.location)}
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-bold cursor-pointer ${
+                    active
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-100'
+                  }`}
+                >
+                  {room.location || 'Room'} ({formatNumber(room.qty)})
+                  {room.color ? ` · ${room.color}` : ''}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {vendorShortfallNotice && vendorShortfallNotice.qty > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
+          <div className="font-bold">
+            {formatNumber(vendorShortfallNotice.qty)} {unitLabel} are still marked At Vendor ({vendorShortfallNotice.vendorName}).
+          </div>
+          {vendorShortfallNotice.canConfirm && setConfirmVendorReceipt ? (
+            <label className="flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmVendorReceipt}
+                onChange={(e) => setConfirmVendorReceipt(e.target.checked)}
+              />
+              Also record {formatNumber(vendorShortfallNotice.qty)} {unitLabel} as Received from {vendorShortfallNotice.vendorName} → {toStageName}
+            </label>
+          ) : (
+            <p className="text-[11px] text-amber-800">
+              Receive these coated bottles in Orders first (only Admin / Inventory Controller can confirm-and-receive from Outward).
+            </p>
+          )}
+        </div>
+      )}
 
       {formError && <ErrorBanner message={formError} />}
 

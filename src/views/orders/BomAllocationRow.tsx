@@ -12,13 +12,16 @@ import {
 } from 'lucide-react';
 import { CompactSearchSelect, QuantityInput, type SearchSelectOption } from '@/components/ui';
 import type {
+  FinishingLotStatus,
   Item,
   MaterialAllocation,
   PrintingBottleEntry,
   Supplier,
   UnifiedProductionOrder,
 } from '@/lib/types/database';
+import { summarizeCoatingAllocation } from '@/lib/queries/finishing';
 import { classNames, getTodayDateString } from '@/lib/utils';
+import { CoatingStatusBadge } from './CoatingStatusBadge';
 import { NotApplicableButton } from './NotApplicableButton';
 import { PrintingDetailsEditor, type PrintingDraftReadResult } from './PrintingDetailsEditor';
 import {
@@ -28,6 +31,7 @@ import {
   getSpecPlaceholderForComponent,
   isAllocationApplicable,
   isAllocationDeletable,
+  isCoatingComponent,
   isPrintingComponent,
   isServiceComponent,
   sumPrintingDetailsQty,
@@ -46,6 +50,11 @@ export type BomAllocationRowProps = {
   canAllocateStockBom: boolean;
   canReverseAllocation: boolean;
   canAccessItems: boolean;
+  canSendCoating?: boolean;
+  canReceiveCoating?: boolean;
+  canAccessOutward?: boolean;
+  finishingLots?: FinishingLotStatus[];
+  onOpenOutwardForCoating?: (params: { orderId: string; batchId?: string; highlightStageName?: string }) => void;
   isArchived: boolean;
   isDuplicating: boolean;
   layout?: 'table' | 'card';
@@ -96,6 +105,11 @@ export const BomAllocationRow = memo(function BomAllocationRow({
   canAllocateStockBom,
   canReverseAllocation,
   canAccessItems,
+  canSendCoating = false,
+  canReceiveCoating = false,
+  canAccessOutward = false,
+  finishingLots,
+  onOpenOutwardForCoating,
   isArchived,
   isDuplicating,
   layout = 'table',
@@ -115,8 +129,19 @@ export const BomAllocationRow = memo(function BomAllocationRow({
   skuOptionsOverride,
 }: BomAllocationRowProps) {
   const isReceived = alloc.status === 'received';
+  const isCoatingRow = isCoatingComponent(alloc.component_name);
+  const coatingSummary = useMemo(
+    () => (isCoatingRow ? summarizeCoatingAllocation(finishingLots) : null),
+    [isCoatingRow, finishingLots]
+  );
+  const hasActiveCoatingHistory = Boolean(coatingSummary?.hasActiveHistory);
   const isReadOnly = !canEditOrders || isArchived;
-  const canReceiveRow = !isArchived && (canEditOrders || (alloc.source === 'stock' && canAllocateStockBom));
+  const isCoatingLocked = isReadOnly || hasActiveCoatingHistory;
+  const canReceiveRow =
+    !isArchived &&
+    (canEditOrders ||
+      (alloc.source === 'stock' && canAllocateStockBom) ||
+      (isCoatingRow && (canSendCoating || canReceiveCoating)));
   const isService = isServiceComponent(alloc.component_name);
   const isPrintingRow = isPrintingComponent(alloc.component_name);
   const assignedItem = items.find((i) => i.id === alloc.stock_item_id);
@@ -454,19 +479,22 @@ export const BomAllocationRow = memo(function BomAllocationRow({
       (isSplitGroup ? splitGroupTotal !== order.total_qty : alloc.qty !== order.total_qty)
   );
 
-  const isDeletable = isAllocationDeletable(alloc, allAllocations) && !isReadOnly;
+  const isDeletable = isAllocationDeletable(alloc, allAllocations) && !isReadOnly && !hasActiveCoatingHistory;
 
   const sourceControl = (
-    <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[10px] font-semibold">
+    <div
+      className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[10px] font-semibold"
+      title={hasActiveCoatingHistory ? 'Locked while coating ledger events exist' : undefined}
+    >
       <button
         type="button"
-        disabled={isReceived || isReadOnly}
+        disabled={isReceived || isCoatingLocked}
         className={classNames(
           'px-2 py-0.5 sm:px-1.5 rounded-md transition min-h-[40px] lg:min-h-0',
           alloc.source === 'vendor'
             ? 'bg-indigo-600 text-white shadow-2xs'
             : 'text-slate-600 hover:text-slate-900',
-          isReceived || isReadOnly ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'
+          isReceived || isCoatingLocked ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'
         )}
         onClick={() => void commitField('source', 'vendor')}
       >
@@ -474,13 +502,13 @@ export const BomAllocationRow = memo(function BomAllocationRow({
       </button>
       <button
         type="button"
-        disabled={isReceived || isReadOnly}
+        disabled={isReceived || isCoatingLocked}
         className={classNames(
           'px-2 py-0.5 sm:px-1.5 rounded-md transition min-h-[40px] lg:min-h-0',
           alloc.source === 'stock'
             ? 'bg-emerald-600 text-white shadow-2xs'
             : 'text-slate-600 hover:text-slate-900',
-          isReceived || isReadOnly ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'
+          isReceived || isCoatingLocked ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'
         )}
         onClick={() => void commitField('source', 'stock')}
       >
@@ -493,7 +521,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
     <div className="inline-flex flex-col items-start lg:items-center gap-0.5 w-full min-w-0">
       <div className="inline-flex items-center gap-1 w-full min-w-0 lg:justify-center">
         <QuantityInput
-          disabled={isReceived || isReadOnly}
+          disabled={isReceived || isCoatingLocked}
           value={draftQty}
           aria-label={`Quantity for ${alloc.component_name}`}
           onFocus={() => {
@@ -655,7 +683,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
     ) : (
       <CompactSearchSelect
         size="xs"
-        disabled={isReceived || isReadOnly}
+        disabled={isReceived || isCoatingLocked}
         value={alloc.vendor_id || ''}
         options={supplierOptions}
         emptyOptionLabel="-- Select Supplier --"
@@ -761,7 +789,7 @@ export const BomAllocationRow = memo(function BomAllocationRow({
     return res !== false;
   };
 
-  const notApplicableButton = !isReadOnly && !isReceived && onMarkNotApplicable && (
+  const notApplicableButton = !isReadOnly && !isReceived && !hasActiveCoatingHistory && onMarkNotApplicable && (
     <NotApplicableButton
       componentName={alloc.component_name}
       size={layout === 'card' ? 'touch' : 'xs'}
@@ -769,7 +797,64 @@ export const BomAllocationRow = memo(function BomAllocationRow({
     />
   );
 
-  const statusActionControl = isReceived ? (
+  const coatingActionLabel =
+    coatingSummary && coatingSummary.qtyAtVendor > 0
+      ? coatingSummary.qtyStored > 0 || coatingSummary.qtyForwarded > 0 || coatingSummary.qtyScrapped > 0
+        ? 'Receive Remaining'
+        : 'Receive Coated'
+      : 'Send to Coloring';
+
+  const statusActionControl = isCoatingRow ? (
+    <div className="flex flex-wrap lg:flex-col items-center lg:items-end gap-1.5 lg:gap-1">
+      <CoatingStatusBadge alloc={alloc} lots={finishingLots} compact={layout === 'table'} />
+      <div className="inline-flex flex-wrap items-center justify-end gap-1">
+        {!isArchived &&
+          ((coatingSummary && coatingSummary.qtyAtVendor > 0 && canReceiveCoating) ||
+            ((!coatingSummary || coatingSummary.qtyAtVendor === 0) && !isReceived && canSendCoating)) && (
+            <button
+              type="button"
+              onClick={() => handleReceiveAction('initiate')}
+              className={classNames(
+                'inline-flex items-center gap-1 px-2.5 py-1.5 lg:px-2 lg:py-1 rounded-lg text-xs font-bold text-white shadow-2xs transition cursor-pointer whitespace-nowrap min-h-[40px] lg:min-h-0',
+                coatingSummary && coatingSummary.qtyAtVendor > 0
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : 'bg-amber-600 hover:bg-amber-700'
+              )}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>{coatingActionLabel}</span>
+            </button>
+          )}
+        {hasActiveCoatingHistory && !isArchived && canReceiveCoating && coatingSummary?.qtyAtVendor === 0 && (
+          <button
+            type="button"
+            onClick={() => handleReceiveAction('custom')}
+            className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[10px] font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+            title="View Coating ledger history / revert"
+          >
+            History
+          </button>
+        )}
+        {canAccessOutward && hasActiveCoatingHistory && onOpenOutwardForCoating && (
+          <button
+            type="button"
+            onClick={() =>
+              onOpenOutwardForCoating({
+                orderId: order.id,
+                batchId: finishingLots?.[0]?.batch_id,
+                highlightStageName: 'Coloring',
+              })
+            }
+            className="px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
+            title="Open linked order batch in Outward Coloring stage"
+          >
+            Outward →
+          </button>
+        )}
+        {layout === 'card' && notApplicableButton}
+      </div>
+    </div>
+  ) : isReceived ? (
     <div className="flex flex-wrap lg:flex-col items-center gap-2 lg:gap-1">
       {isService ? (
         <span

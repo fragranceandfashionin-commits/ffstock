@@ -81,6 +81,12 @@ export function canPerformAction(role: UserRole, action: AuthAction): boolean {
       return ['admin', 'vendor_manager'].includes(role);
     case 'reverse_allocation':
       return ['admin', 'stock_manager'].includes(role);
+    case 'send_order_coating':
+      return ['admin', 'stock_manager', 'vendor_manager'].includes(role);
+    case 'receive_order_coating':
+      return ['admin', 'stock_manager', 'vendor_manager'].includes(role);
+    case 'revert_finishing_event':
+      return ['admin', 'stock_manager'].includes(role);
     default:
       return false;
   }

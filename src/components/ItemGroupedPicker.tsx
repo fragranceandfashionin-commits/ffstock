@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { ItemCategoryBadge } from '@/components/ui';
 import type { ItemGroup } from '@/views/outward/types';
-import type { Stage } from '@/lib/supabase';
+import type { FinishingLotStatus, Stage } from '@/lib/supabase';
 import type { BatchStock } from '@/lib/types';
 import { formatNumber, formatDate } from '@/lib/utils';
 import {
@@ -29,6 +29,7 @@ export type ItemGroupedPickerProps = {
   onClose: () => void;
   perBatchStock?: Map<string, BatchStock[]>;
   stages?: Stage[] | null;
+  finishingLotsByBatchId?: Map<string, FinishingLotStatus[]>;
 };
 
 type SortOption = 'fifo' | 'newest' | 'batch_asc' | 'stock_desc' | 'name_asc';
@@ -75,6 +76,7 @@ export function ItemGroupedPicker({
   onSelectItem,
   isOpen,
   onClose,
+  finishingLotsByBatchId,
 }: ItemGroupedPickerProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
@@ -133,10 +135,10 @@ export function ItemGroupedPicker({
     return [...defaultCats, ...otherCats];
   }, [categoryCounts]);
 
-  // Precompute search index for each ItemGroup
+  // Precompute search index for each ItemGroup (including order/vendor/stored-room metadata)
   const groupIndexes = useMemo(() => {
-    return itemGroups.map(buildItemGroupIndex);
-  }, [itemGroups]);
+    return itemGroups.map((grp) => buildItemGroupIndex(grp, finishingLotsByBatchId));
+  }, [itemGroups, finishingLotsByBatchId]);
 
   // Compute search scoring map when searchQuery is non-empty
   const searchResults = useMemo(() => {
@@ -508,6 +510,39 @@ export function ItemGroupedPicker({
                                   : 'bg-slate-50 hover:bg-indigo-50/80 border border-slate-200/80 hover:border-indigo-300'
                               }`}
                             >
+                              {(b.order || (finishingLotsByBatchId?.get(b.id)?.length ?? 0) > 0) && (() => {
+                                const bLots = finishingLotsByBatchId?.get(b.id) ?? [];
+                                const ordNo = b.order?.order_no || bLots[0]?.order_no;
+                                const prodName = b.order?.product_name || bLots[0]?.product_name;
+                                const atVendor = bLots.reduce((s, l) => s + l.qty_at_vendor, 0);
+                                const stored = bLots.reduce((s, l) => s + l.qty_received_stored, 0);
+                                const primaryRoom = bLots.flatMap((l) => l.stored_locations)[0]?.location;
+                                const vendorName = bLots.find((l) => l.vendor_name)?.vendor_name;
+                                return (
+                                  <div className="mb-1 flex flex-wrap gap-1">
+                                    {ordNo && (
+                                      <span className="rounded bg-indigo-100 text-indigo-900 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-bold">
+                                        <HighlightMatch text={`${ordNo}${prodName ? ` · ${prodName}` : ''}`} query={searchQuery} />
+                                      </span>
+                                    )}
+                                    {vendorName && (
+                                      <span className="rounded bg-teal-50 text-teal-800 border border-teal-200 px-1.5 py-0.5 text-[10px] font-semibold">
+                                        <HighlightMatch text={vendorName} query={searchQuery} />
+                                      </span>
+                                    )}
+                                    {atVendor > 0 && (
+                                      <span className="rounded bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold">
+                                        At Vendor: {formatNumber(atVendor)}
+                                      </span>
+                                    )}
+                                    {stored > 0 && (
+                                      <span className="rounded bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold">
+                                        <HighlightMatch text={`Stored${primaryRoom ? ` · ${primaryRoom}` : ''}: ${formatNumber(stored)}`} query={searchQuery} />
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                               <div className="flex items-center justify-between gap-1 mb-1">
                                 <span className="font-mono font-bold text-slate-900 flex items-center gap-1">
                                   <HighlightMatch text={b.batch_no} query={searchQuery} />

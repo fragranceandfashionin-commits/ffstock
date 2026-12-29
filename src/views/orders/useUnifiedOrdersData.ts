@@ -14,11 +14,13 @@ import {
   deleteOrderBatchDetail,
   deleteProductionOrder,
   fetchClients,
+  fetchFinishingLotStatuses,
   fetchFollowUpStages,
   fetchItems,
   fetchRecentlyReceivedAllocations,
   fetchSuppliers,
   fetchUnifiedOrders,
+  groupFinishingLotsByAllocationId,
   initOrderFollowUp,
   reopenProductionOrder,
   repeatOrder,
@@ -27,6 +29,7 @@ import {
 } from '@/lib/queries';
 import type {
   Client,
+  FinishingLotStatus,
   FollowUpStage,
   FollowUpStatus,
   Item,
@@ -47,6 +50,9 @@ import {
   executeAllocationReceiveWorkflow,
   executeAllocationRevertWorkflow,
   executeBulkVendorReceiveWorkflow,
+  executeCoatingReceiveWorkflow,
+  executeCoatingSendWorkflow,
+  executeFinishingRevertWorkflow,
   executeSetAllocationNotApplicableWorkflow,
   initiateAllocationReceiveWorkflow,
 } from './ordersAllocationWorkflows';
@@ -66,10 +72,14 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   const canEditFollowUps = canPerform('manage_follow_ups');
   const canAllocateStockBom = canPerform('allocate_stock_bom');
   const canReverseAllocation = canPerform('revert_bom_allocation');
+  const canSendOrderCoating = canPerform('send_order_coating');
+  const canReceiveOrderCoating = canPerform('receive_order_coating');
+  const canRevertFinishingEvent = canPerform('revert_finishing_event');
   const toast = useToast();
 
   const [pinnedOrderId, setPinnedOrderId] = useState<string | undefined>(initialOrderId);
   const [orders, setOrders] = useState<UnifiedProductionOrder[]>([]);
+  const [finishingLots, setFinishingLots] = useState<FinishingLotStatus[]>([]);
   const [recentlyReceived, setRecentlyReceived] = useState<MaterialAllocationWithVendorRelations[]>([]);
   const [recentSourceFilter, setRecentSourceFilter] = useState<'all' | 'vendor' | 'stock'>('all');
   const [clients, setClients] = useState<Client[]>([]);
@@ -80,6 +90,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     missingPrintingDetails: false,
     missingOrderDate: false,
     missingBatchDetails: false,
+    missingFinishingReceipts: false,
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -98,6 +109,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   const isMountedRef = useRef(true);
   const loadSeqRef = useRef(0);
   const recentLoadSeqRef = useRef(0);
+  const finishingLotsSeqRef = useRef(0);
   const recentSourceFilterRef = useRef<'all' | 'vendor' | 'stock'>(recentSourceFilter);
   const recentLimitRef = useRef(recentLimit);
   const hasMountedRecentFilterRef = useRef(false);
@@ -117,10 +129,16 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   const canEditOrdersRef = useRef(canEditOrders);
   const canAllocateStockBomRef = useRef(canAllocateStockBom);
   const canReverseAllocationRef = useRef(canReverseAllocation);
+  const canSendOrderCoatingRef = useRef(canSendOrderCoating);
+  const canReceiveOrderCoatingRef = useRef(canReceiveOrderCoating);
+  const canRevertFinishingEventRef = useRef(canRevertFinishingEvent);
   canEditFollowUpsRef.current = canEditFollowUps;
   canEditOrdersRef.current = canEditOrders;
   canAllocateStockBomRef.current = canAllocateStockBom;
   canReverseAllocationRef.current = canReverseAllocation;
+  canSendOrderCoatingRef.current = canSendOrderCoating;
+  canReceiveOrderCoatingRef.current = canReceiveOrderCoating;
+  canRevertFinishingEventRef.current = canRevertFinishingEvent;
   const includeCompletedRef = useRef(includeCompleted);
   const includeCancelledRef = useRef(includeCancelled);
   const pinnedOrderIdRef = useRef(pinnedOrderId);
@@ -205,6 +223,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       canEditFollowUps: () => canEditFollowUpsRef.current,
       canAllocateStockBom: () => canAllocateStockBomRef.current,
       canReverseAllocation: () => canReverseAllocationRef.current,
+      canSendOrderCoating: () => canSendOrderCoatingRef.current,
+      canReceiveOrderCoating: () => canReceiveOrderCoatingRef.current,
+      canRevertFinishingEvent: () => canRevertFinishingEventRef.current,
       beginMutation: (ids = []) => {
         loadSeqRef.current += 1;
         inFlightMutationsRef.current += 1;
@@ -348,6 +369,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       }
 
       const seq = ++loadSeqRef.current;
+      const finishingSeq = finishingLotsSeqRef.current;
       const isInitialBlockingLoad = !isSilent && !hasLoadedOnceRef.current;
 
       if (!isSilent) {
@@ -378,6 +400,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
           itemsData,
           stagesData,
           readinessData,
+          finishingLotsData,
         ] = await Promise.all([
           fetchUnifiedOrders({
             includeCompleted,
@@ -398,6 +421,10 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
             ? Promise.resolve(stagesRef.current)
             : fetchFollowUpStages(),
           shouldCheckReadiness ? checkOrdersSchemaReadiness() : Promise.resolve(null),
+          fetchFinishingLotStatuses().catch((err) => {
+            console.warn('Failed to load finishing lot statuses:', err);
+            return null;
+          }),
         ]);
 
         if (!isMountedRef.current) return;
@@ -429,6 +456,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         setItems(itemsData);
         stagesRef.current = stagesData;
         setStages(stagesData);
+        if (finishingLotsData !== null && finishingSeq === finishingLotsSeqRef.current) {
+          setFinishingLots(finishingLotsData);
+        }
         if (readinessData) {
           schemaReadinessCheckedRef.current = true;
           setSchemaReadiness(readinessData);
@@ -510,7 +540,9 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
   }, []);
 
   useEffect(() => {
-    return subscribeUnifiedOrdersRealtime({
+    let finishingLotsTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const unsubscribe = subscribeUnifiedOrdersRealtime({
       isMounted: () => isMountedRef.current,
       isRecentLocalEcho,
       hasInFlightAllocationField: fieldController.hasInFlightAllocationField,
@@ -540,10 +572,34 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       }),
       nextRecentLoadSeq: () => ++recentLoadSeqRef.current,
       isCurrentRecentLoadSeq: (seq) => seq === recentLoadSeqRef.current,
+      refreshFinishingLotsSilent: () => {
+        if (finishingLotsTimer) clearTimeout(finishingLotsTimer);
+        finishingLotsTimer = setTimeout(() => {
+          finishingLotsTimer = null;
+          if (!isMountedRef.current) return;
+          invalidateCache('finishing_lots');
+          const seq = ++finishingLotsSeqRef.current;
+          void fetchFinishingLotStatuses()
+            .then((lots) => {
+              if (isMountedRef.current && seq === finishingLotsSeqRef.current) {
+                setFinishingLots(lots);
+              }
+            })
+            .catch(() => {});
+        }, 250);
+      },
       triggerSilentReload: () => {
         void loadDataRef.current(true);
       },
     });
+
+    return () => {
+      if (finishingLotsTimer) {
+        clearTimeout(finishingLotsTimer);
+        finishingLotsTimer = null;
+      }
+      unsubscribe();
+    };
   }, [isRecentLocalEcho, setOrdersAndRef, fieldController, registerCreatedItems]);
 
   const flushPendingFieldSaves = useCallback(
@@ -1296,9 +1352,66 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
     setExpandedOrderIds(new Set());
   }, []);
 
+  const finishingLotsByAllocationId = useMemo(
+    () => groupFinishingLotsByAllocationId(finishingLots),
+    [finishingLots]
+  );
+
+  const refreshFinishingLots = useCallback(async () => {
+    invalidateCache('finishing_lots');
+    const seq = ++finishingLotsSeqRef.current;
+    const lots = await fetchFinishingLotStatuses().catch(() => [] as FinishingLotStatus[]);
+    if (isMountedRef.current && seq === finishingLotsSeqRef.current) {
+      setFinishingLots(lots);
+    }
+  }, []);
+
+  const handleSendOrderCoating = useCallback(
+    async (
+      payload: Parameters<typeof executeCoatingSendWorkflow>[1],
+      orderId?: string | null
+    ): Promise<boolean> => {
+      const ok = await executeCoatingSendWorkflow(runtime, payload, orderId, refreshFinishingLots);
+      if (ok) await refreshFinishingLots();
+      return ok;
+    },
+    [runtime, refreshFinishingLots]
+  );
+
+  const handleReceiveOrderCoating = useCallback(
+    async (
+      payload: Parameters<typeof executeCoatingReceiveWorkflow>[1],
+      orderId?: string | null
+    ): Promise<boolean> => {
+      const ok = await executeCoatingReceiveWorkflow(runtime, payload, orderId);
+      if (ok) await refreshFinishingLots();
+      return ok;
+    },
+    [runtime, refreshFinishingLots]
+  );
+
+  const handleRevertFinishingEvent = useCallback(
+    async (
+      payload: Parameters<typeof executeFinishingRevertWorkflow>[1],
+      allocationId?: string | null,
+      orderId?: string | null
+    ): Promise<boolean> => {
+      const ok = await executeFinishingRevertWorkflow(runtime, payload, allocationId, orderId);
+      if (ok) await refreshFinishingLots();
+      return ok;
+    },
+    [runtime, refreshFinishingLots]
+  );
+
   return {
     orders,
     ordersRef,
+    finishingLots,
+    finishingLotsByAllocationId,
+    refreshFinishingLots,
+    handleSendOrderCoating,
+    handleReceiveOrderCoating,
+    handleRevertFinishingEvent,
     printingTrackByAllocRef,
     recentlyReceived,
     recentSourceFilter,

@@ -13,6 +13,49 @@ interface CacheEntry<T> {
 
 const cacheStore = new Map<string, CacheEntry<unknown>>();
 const inFlightPromises = new Map<string, Promise<unknown>>();
+const DEFAULT_MAX_CACHE_ENTRIES = 100;
+
+function writeCacheEntry<T>(
+  key: string,
+  data: T,
+  ttlMs: number,
+  maxEntries: number = DEFAULT_MAX_CACHE_ENTRIES
+): void {
+  // Delete first so updating an existing key refreshes recency without evicting another entry
+  if (cacheStore.has(key)) {
+    cacheStore.delete(key);
+  }
+  while (cacheStore.size >= maxEntries) {
+    const oldestKey = cacheStore.keys().next().value;
+    if (oldestKey === undefined) break;
+    cacheStore.delete(oldestKey);
+  }
+  cacheStore.set(key, {
+    data,
+    timestamp: Date.now(),
+    ttl: ttlMs,
+  });
+}
+
+/**
+ * Compact collision-resistant key suffix for sorted ID lists (preserves prefix matching).
+ */
+export function buildCompactIdListKey(prefix: string, ids: string[]): string {
+  const uniqueIds = Array.from(new Set(ids)).sort();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < uniqueIds.length; i += 1) {
+    const id = uniqueIds[i];
+    for (let j = 0; j < id.length; j += 1) {
+      const ch = id.charCodeAt(j);
+      h1 = Math.imul(h1 ^ ch, 0x01000193);
+      h2 = Math.imul(h2 ^ (ch + j), 0x85ebca6b);
+    }
+    h1 = Math.imul(h1 ^ 0x7c, 0x01000193);
+    h2 = Math.imul(h2 ^ i, 0xc2b2ae35);
+  }
+  return `${prefix}${uniqueIds.length}_${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
 
 // Default TTLs in milliseconds
 export const CACHE_TTL = {
@@ -31,11 +74,16 @@ export async function fetchWithCache<T>(
   fetcher: () => Promise<T>,
   ttlMs: number = 0
 ): Promise<T> {
-  // 1. Check TTL cache if enabled
+  // 1. Check TTL cache if enabled (touch-on-get for true LRU order; drop expired entries)
   if (ttlMs > 0) {
     const entry = cacheStore.get(key) as CacheEntry<T> | undefined;
-    if (entry && Date.now() - entry.timestamp < entry.ttl) {
-      return entry.data;
+    if (entry) {
+      if (Date.now() - entry.timestamp < entry.ttl) {
+        cacheStore.delete(key);
+        cacheStore.set(key, entry);
+        return entry.data;
+      }
+      cacheStore.delete(key);
     }
   }
 
@@ -49,11 +97,7 @@ export async function fetchWithCache<T>(
   const promise = fetcher()
     .then((data) => {
       if (ttlMs > 0) {
-        cacheStore.set(key, {
-          data,
-          timestamp: Date.now(),
-          ttl: ttlMs,
-        });
+        writeCacheEntry(key, data, ttlMs);
       }
       return data;
     })
@@ -84,9 +128,5 @@ export function invalidateCache(prefix?: string): void {
  * Manually update the cache entry for a given key.
  */
 export function setCacheData<T>(key: string, data: T, ttlMs: number): void {
-  cacheStore.set(key, {
-    data,
-    timestamp: Date.now(),
-    ttl: ttlMs,
-  });
+  writeCacheEntry(key, data, ttlMs);
 }

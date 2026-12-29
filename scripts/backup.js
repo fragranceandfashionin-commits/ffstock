@@ -53,7 +53,7 @@ const supabase = supabaseUrl && supabaseKey
     })
   : null;
 
-// All database tables in dependency order (16 tables matching 2026-12 schema)
+// All database tables in dependency order (17 tables matching 2026-12 schema)
 export const TABLES = [
   { name: 'stages', sortKey: 'sequence_no' },
   { name: 'suppliers', sortKey: 'id' },
@@ -66,6 +66,7 @@ export const TABLES = [
   { name: 'item_stock_receipts', sortKey: 'id' },
   { name: 'material_allocations', sortKey: 'created_at', optional: true },
   { name: 'stage_movements', sortKey: 'id' },
+  { name: 'finishing_receipts', sortKey: 'id', optional: true },
   { name: 'dispatches', sortKey: 'id' },
   { name: 'batch_allocations', sortKey: 'id' },
   { name: 'follow_up_stages', sortKey: 'sort_order', optional: true },
@@ -79,10 +80,11 @@ export const VIEWS = [
   { name: 'v_batch_stock', sortKey: 'batch_id' },
   { name: 'v_location_stock', sortKey: 'location' },
   { name: 'v_component_stock', sortKey: 'item_id' },
-  { name: 'v_order_reserved_stock', sortKey: 'item_id', optional: true }
+  { name: 'v_order_reserved_stock', sortKey: 'item_id', optional: true },
+  { name: 'v_finishing_lot_status', sortKey: 'allocation_id', optional: true }
 ];
 
-// DDL for all 16 tables + 4 views to make the SQL dump 100% self-contained and reproducible
+// DDL for all 17 tables + 6 views to make the SQL dump 100% self-contained and reproducible
 export const TABLE_DDL = `
 -- ============================================================================
 -- SCHEMA DEFINITION DDL (Self-Contained Restore — Synced with 2026-12 Schema)
@@ -263,8 +265,40 @@ CREATE TABLE IF NOT EXISTS stage_movements (
   box_qty_used integer,
   coloring_vendor_id uuid REFERENCES suppliers(id) ON DELETE SET NULL,
   coloring_vendor_name text,
+  order_id uuid REFERENCES production_orders(id) ON DELETE SET NULL,
+  allocation_id uuid REFERENCES material_allocations(id) ON DELETE SET NULL,
+  movement_source text NOT NULL DEFAULT 'manual' CHECK (movement_source IN (
+    'manual',
+    'order_coating_send',
+    'outward_coating_send',
+    'order_coating_receive_print',
+    'outward_coating_forward',
+    'order_coating_scrap',
+    'order_coating_reversal'
+  )),
   created_by_user_id uuid,
   created_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS finishing_receipts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id uuid NOT NULL REFERENCES production_orders(id) ON DELETE RESTRICT,
+  allocation_id uuid NOT NULL REFERENCES material_allocations(id) ON DELETE RESTRICT,
+  batch_id uuid NOT NULL REFERENCES inward_batches(id) ON DELETE RESTRICT,
+  stage_id uuid NOT NULL REFERENCES stages(id) ON DELETE RESTRICT,
+  process_type text NOT NULL CHECK (process_type IN ('coating', 'printing')),
+  event_type text NOT NULL CHECK (event_type IN ('sent', 'received_stored', 'stored_forwarded', 'received_forwarded', 'scrapped', 'reversed')),
+  qty integer NOT NULL CHECK (qty > 0),
+  color text,
+  vendor_id uuid REFERENCES suppliers(id) ON DELETE RESTRICT,
+  vendor_name text,
+  location text,
+  stage_movement_id uuid REFERENCES stage_movements(id) ON DELETE SET NULL,
+  reversal_of_id uuid REFERENCES finishing_receipts(id) ON DELETE SET NULL,
+  remarks text,
+  recorded_by text,
+  recorded_on date NOT NULL DEFAULT current_date,
+  created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS dispatches (
@@ -625,6 +659,128 @@ WHERE ma.source = 'stock'
   AND ma.receipt_id IS NULL
   AND po.status IN ('planning', 'in_progress')
 GROUP BY ma.stock_item_id;
+
+CREATE OR REPLACE VIEW v_finishing_lot_status
+WITH (security_invoker = true) AS
+WITH active_events AS (
+  SELECT fr.*
+  FROM finishing_receipts fr
+  WHERE fr.event_type <> 'reversed'
+    AND NOT EXISTS (
+      SELECT 1 FROM finishing_receipts rev
+      WHERE rev.event_type = 'reversed' AND rev.reversal_of_id = fr.id
+    )
+),
+lot_totals AS (
+  SELECT
+    ae.order_id,
+    ae.allocation_id,
+    ae.batch_id,
+    ae.stage_id,
+    ae.process_type,
+    COALESCE(SUM(ae.qty) FILTER (WHERE ae.event_type = 'sent'), 0)::integer AS qty_sent,
+    COALESCE(SUM(ae.qty) FILTER (WHERE ae.event_type = 'received_stored'), 0)::integer AS qty_received_stored_gross,
+    COALESCE(SUM(ae.qty) FILTER (WHERE ae.event_type = 'stored_forwarded'), 0)::integer AS qty_stored_forwarded,
+    COALESCE(SUM(ae.qty) FILTER (WHERE ae.event_type = 'received_forwarded'), 0)::integer AS qty_received_forwarded,
+    COALESCE(SUM(ae.qty) FILTER (WHERE ae.event_type = 'scrapped'), 0)::integer AS qty_scrapped,
+    (array_agg(ae.vendor_id ORDER BY ae.recorded_on DESC, ae.created_at DESC, ae.id DESC) FILTER (WHERE ae.vendor_id IS NOT NULL))[1] AS vendor_id,
+    (array_agg(ae.vendor_name ORDER BY ae.recorded_on DESC, ae.created_at DESC, ae.id DESC) FILTER (WHERE ae.vendor_name IS NOT NULL))[1] AS vendor_name,
+    (array_agg(ae.color ORDER BY ae.recorded_on DESC, ae.created_at DESC, ae.id DESC) FILTER (WHERE ae.color IS NOT NULL))[1] AS color,
+    MAX(ae.recorded_on) AS last_event_on,
+    MAX(ae.created_at) AS last_event_at
+  FROM active_events ae
+  GROUP BY ae.order_id, ae.allocation_id, ae.batch_id, ae.stage_id, ae.process_type
+),
+stored_buckets AS (
+  SELECT
+    ae.order_id,
+    ae.allocation_id,
+    ae.batch_id,
+    ae.stage_id,
+    ae.process_type,
+    COALESCE(NULLIF(trim(ae.location), ''), '') AS loc_key,
+    COALESCE(NULLIF(trim(ae.color), ''), '') AS color_key,
+    COALESCE(NULLIF(trim(ae.vendor_name), ''), '') AS vendor_key,
+    SUM(
+      CASE
+        WHEN ae.event_type = 'received_stored' THEN ae.qty
+        WHEN ae.event_type = 'stored_forwarded' THEN -ae.qty
+        ELSE 0
+      END
+    )::integer AS net_qty
+  FROM active_events ae
+  WHERE ae.event_type IN ('received_stored', 'stored_forwarded')
+  GROUP BY
+    ae.order_id,
+    ae.allocation_id,
+    ae.batch_id,
+    ae.stage_id,
+    ae.process_type,
+    COALESCE(NULLIF(trim(ae.location), ''), ''),
+    COALESCE(NULLIF(trim(ae.color), ''), ''),
+    COALESCE(NULLIF(trim(ae.vendor_name), ''), '')
+  HAVING SUM(
+    CASE
+      WHEN ae.event_type = 'received_stored' THEN ae.qty
+      WHEN ae.event_type = 'stored_forwarded' THEN -ae.qty
+      ELSE 0
+    END
+  ) > 0
+),
+stored_json AS (
+  SELECT
+    sb.order_id,
+    sb.allocation_id,
+    sb.batch_id,
+    sb.stage_id,
+    sb.process_type,
+    jsonb_agg(
+      jsonb_build_object(
+        'location', sb.loc_key,
+        'color', NULLIF(sb.color_key, ''),
+        'vendor_name', NULLIF(sb.vendor_key, ''),
+        'qty', sb.net_qty
+      )
+      ORDER BY sb.loc_key, sb.color_key, sb.vendor_key
+    ) AS stored_locations
+  FROM stored_buckets sb
+  GROUP BY sb.order_id, sb.allocation_id, sb.batch_id, sb.stage_id, sb.process_type
+)
+SELECT
+  lt.order_id,
+  lt.allocation_id,
+  lt.batch_id,
+  lt.stage_id,
+  lt.process_type,
+  lt.qty_sent,
+  lt.qty_received_stored_gross,
+  lt.qty_stored_forwarded,
+  GREATEST(0, lt.qty_received_stored_gross - lt.qty_stored_forwarded)::integer AS qty_received_stored,
+  lt.qty_received_forwarded,
+  lt.qty_scrapped,
+  GREATEST(0, lt.qty_sent - lt.qty_received_stored_gross - lt.qty_received_forwarded - lt.qty_scrapped)::integer AS qty_at_vendor,
+  lt.vendor_id,
+  lt.vendor_name,
+  lt.color,
+  COALESCE(sj.stored_locations, '[]'::jsonb) AS stored_locations,
+  po.order_no,
+  po.product_name,
+  c.name AS client_name,
+  ib.batch_no,
+  i.name AS item_name,
+  lt.last_event_on,
+  lt.last_event_at
+FROM lot_totals lt
+JOIN production_orders po ON po.id = lt.order_id
+LEFT JOIN clients c ON c.id = po.client_id
+JOIN inward_batches ib ON ib.id = lt.batch_id
+LEFT JOIN items i ON i.id = ib.item_id
+LEFT JOIN stored_json sj
+  ON sj.order_id = lt.order_id
+  AND sj.allocation_id = lt.allocation_id
+  AND sj.batch_id = lt.batch_id
+  AND sj.stage_id = lt.stage_id
+  AND sj.process_type = lt.process_type;
 `;
 
 async function fetchAllRows(tableName, sortKey) {

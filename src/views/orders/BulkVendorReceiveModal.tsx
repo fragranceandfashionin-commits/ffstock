@@ -8,6 +8,7 @@ import {
   formatPrintingSummary,
   getCategoryForComponent,
   groupItemsByCategory,
+  isCoatingComponent,
   isServiceComponent,
 } from './orderBomUtils';
 
@@ -73,6 +74,14 @@ export function BulkVendorReceiveModal({
   const { vendor, items } = target;
 
   const handleConfirm = async () => {
+    const blockedCoating = items.find((item) => isCoatingComponent(item.component_name));
+    if (blockedCoating) {
+      toast.error(
+        `"${blockedCoating.component_name}" must be processed via Send to Coloring / Receive Coated to keep Outward stock in sync.`
+      );
+      return;
+    }
+
     const missingSku = items.find((item) => {
       const isService = isServiceComponent(item.component_name);
       return !isService && !skuMappings[item.id];

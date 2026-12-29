@@ -5,8 +5,11 @@ import { useAuth } from '@/lib/auth';
 import type { View } from '@/lib/types';
 import { CardSkeleton, TableSkeleton } from '@/components/ui';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
-import { LoginView } from '@/views/LoginView';
 import { AccessDeniedView } from '@/views/AccessDeniedView';
+
+const LoginView = lazy(() =>
+  import('@/views/LoginView').then((m) => ({ default: m.LoginView }))
+);
 
 const DashboardView = lazy(() =>
   import('@/views/DashboardView').then((m) => ({ default: m.DashboardView }))
@@ -103,7 +106,11 @@ function App() {
   }
 
   if (!isAuthenticated) {
-    return <LoginView standalone />;
+    return (
+      <Suspense fallback={<AppLoadingFallback />}>
+        <LoginView standalone />
+      </Suspense>
+    );
   }
 
   const isCurrentViewAuthorized = canAccessView(view);
@@ -159,6 +166,8 @@ function App() {
               <OutwardView
                 initialBatchId={navContext?.batchId}
                 initialMovementId={navContext?.movementId}
+                initialOrderId={navContext?.filterOrderId ?? navContext?.orderId}
+                highlightStageName={navContext?.highlightStageName}
               />
             )}
             {view === 'order-history' && (

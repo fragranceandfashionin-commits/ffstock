@@ -17,7 +17,7 @@ import {
   type GlobalSearchResult,
   type GlobalSearchSuggestions,
   type SearchFilterCategory,
-} from '@/lib/queries';
+} from '@/lib/queries/search';
 import { classNames } from '@/lib/utils';
 import type { View } from '@/lib/types';
 import type { NavigationContext } from '@/components/AppShell';

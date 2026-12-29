@@ -88,8 +88,16 @@ describe('OrdersView — Section Ordering & Order Modals', () => {
     });
   });
 
-  it('shows OD-03 confirmation warning before marking finishing service done while Bottles are pending', async () => {
-    const hookVal = buildHookValue([makeOrder()]);
+  it('shows OD-03 confirmation warning before marking non-coating finishing service done while Bottles are pending', async () => {
+    const baseOrder = makeOrder();
+    const hookVal = buildHookValue([
+      {
+        ...baseOrder,
+        material_allocations: baseOrder.material_allocations.map((a) =>
+          a.component_name === 'Coating' ? { ...a, component_name: 'Foil Stamping' } : a
+        ),
+      },
+    ]);
     useUnifiedOrdersDataMock.mockReturnValue(hookVal);
 
     render(<OrdersView />);
@@ -98,7 +106,7 @@ describe('OrdersView — Section Ordering & Order Modals', () => {
     fireEvent.click(markDoneButtons[0]);
 
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('Mark Coating Done Early?')).toBeInTheDocument();
+    expect(within(dialog).getByText('Mark Foil Stamping Done Early?')).toBeInTheDocument();
     expect(hookVal.handleInitiateReceive).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Yes, Proceed Anyway' }));
@@ -777,6 +785,7 @@ describe('OrdersView — Section Ordering & Order Modals', () => {
         missingPrintingDetails: true,
         missingOrderDate: true,
         missingBatchDetails: false,
+        missingFinishingReceipts: false,
       },
     };
     useUnifiedOrdersDataMock.mockReturnValue(hookVal);

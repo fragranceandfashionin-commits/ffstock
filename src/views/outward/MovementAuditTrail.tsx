@@ -54,9 +54,23 @@ export function MovementAuditTrail({
           <ol className="relative space-y-3 border-l-2 border-slate-200 pl-5 my-2">
             {movements.map((m) => {
               const isScrap = (m.remarks ?? '').startsWith('[SCRAP') || m.to_stage?.name === 'Scrap / Defect';
-              const isReversal = (m.remarks ?? '').startsWith('[REVERSAL');
+              const isReversal =
+                (m.remarks ?? '').startsWith('[REVERSAL') ||
+                m.movement_source === 'order_coating_reversal';
               const isDirectDispatch = m.to_stage?.name === 'Dispatched';
               const isHighlighted = highlightMovementId === m.id;
+              const sourceLabel =
+                m.movement_source === 'order_coating_send'
+                  ? 'Sent from Orders'
+                  : m.movement_source === 'outward_coating_send'
+                  ? 'Sent from Outward (Linked)'
+                  : m.movement_source === 'order_coating_receive_print'
+                  ? 'Coating Received'
+                  : m.movement_source === 'outward_coating_forward'
+                  ? 'From Stored Room'
+                  : m.movement_source === 'order_coating_reversal'
+                  ? 'Reversal'
+                  : null;
 
               return (
                 <li key={m.id} id={`movement-row-${m.id}`} className="relative scroll-mt-24">
@@ -83,6 +97,15 @@ export function MovementAuditTrail({
                         </span>
                       )}
                       {isHighlighted && <Badge label="Search Match" variant="amber" size="sm" />}
+                      {m.order?.order_no && (
+                        <Badge label={`From Order ${m.order.order_no}`} variant="indigo" size="sm" />
+                      )}
+                      {sourceLabel && <Badge label={sourceLabel} variant="default" size="sm" />}
+                      {m.location && (
+                        <span className="text-[10px] font-semibold text-slate-600 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                          {m.location}
+                        </span>
+                      )}
                       {isScrap && <Badge label="Scrap Loss" variant="rose" size="sm" />}
                       {isReversal && <Badge label="Reversal Entry" variant="amber" size="sm" />}
                       {isDirectDispatch && <Badge label="Direct Dispatch Entry" variant="indigo" size="sm" />}

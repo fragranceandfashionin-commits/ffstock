@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui';
 import type {
+  FinishingLotStatus,
   FollowUpStatus,
   MaterialAllocation,
   Supplier,
@@ -17,7 +18,8 @@ import type {
 import { classNames } from '@/lib/utils';
 import { FollowUpStepRow } from '../follow-up/FollowUpStepRow';
 import type { FollowUpReadinessFilter } from '../follow-up/followUpUtils';
-import { isServiceComponent } from './orderBomUtils';
+import { CoatingStatusBadge } from './CoatingStatusBadge';
+import { isCoatingComponent, isServiceComponent } from './orderBomUtils';
 import { NotApplicableButton } from './NotApplicableButton';
 import {
   resolveSectionForAllocation,
@@ -39,6 +41,9 @@ export type MatchedOrderContextBodyProps = {
   canEditOrders: boolean;
   canEditFollowUps: boolean;
   canAllocateStockBom: boolean;
+  canSendCoating?: boolean;
+  canReceiveCoating?: boolean;
+  finishingLotsByAllocationId?: Map<string, FinishingLotStatus[]>;
   isFollowUpReadOnly: boolean;
   onInitFollowUpSteps: (orderId: string) => Promise<boolean>;
   onStepStatusChange: (stepId: string, nextStatus: FollowUpStatus, orderId?: string) => void;
@@ -94,6 +99,9 @@ export function MatchedOrderContextBody({
   canEditOrders,
   canEditFollowUps,
   canAllocateStockBom,
+  canSendCoating = false,
+  canReceiveCoating = false,
+  finishingLotsByAllocationId,
   isFollowUpReadOnly,
   onInitFollowUpSteps,
   onStepStatusChange,
@@ -233,10 +241,16 @@ export function MatchedOrderContextBody({
           {visibleAllocs.map((alloc) => {
             const isReceived = alloc.status === 'received';
             const isService = isServiceComponent(alloc.component_name);
+            const isCoating = isCoatingComponent(alloc.component_name);
+            const allocLots = isCoating ? finishingLotsByAllocationId?.get(alloc.id) : undefined;
+            const hasAtVendor = Boolean(allocLots?.some((l) => l.qty_at_vendor > 0));
+            const hasCoatingHistory = Boolean(allocLots?.some((l) => l.qty_sent > 0));
             const canAct =
               !isReceived &&
               !isArchived &&
-              (canEditOrders || (alloc.source === 'stock' && canAllocateStockBom));
+              (canEditOrders ||
+                (alloc.source === 'stock' && canAllocateStockBom) ||
+                (isCoating && (hasAtVendor ? canReceiveCoating : canSendCoating)));
             const qtyText = (alloc.qty || order.total_qty || 0).toLocaleString();
             const partyText =
               alloc.source === 'vendor'
@@ -256,7 +270,9 @@ export function MatchedOrderContextBody({
               >
                 <Package className="h-3 w-3 text-slate-400 shrink-0" />
                 <span className="font-bold">{alloc.component_name}:</span>
-                {isReceived ? (
+                {isCoating ? (
+                  <CoatingStatusBadge alloc={alloc} lots={allocLots} compact />
+                ) : isReceived ? (
                   <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
                     <span>Received ✓</span>
                     {alloc.inward_batch?.batch_no && (
@@ -278,7 +294,11 @@ export function MatchedOrderContextBody({
                     onClick={() => onInitiateReceive(alloc, order)}
                     className={classNames(
                       'inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer transition',
-                      isService
+                      isCoating
+                        ? hasAtVendor
+                          ? 'bg-emerald-600 hover:bg-emerald-700'
+                          : 'bg-amber-600 hover:bg-amber-700'
+                        : isService
                         ? 'bg-indigo-600 hover:bg-indigo-700'
                         : alloc.source === 'stock'
                         ? 'bg-teal-600 hover:bg-teal-700'
@@ -287,12 +307,20 @@ export function MatchedOrderContextBody({
                   >
                     <CheckCircle2 className="h-3 w-3" />
                     <span>
-                      {isService ? 'Mark Done' : alloc.source === 'stock' ? 'Allocate' : 'Receive'}
+                      {isCoating
+                        ? hasAtVendor
+                          ? 'Receive Coated'
+                          : 'Send to Coloring'
+                        : isService
+                        ? 'Mark Done'
+                        : alloc.source === 'stock'
+                        ? 'Allocate'
+                        : 'Receive'}
                     </span>
                   </button>
                 )}
 
-                {!isReceived && !isArchived && canEditOrders && onMarkNotApplicable && (
+                {!isReceived && !isArchived && !hasCoatingHistory && canEditOrders && onMarkNotApplicable && (
                   <NotApplicableButton
                     componentName={alloc.component_name}
                     size="xs"

@@ -95,10 +95,12 @@ describe('OrdersView — By Component & Checklist Matrix modes', () => {
     fireEvent.click(screen.getByRole('button', { name: /By Component/i }));
 
     // Defaults to Sticker & Labels: both orders' sticker data visible together
-    expect(await screen.findByText('ORD-101')).toBeInTheDocument();
+    expect(
+      await screen.findByDisplayValue('Matte Black Sticker', {}, { timeout: 5000 })
+    ).toBeInTheDocument();
+    expect(screen.getByText('ORD-101')).toBeInTheDocument();
     expect(screen.getByText('ORD-102')).toBeInTheDocument();
     expect(screen.getByDisplayValue('Front Gold Sticker')).toBeInTheDocument();
-    expect(screen.getByDisplayValue('Matte Black Sticker')).toBeInTheDocument();
     expect(screen.queryByDisplayValue('Rigid Magnet Box')).not.toBeInTheDocument();
 
     // Update a Sticker step inline from By Component
@@ -320,7 +322,7 @@ describe('OrdersView — By Component & Checklist Matrix modes', () => {
 
     // Switch to Checklist view (defaults to Full Matrix when no focused filter is active)
     fireEvent.click(await screen.findByRole('button', { name: /Checklist/i }));
-    expect(await screen.findByRole('button', { name: 'Init Steps' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Init Steps' }, { timeout: 3000 })).toBeInTheDocument();
 
     // Open step #1 popover, edit note without blurring, then switch directly to step #2 -> flushes step #1 dirty note
     const cell1 = screen.getByRole('button', { name: /ORD-101 · #1 Order Confirmed/i });

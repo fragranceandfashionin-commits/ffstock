@@ -50,15 +50,20 @@ export type RealtimeSubscriptionDeps = {
   };
   nextRecentLoadSeq: () => number;
   isCurrentRecentLoadSeq: (seq: number) => boolean;
+  refreshFinishingLotsSilent?: () => void;
   triggerSilentReload: () => void;
 };
 
 /**
- * Attaches surgical 4-table Supabase Realtime listeners for Unified Orders
+ * Attaches surgical 5-table Supabase Realtime listeners for Unified Orders
  * and returns a cleanup callback.
  */
 export function subscribeUnifiedOrdersRealtime(deps: RealtimeSubscriptionDeps): () => void {
   let realtimeTimer: number | null = null;
+  let cachedItemsRef: Item[] | null = null;
+  let cachedItemIds = new Set<string>();
+  let cachedSuppliersRef: Supplier[] | null = null;
+  let cachedSupplierIds = new Set<string>();
 
   const scheduleSilentReload = (delayMs = 800) => {
     if (realtimeTimer !== null) {
@@ -149,25 +154,37 @@ export function subscribeUnifiedOrdersRealtime(deps: RealtimeSubscriptionDeps): 
         if (deps.isRecentLocalEcho(id)) return;
 
         const eventType = payload.eventType as RealtimeEventType;
-        const existingAlloc = id
-          ? deps
-              .getOrders()
-              .flatMap((o) => o.material_allocations)
-              .find((a) => a.id === id)
-          : undefined;
+        let existingAlloc: MaterialAllocation | undefined;
+        if (id) {
+          for (const order of deps.getOrders()) {
+            const match = order.material_allocations.find((a) => a.id === id);
+            if (match) {
+              existingAlloc = match;
+              break;
+            }
+          }
+        }
 
         if (id && eventType === 'UPDATE' && deps.hasInFlightAllocationField(id)) {
           return;
         }
 
-        const knownItemIds = new Set(deps.getItems().map((i) => i.id));
-        const knownSupplierIds = new Set(deps.getSuppliers().map((s) => s.id));
+        const currentItems = deps.getItems();
+        if (currentItems !== cachedItemsRef) {
+          cachedItemsRef = currentItems;
+          cachedItemIds = new Set(currentItems.map((i) => i.id));
+        }
+        const currentSuppliers = deps.getSuppliers();
+        if (currentSuppliers !== cachedSuppliersRef) {
+          cachedSuppliersRef = currentSuppliers;
+          cachedSupplierIds = new Set(currentSuppliers.map((s) => s.id));
+        }
         const { hydrateRow, refreshRecentlyReceived } = shouldHydrateAllocation(
           existingAlloc,
           eventType,
           newRow,
-          knownItemIds,
-          knownSupplierIds
+          cachedItemIds,
+          cachedSupplierIds
         );
 
         deps.updateOrders((prev) =>
@@ -222,6 +239,21 @@ export function subscribeUnifiedOrdersRealtime(deps: RealtimeSubscriptionDeps): 
         deps.updateOrders((prev) =>
           applyRealtimeBatchDetailEvent(prev, eventType, newRow, oldRow)
         );
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'finishing_receipts' },
+      (payload) => {
+        if (payload.errors?.length) {
+          scheduleSilentReload(800);
+          return;
+        }
+        if (deps.refreshFinishingLotsSilent) {
+          deps.refreshFinishingLotsSilent();
+        } else {
+          scheduleSilentReload(500);
+        }
       }
     )
     .subscribe((status) => {

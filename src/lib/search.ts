@@ -1,4 +1,5 @@
 import type { ItemGroup } from '@/views/outward/types';
+import type { FinishingLotStatus } from '@/lib/types/database';
 import { formatDate } from '@/lib/utils';
 
 export interface BatchSearchIndex {
@@ -12,6 +13,11 @@ export interface BatchSearchIndex {
   brandName: string;
   color: string;
   intakeQtyText: string;
+  orderNo?: string;
+  clientName?: string;
+  productName?: string;
+  coatingVendor?: string;
+  storedLocations?: string[];
   words: string[];
   compact: string;
 }
@@ -276,8 +282,13 @@ export function matchToken(
 
 /**
  * Builds a precomputed search index for an ItemGroup and all its child batches.
+ * Optionally indexes linked Order #, Client Name, Product Name, Coating Vendor,
+ * and Stored Room Locations from `finishingLotsByBatchId`.
  */
-export function buildItemGroupIndex(grp: ItemGroup): ItemGroupSearchIndex {
+export function buildItemGroupIndex(
+  grp: ItemGroup,
+  finishingLotsByBatchId?: Map<string, FinishingLotStatus[]>
+): ItemGroupSearchIndex {
   const itemWords = new Set<string>();
 
   const itemNameNorm = normalizeSearchText(grp.item.name);
@@ -331,11 +342,22 @@ export function buildItemGroupIndex(grp: ItemGroup): ItemGroupSearchIndex {
     const intakeQtyText = String(b.qty_received ?? 0);
     bWords.add(intakeQtyText);
 
+    const lots = finishingLotsByBatchId?.get(b.id) ?? [];
+    const orderNo = b.order?.order_no || lots[0]?.order_no || '';
+    const clientName = b.order?.client?.name || b.order?.client?.company_name || lots[0]?.client_name || '';
+    const productName = b.order?.product_name || lots[0]?.product_name || '';
+    const coatingVendor = lots.map((l) => l.vendor_name || '').filter(Boolean).join(' ');
+    const storedLocs = lots.flatMap((l) => l.stored_locations.map((s) => s.location)).filter(Boolean);
+
+    [orderNo, clientName, productName, coatingVendor, ...storedLocs].forEach((val) => {
+      normalizeSearchText(val).split(' ').forEach((w) => w && bWords.add(w));
+    });
+
     const bWordsArray = Array.from(bWords);
     bWordsArray.forEach((w) => allWords.add(w));
 
     const bCompact = toCompactString(
-      `${b.batch_no} ${b.location ?? ''} ${b.received_on ?? ''} ${formattedDate} ${b.supplier?.name ?? ''} ${b.brand_name ?? ''} ${b.color ?? ''} ${intakeQtyText}`
+      `${b.batch_no} ${b.location ?? ''} ${b.received_on ?? ''} ${formattedDate} ${b.supplier?.name ?? ''} ${b.brand_name ?? ''} ${b.color ?? ''} ${intakeQtyText} ${orderNo} ${clientName} ${productName} ${coatingVendor} ${storedLocs.join(' ')}`
     );
     allCompactAccumulator += bCompact;
 
@@ -350,6 +372,11 @@ export function buildItemGroupIndex(grp: ItemGroup): ItemGroupSearchIndex {
       brandName: b.brand_name ?? '',
       color: b.color ?? '',
       intakeQtyText,
+      orderNo,
+      clientName,
+      productName,
+      coatingVendor,
+      storedLocations: storedLocs,
       words: bWordsArray,
       compact: bCompact,
     };

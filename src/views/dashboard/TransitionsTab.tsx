@@ -72,7 +72,9 @@ export function TransitionsTab({
           <div className="p-3.5 space-y-3 sm:hidden">
             {paginatedMovements.map((m) => {
               const isScrap = (m.remarks ?? '').startsWith('[SCRAP') || m.to_stage?.name === 'Scrap / Defect';
-              const isReversal = (m.remarks ?? '').startsWith('[REVERSAL');
+              const isReversal =
+                (m.remarks ?? '').startsWith('[REVERSAL') ||
+                m.movement_source === 'order_coating_reversal';
 
               return (
                 <div
@@ -94,6 +96,12 @@ export function TransitionsTab({
                         <ArrowRight className="h-3 w-3 text-indigo-500" />
                         {m.to_stage?.name ?? '—'}
                       </span>
+                      {m.order?.order_no && <Badge label={m.order.order_no} variant="indigo" size="sm" />}
+                      {m.location && (
+                        <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                          {m.location}
+                        </span>
+                      )}
                       {isScrap && <Badge label="Scrap Loss" variant="rose" size="sm" />}
                       {isReversal && <Badge label="Reversal" variant="amber" size="sm" />}
                     </div>
@@ -194,7 +202,9 @@ export function TransitionsTab({
               <tbody className="divide-y divide-slate-100">
                 {paginatedMovements.map((m) => {
                   const isScrap = (m.remarks ?? '').startsWith('[SCRAP') || m.to_stage?.name === 'Scrap / Defect';
-                  const isReversal = (m.remarks ?? '').startsWith('[REVERSAL');
+                  const isReversal =
+                    (m.remarks ?? '').startsWith('[REVERSAL') ||
+                    m.movement_source === 'order_coating_reversal';
 
                   return (
                     <tr key={m.id} className="transition hover:bg-slate-50/80">
@@ -231,6 +241,12 @@ export function TransitionsTab({
                             <ArrowRight className="h-3 w-3 text-indigo-500" />
                             {m.to_stage?.name ?? '—'}
                           </span>
+                          {m.order?.order_no && <Badge label={m.order.order_no} variant="indigo" size="sm" />}
+                          {m.location && (
+                            <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                              {m.location}
+                            </span>
+                          )}
                           {isScrap && <Badge label="Scrap Loss" variant="rose" size="sm" />}
                           {isReversal && <Badge label="Reversal Entry" variant="amber" size="sm" />}
                         </div>

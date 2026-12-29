@@ -21,6 +21,7 @@ import { Button, Card, CompactSearchSelect, EmptyState, Modal, SearchInput, type
 import { useToast } from '@/components/Toast';
 import type {
   Client,
+  FinishingLotStatus,
   Item,
   MaterialAllocationWithVendorRelations,
   Supplier,
@@ -33,8 +34,10 @@ import {
   type VendorPendingGroup,
 } from '../vendor-pending/vendorPendingGrouping';
 import { BulkVendorReceiveModal } from './BulkVendorReceiveModal';
+import { CoatingStatusBadge } from './CoatingStatusBadge';
 import {
   formatPrintingSummary,
+  isCoatingComponent,
   isServiceComponent,
   matchesPrintingDetailsQuery,
 } from './orderBomUtils';
@@ -42,10 +45,13 @@ import { NotApplicableButton } from './NotApplicableButton';
 
 export type PendingBySupplierPanelProps = {
   items: MaterialAllocationWithVendorRelations[];
+  finishingLotsByAllocationId?: Map<string, FinishingLotStatus[]>;
   suppliers: Supplier[];
   clients: Client[];
   itemsCatalog: Item[];
   canEditOrders: boolean;
+  canSendCoating?: boolean;
+  canReceiveCoating?: boolean;
   canAccessClients: boolean;
   searchQuery: string;
   onSearchQueryChange: (query: string) => void;
@@ -75,10 +81,13 @@ export type PendingBySupplierPanelProps = {
 
 export function PendingBySupplierPanel({
   items,
+  finishingLotsByAllocationId,
   suppliers,
   clients,
   itemsCatalog,
   canEditOrders,
+  canSendCoating = false,
+  canReceiveCoating = false,
   canAccessClients,
   searchQuery,
   onSearchQueryChange,
@@ -650,17 +659,23 @@ export function PendingBySupplierPanel({
                         Copy
                       </Button>
 
-                      {canEditOrders && (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          className="bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs"
-                          onClick={() => setBulkTarget({ vendor, items: vItems })}
-                        >
-                          <Check className="h-4 w-4" />
-                          Mark All ({vItems.length}) Received
-                        </Button>
-                      )}
+                      {canEditOrders && (() => {
+                        const bulkEligibleItems = vItems.filter(
+                          (i) => !isCoatingComponent(i.component_name)
+                        );
+                        if (bulkEligibleItems.length === 0) return null;
+                        return (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            className="bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs"
+                            onClick={() => setBulkTarget({ vendor, items: bulkEligibleItems })}
+                          >
+                            <Check className="h-4 w-4" />
+                            Mark All ({bulkEligibleItems.length}) Received
+                          </Button>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>
@@ -786,6 +801,19 @@ export function PendingBySupplierPanel({
                               {orderAllocations.map((item, idx) => {
                                 const isOverdue = item.timeline && item.timeline < today;
                                 const isService = isServiceComponent(item.component_name);
+                                const isCoating = isCoatingComponent(item.component_name);
+                                const coatingLots = isCoating
+                                  ? finishingLotsByAllocationId?.get(item.id)
+                                  : undefined;
+                                const hasAtVendor = Boolean(
+                                  coatingLots?.some((l) => l.qty_at_vendor > 0)
+                                );
+                                const hasCoatingHistory = Boolean(
+                                  coatingLots?.some((l) => l.qty_sent > 0)
+                                );
+                                const canActCoating =
+                                  isCoating &&
+                                  (hasAtVendor ? canReceiveCoating : canSendCoating);
                                 const matchedSku =
                                   item.stock_item ||
                                   itemsCatalog.find((cat) => cat.id === item.stock_item_id);
@@ -880,43 +908,60 @@ export function PendingBySupplierPanel({
                                             Unassigned
                                           </span>
                                         )
-                                      ) : canEditOrders ? (
+                                      ) : canEditOrders || canActCoating ? (
                                         <>
-                                          <button
-                                            type="button"
-                                            className="min-w-[40px] min-h-[40px] p-2 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg border border-slate-200 transition cursor-pointer flex items-center justify-center"
-                                            onClick={() => {
-                                              setReassignItem(item);
-                                              setNewVendorId(item.vendor_id || '');
-                                            }}
-                                            title="Reassign to another vendor"
-                                            aria-label={`Reassign supplier for ${item.component_name}`}
-                                          >
-                                            <ArrowRightLeft className="h-4 w-4" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="min-w-[40px] min-h-[40px] p-2 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg border border-slate-200 transition cursor-pointer flex items-center justify-center"
-                                            onClick={() => onOpenCustomReceive(item)}
-                                            title="Custom Qty / Storage Bay / Link SKU"
-                                            aria-label={`Custom receive options for ${item.component_name}`}
-                                          >
-                                            <SlidersHorizontal className="h-4 w-4" />
-                                          </button>
+                                          {isCoating && (
+                                            <CoatingStatusBadge alloc={item} lots={coatingLots} compact />
+                                          )}
+                                          {canEditOrders && !hasCoatingHistory && (
+                                            <button
+                                              type="button"
+                                              className="min-w-[40px] min-h-[40px] p-2 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg border border-slate-200 transition cursor-pointer flex items-center justify-center"
+                                              onClick={() => {
+                                                setReassignItem(item);
+                                                setNewVendorId(item.vendor_id || '');
+                                              }}
+                                              title="Reassign to another vendor"
+                                              aria-label={`Reassign supplier for ${item.component_name}`}
+                                            >
+                                              <ArrowRightLeft className="h-4 w-4" />
+                                            </button>
+                                          )}
+                                          {!isCoating && canEditOrders && (
+                                            <button
+                                              type="button"
+                                              className="min-w-[40px] min-h-[40px] p-2 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg border border-slate-200 transition cursor-pointer flex items-center justify-center"
+                                              onClick={() => onOpenCustomReceive(item)}
+                                              title="Custom Qty / Storage Bay / Link SKU"
+                                              aria-label={`Custom receive options for ${item.component_name}`}
+                                            >
+                                              <SlidersHorizontal className="h-4 w-4" />
+                                            </button>
+                                          )}
                                           <Button
                                             variant="primary"
                                             size="sm"
                                             className={`min-h-[40px] ${
-                                              isService
+                                              isCoating
+                                                ? hasAtVendor
+                                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                                  : 'bg-amber-600 hover:bg-amber-700 text-white'
+                                                : isService
                                                 ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
                                                 : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                                             }`}
                                             onClick={() => onInitiateReceive(item)}
                                           >
                                             <Check className="h-4 w-4" />
-                                            {isService ? 'Mark Done' : 'Receive'}
+                                            {isCoating
+                                              ? hasAtVendor
+                                                ? 'Receive Coated'
+                                                : 'Send to Coloring'
+                                              : isService
+                                              ? 'Mark Done'
+                                              : 'Receive'}
                                           </Button>
-                                          {onMarkNotApplicable && (
+                                          {canEditOrders && !hasCoatingHistory && onMarkNotApplicable && (
                                             <NotApplicableButton
                                               componentName={item.component_name}
                                               size="touch"
@@ -949,6 +994,19 @@ export function PendingBySupplierPanel({
                                   {orderAllocations.map((item, idx) => {
                                     const isOverdue = item.timeline && item.timeline < today;
                                     const isService = isServiceComponent(item.component_name);
+                                    const isCoating = isCoatingComponent(item.component_name);
+                                    const coatingLots = isCoating
+                                      ? finishingLotsByAllocationId?.get(item.id)
+                                      : undefined;
+                                    const hasAtVendor = Boolean(
+                                      coatingLots?.some((l) => l.qty_at_vendor > 0)
+                                    );
+                                    const hasCoatingHistory = Boolean(
+                                      coatingLots?.some((l) => l.qty_sent > 0)
+                                    );
+                                    const canActCoating =
+                                      isCoating &&
+                                      (hasAtVendor ? canReceiveCoating : canSendCoating);
                                     const matchedSku =
                                       item.stock_item ||
                                       itemsCatalog.find((cat) => cat.id === item.stock_item_id);
@@ -1056,43 +1114,60 @@ export function PendingBySupplierPanel({
                                                   Unassigned
                                                 </span>
                                               )
-                                            ) : canEditOrders ? (
+                                            ) : canEditOrders || canActCoating ? (
                                               <>
-                                                <button
-                                                  type="button"
-                                                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer shrink-0"
-                                                  onClick={() => {
-                                                    setReassignItem(item);
-                                                    setNewVendorId(item.vendor_id || '');
-                                                  }}
-                                                  title="Reassign to another vendor"
-                                                  aria-label={`Reassign supplier for ${item.component_name}`}
-                                                >
-                                                  <ArrowRightLeft className="h-3.5 w-3.5" />
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer shrink-0"
-                                                  onClick={() => onOpenCustomReceive(item)}
-                                                  title="Custom Qty / Storage Bay / Link SKU"
-                                                  aria-label={`Custom receive options for ${item.component_name}`}
-                                                >
-                                                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                                                </button>
+                                                {isCoating && (
+                                                  <CoatingStatusBadge alloc={item} lots={coatingLots} compact />
+                                                )}
+                                                {canEditOrders && !hasCoatingHistory && (
+                                                  <button
+                                                    type="button"
+                                                    className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer shrink-0"
+                                                    onClick={() => {
+                                                      setReassignItem(item);
+                                                      setNewVendorId(item.vendor_id || '');
+                                                    }}
+                                                    title="Reassign to another vendor"
+                                                    aria-label={`Reassign supplier for ${item.component_name}`}
+                                                  >
+                                                    <ArrowRightLeft className="h-3.5 w-3.5" />
+                                                  </button>
+                                                )}
+                                                {!isCoating && canEditOrders && (
+                                                  <button
+                                                    type="button"
+                                                    className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer shrink-0"
+                                                    onClick={() => onOpenCustomReceive(item)}
+                                                    title="Custom Qty / Storage Bay / Link SKU"
+                                                    aria-label={`Custom receive options for ${item.component_name}`}
+                                                  >
+                                                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                                                  </button>
+                                                )}
                                                 <Button
                                                   variant="primary"
                                                   size="sm"
                                                   className={`px-2.5 py-1 whitespace-nowrap shrink-0 ${
-                                                    isService
+                                                    isCoating
+                                                      ? hasAtVendor
+                                                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                                        : 'bg-amber-600 hover:bg-amber-700 text-white'
+                                                      : isService
                                                       ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
                                                       : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                                                   }`}
                                                   onClick={() => onInitiateReceive(item)}
                                                 >
                                                   <Check className="h-3.5 w-3.5" />
-                                                  {isService ? 'Mark Done' : 'Receive'}
+                                                  {isCoating
+                                                    ? hasAtVendor
+                                                      ? 'Receive Coated'
+                                                      : 'Send to Coloring'
+                                                    : isService
+                                                    ? 'Mark Done'
+                                                    : 'Receive'}
                                                 </Button>
-                                                {onMarkNotApplicable && (
+                                                {canEditOrders && !hasCoatingHistory && onMarkNotApplicable && (
                                                   <NotApplicableButton
                                                     componentName={item.component_name}
                                                     size="xs"

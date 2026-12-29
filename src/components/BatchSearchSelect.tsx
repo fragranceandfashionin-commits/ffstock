@@ -15,7 +15,7 @@ import {
   Package,
 } from 'lucide-react';
 import { ItemCategoryBadge, ColorBadge } from '@/components/ui';
-import type { BatchWithRelations } from '@/lib/supabase';
+import type { BatchWithRelations, FinishingLotStatus } from '@/lib/supabase';
 import { formatNumber, formatDate } from '@/lib/utils';
 
 export type BatchSearchSelectProps = {
@@ -30,6 +30,7 @@ export type BatchSearchSelectProps = {
   alwaysOpen?: boolean;
   defaultOpen?: boolean;
   onClose?: () => void;
+  finishingLotsByBatchId?: Map<string, FinishingLotStatus[]>;
 };
 
 type SortOption = 'newest' | 'oldest' | 'batch_asc' | 'batch_desc' | 'qty_desc' | 'name_asc';
@@ -68,6 +69,7 @@ export function BatchSearchSelect({
   alwaysOpen = false,
   defaultOpen = false,
   onClose,
+  finishingLotsByBatchId,
 }: BatchSearchSelectProps) {
   const [isOpenState, setIsOpenState] = useState(defaultOpen || alwaysOpen);
   const isOpen = alwaysOpen || isOpenState;
@@ -175,6 +177,17 @@ export function BatchSearchSelect({
         const categoryMatch = (b.item?.category || '').toLowerCase().includes(q);
         const colorMatch = (b.color || '').toLowerCase().includes(q);
         const locMatch = (b.location || '').toLowerCase().includes(q);
+        const bLots = finishingLotsByBatchId?.get(b.id) ?? [];
+        const orderMatch =
+          (b.order?.order_no || '').toLowerCase().includes(q) ||
+          (b.order?.product_name || '').toLowerCase().includes(q) ||
+          (b.order?.client?.name || '').toLowerCase().includes(q);
+        const finishingMatch = bLots.some(
+          (l) =>
+            (l.order_no || '').toLowerCase().includes(q) ||
+            (l.vendor_name || '').toLowerCase().includes(q) ||
+            l.stored_locations.some((s) => s.location.toLowerCase().includes(q))
+        );
 
         return (
           batchNoMatch ||
@@ -183,7 +196,9 @@ export function BatchSearchSelect({
           supplierMatch ||
           categoryMatch ||
           colorMatch ||
-          locMatch
+          locMatch ||
+          orderMatch ||
+          finishingMatch
         );
       })
       .sort((a, b) => {
@@ -210,7 +225,7 @@ export function BatchSearchSelect({
             return 0;
         }
       });
-  }, [batches, searchQuery, selectedCategory, selectedBrand, selectedSupplierId, sortBy]);
+  }, [batches, searchQuery, selectedCategory, selectedBrand, selectedSupplierId, sortBy, finishingLotsByBatchId]);
 
 
   // Recent quick picks (top 3 most recent batches)
@@ -764,6 +779,32 @@ export function BatchSearchSelect({
                         )}
 
                         <ColorBadge color={b.color} />
+                        {(() => {
+                          const bLots = finishingLotsByBatchId?.get(b.id) ?? [];
+                          const ordNo = b.order?.order_no || bLots[0]?.order_no;
+                          const atVendor = bLots.reduce((s, l) => s + l.qty_at_vendor, 0);
+                          const stored = bLots.reduce((s, l) => s + l.qty_received_stored, 0);
+                          const primaryRoom = bLots.flatMap((l) => l.stored_locations)[0]?.location;
+                          return (
+                            <>
+                              {ordNo && (
+                                <span className="rounded bg-indigo-100 text-indigo-900 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-bold">
+                                  <HighlightMatch text={ordNo} query={searchQuery} />
+                                </span>
+                              )}
+                              {atVendor > 0 && (
+                                <span className="rounded bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold">
+                                  At Vendor: {formatNumber(atVendor)}
+                                </span>
+                              )}
+                              {stored > 0 && (
+                                <span className="rounded bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold">
+                                  <HighlightMatch text={`Stored${primaryRoom ? ` · ${primaryRoom}` : ''}: ${formatNumber(stored)}`} query={searchQuery} />
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
 
                       {/* Item Name */}

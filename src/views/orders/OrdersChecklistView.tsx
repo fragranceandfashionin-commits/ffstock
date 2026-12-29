@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui';
 import type {
+  FinishingLotStatus,
   FollowUpStage,
   FollowUpStatus,
   MaterialAllocation,
@@ -36,6 +37,7 @@ import {
   type RetainedOrderTargets,
   type UnifiedOrderBomFilter,
 } from './orderContextualSections';
+import { StickyChecklistTable, type StickyTableColumn } from './StickyChecklistTable';
 
 export type ChecklistSubMode = 'focused' | 'matrix';
 
@@ -52,6 +54,9 @@ export type OrdersChecklistViewProps = {
   canEditOrders: boolean;
   canEditFollowUps: boolean;
   canAllocateStockBom: boolean;
+  canSendCoating?: boolean;
+  canReceiveCoating?: boolean;
+  finishingLotsByAllocationId?: Map<string, FinishingLotStatus[]>;
   missingStickerStagesInDb?: boolean;
   matchedContextByOrderId: Map<string, MatchedOrderContext>;
   recentlyResolvedTargets: Map<string, RetainedOrderTargets>;
@@ -85,6 +90,9 @@ export function OrdersChecklistView({
   canEditOrders,
   canEditFollowUps,
   canAllocateStockBom,
+  canSendCoating = false,
+  canReceiveCoating = false,
+  finishingLotsByAllocationId,
   missingStickerStagesInDb = false,
   matchedContextByOrderId,
   recentlyResolvedTargets,
@@ -132,12 +140,53 @@ export function OrdersChecklistView({
     [onInitFollowUpSteps]
   );
 
-  // Matrix columns
+  // Matrix columns — preserve array identity when resolved stage keys/order are unchanged
+  const stableMatrixStagesRef = useRef<{ sig: string; stages: CanonicalStageMeta[] }>({
+    sig: '',
+    stages: [...CANONICAL_FOLLOW_UP_STAGES],
+  });
   const matrixStages = useMemo<CanonicalStageMeta[]>(() => {
     const resolved = resolveOrderedStageMeta(allOrdersForColumns, normalizedStages);
-    if (resolved.length > 0) return resolved;
-    return [...CANONICAL_FOLLOW_UP_STAGES];
+    const next = resolved.length > 0 ? resolved : [...CANONICAL_FOLLOW_UP_STAGES];
+    const sig = next.map((s) => `${s.step_key}:${s.sort_order}:${s.shortLabel}:${s.label}`).join('|');
+    if (stableMatrixStagesRef.current.sig === sig) {
+      return stableMatrixStagesRef.current.stages;
+    }
+    stableMatrixStagesRef.current = { sig, stages: next };
+    return next;
   }, [allOrdersForColumns, normalizedStages]);
+
+  const focusedColumns = useMemo<StickyTableColumn[]>(
+    () => [
+      { key: 'order_date', content: 'Order # & Date', className: 'py-2.5 px-3 w-36 whitespace-nowrap' },
+      { key: 'client_product', content: 'Client & Product', className: 'py-2.5 px-3 w-56 whitespace-nowrap' },
+      { key: 'target_date', content: 'Target Date', className: 'py-2.5 px-3 w-32 whitespace-nowrap' },
+      { key: 'matched_actions', content: 'Matched Actions', className: 'py-2.5 px-3 whitespace-nowrap' },
+      { key: 'progress', content: 'Progress', align: 'right', className: 'py-2.5 px-3 w-36 whitespace-nowrap' },
+    ],
+    []
+  );
+
+  const matrixColumns = useMemo<StickyTableColumn[]>(
+    () => [
+      { key: 'order', content: 'Order', className: 'py-2 px-2.5 whitespace-nowrap' },
+      { key: 'client_product', content: 'Client / Product', className: 'py-2 px-2.5 whitespace-nowrap' },
+      ...matrixStages.map((stage) => ({
+        key: stage.step_key,
+        align: 'center' as const,
+        className: 'py-2 px-1 whitespace-nowrap',
+        title: `#${stage.sort_order} ${stage.label}`,
+        content: (
+          <div className="flex flex-col items-center leading-tight">
+            <span className="font-mono text-[10px] text-slate-400">#{stage.sort_order}</span>
+            <span className="text-[11px]">{stage.shortLabel}</span>
+          </div>
+        ),
+      })),
+      { key: 'bom', content: 'BOM', align: 'center', className: 'py-2 px-2.5 whitespace-nowrap' },
+    ],
+    [matrixStages]
+  );
 
   // Portal Popover state for Matrix cells
   const [activeCell, setActiveCell] = useState<ActivePopoverCell | null>(null);
@@ -504,18 +553,12 @@ export function OrdersChecklistView({
       {subMode === 'focused' ? (
         isDesktopLayout ? (
           /* Desktop Spreadsheet Table */
-          <div className="w-full max-w-full rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <th className="py-2.5 px-3 w-36">Order # &amp; Date</th>
-                  <th className="py-2.5 px-3 w-56">Client &amp; Product</th>
-                  <th className="py-2.5 px-3 w-32">Target Date</th>
-                  <th className="py-2.5 px-3">Matched Actions</th>
-                  <th className="py-2.5 px-3 w-36 text-right">Progress</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
+          <StickyChecklistTable
+            key="focused-table"
+            columns={focusedColumns}
+            headerRowClassName="text-[11px] font-bold uppercase tracking-wider text-slate-500"
+          >
+            <tbody className="divide-y divide-slate-100 text-xs">
                 {orders.map((order) => {
                   const isArchived = order.status === 'completed' || order.status === 'cancelled';
                   const isOverdue = !isArchived && Boolean(order.due_date && order.due_date < today);
@@ -532,8 +575,11 @@ export function OrdersChecklistView({
                   const retained = recentlyResolvedTargets.get(order.id);
 
                   return (
-                    <tr key={order.id} className="align-top hover:bg-slate-50/60 transition-colors">
-                      <td className="py-2.5 px-3">
+                    <tr
+                      key={order.id}
+                      className="group sticky-table-row align-top hover:bg-slate-50/60 transition-colors"
+                    >
+                      <td className="py-2.5 px-3 sticky left-0 z-10 bg-white group-hover:bg-slate-50 transition-colors sticky-table-col">
                         <div className="space-y-1">
                           <button
                             type="button"
@@ -618,6 +664,9 @@ export function OrdersChecklistView({
                             canEditOrders={canEditOrders}
                             canEditFollowUps={canEditFollowUps}
                             canAllocateStockBom={canAllocateStockBom}
+                            canSendCoating={canSendCoating}
+                            canReceiveCoating={canReceiveCoating}
+                            finishingLotsByAllocationId={finishingLotsByAllocationId}
                             isFollowUpReadOnly={!canEditFollowUps || isArchived}
                             onInitFollowUpSteps={onInitFollowUpSteps}
                             onStepStatusChange={(stepId, nextStatus, rowOrderId) =>
@@ -648,9 +697,8 @@ export function OrdersChecklistView({
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+            </tbody>
+          </StickyChecklistTable>
         ) : (
           /* Mobile Stacked Cards for Focused Queue */
           <div className="space-y-2.5">
@@ -721,6 +769,9 @@ export function OrdersChecklistView({
                       canEditOrders={canEditOrders}
                       canEditFollowUps={canEditFollowUps}
                       canAllocateStockBom={canAllocateStockBom}
+                      canSendCoating={canSendCoating}
+                      canReceiveCoating={canReceiveCoating}
+                      finishingLotsByAllocationId={finishingLotsByAllocationId}
                       isFollowUpReadOnly={!canEditFollowUps || isArchived}
                       onInitFollowUpSteps={onInitFollowUpSteps}
                       onStepStatusChange={(stepId, nextStatus, rowOrderId) =>
@@ -743,30 +794,12 @@ export function OrdersChecklistView({
         )
       ) : isDesktopLayout ? (
         /* Sub-Mode 2: All-Steps Pipeline Matrix (Desktop) */
-        <div className="w-full max-w-full rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-bold text-slate-600">
-                  <th className="py-2 px-2.5 whitespace-nowrap">Order</th>
-                  <th className="py-2 px-2.5 whitespace-nowrap">Client / Product</th>
-                  {matrixStages.map((stage) => (
-                    <th
-                      key={stage.step_key}
-                      className="py-2 px-1 text-center whitespace-nowrap"
-                      title={`#${stage.sort_order} ${stage.label}`}
-                    >
-                      <div className="flex flex-col items-center leading-tight">
-                        <span className="font-mono text-[10px] text-slate-400">
-                          #{stage.sort_order}
-                        </span>
-                        <span className="text-[11px]">{stage.shortLabel}</span>
-                      </div>
-                    </th>
-                  ))}
-                  <th className="py-2 px-2.5 text-center whitespace-nowrap">BOM</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
+        <StickyChecklistTable
+          key="matrix-table"
+          columns={matrixColumns}
+          headerRowClassName="text-[11px] font-bold text-slate-600"
+        >
+          <tbody className="divide-y divide-slate-100 text-xs">
                 {orders.map((order) => {
                   const isArchived = order.status === 'completed' || order.status === 'cancelled';
                   const sortedSteps = sortFollowUpSteps(order.follow_up_steps ?? []);
@@ -782,8 +815,11 @@ export function OrdersChecklistView({
                     recentlyResolvedTargets.has(order.id) && !rawFilteredIds.has(order.id);
 
                   return (
-                    <tr key={order.id} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-2 px-2.5 whitespace-nowrap">
+                    <tr
+                      key={order.id}
+                      className="group sticky-table-row hover:bg-slate-50/60 transition-colors"
+                    >
+                      <td className="py-2 px-2.5 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-slate-50 transition-colors sticky-table-col">
                         <div className="flex flex-col items-start gap-1">
                           <button
                             type="button"
@@ -842,9 +878,8 @@ export function OrdersChecklistView({
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+          </tbody>
+        </StickyChecklistTable>
       ) : (
           /* Mobile Cards for Full Matrix */
           <div className="space-y-2.5">

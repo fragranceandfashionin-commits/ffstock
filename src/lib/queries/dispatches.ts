@@ -1,5 +1,5 @@
 import { supabase } from '../supabase';
-import { fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
+import { buildCompactIdListKey, fetchWithCache, invalidateCache, CACHE_TTL } from '../cache';
 import type { Dispatch } from '../types/database';
 import { getTodayDateString } from '../utils';
 import {
@@ -130,7 +130,7 @@ export async function fetchDispatches(batchId?: string): Promise<Dispatch[]> {
 export async function fetchDispatchesForBatches(batchIds: string[]): Promise<Dispatch[]> {
   if (!batchIds || batchIds.length === 0) return [];
   const uniqueIds = Array.from(new Set(batchIds)).sort();
-  const cacheKey = `dispatches_batches_${uniqueIds.join(',')}`;
+  const cacheKey = buildCompactIdListKey('dispatches_batches_', uniqueIds);
 
   return fetchWithCache(cacheKey, async () => {
     const CHUNK_SIZE = 100;

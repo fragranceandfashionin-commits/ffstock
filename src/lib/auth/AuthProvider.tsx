@@ -65,17 +65,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .eq('id', userId)
           .maybeSingle();
 
-        const timeoutPromise = new Promise<{ data: null; error: { message: string; code: string } }>((resolve) =>
-          setTimeout(
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<{ data: null; error: { message: string; code: string } }>((resolve) => {
+          timeoutId = setTimeout(
             () => resolve({ data: null, error: { message: 'Profile lookup timed out', code: 'PROFILE_TIMEOUT' } }),
             PROFILE_TIMEOUT_MS
-          )
-        );
+          );
+        });
 
-        return (await Promise.race([queryPromise, timeoutPromise])) as {
-          data: UserProfile | null;
-          error: { message?: string; code?: string } | null;
-        };
+        try {
+          return (await Promise.race([queryPromise, timeoutPromise])) as {
+            data: UserProfile | null;
+            error: { message?: string; code?: string } | null;
+          };
+        } finally {
+          if (timeoutId !== undefined) clearTimeout(timeoutId);
+        }
       };
 
       const task = (async (): Promise<UserProfile | null> => {
@@ -203,10 +208,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const epoch = authEpochRef.current;
       try {
         const sessionPromise = supabase.auth.getSession();
-        const timeoutPromise = new Promise<{ data: { session: null } }>((resolve) =>
-          setTimeout(() => resolve({ data: { session: null } }), 5000)
-        );
-        const { data: { session: currentSession } } = await Promise.race([sessionPromise, timeoutPromise]);
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<{ data: { session: null } }>((resolve) => {
+          timeoutId = setTimeout(() => resolve({ data: { session: null } }), 5000);
+        });
+        let currentSession: Session | null = null;
+        try {
+          ({ data: { session: currentSession } } = await Promise.race([sessionPromise, timeoutPromise]));
+        } finally {
+          if (timeoutId !== undefined) clearTimeout(timeoutId);
+        }
         if (!isMounted || epoch !== authEpochRef.current) return;
 
         setSession(currentSession);

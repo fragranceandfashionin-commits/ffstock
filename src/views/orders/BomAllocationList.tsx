@@ -5,6 +5,7 @@ import { Button, type SearchSelectOption } from '@/components/ui';
 import type { NavigationContext } from '@/components/AppShell';
 import type { View } from '@/lib/types';
 import type {
+  FinishingLotStatus,
   Item,
   MaterialAllocation,
   PrintingBottleEntry,
@@ -43,6 +44,10 @@ export type BomAllocationListProps = {
   canAllocateStockBom: boolean;
   canReverseAllocation: boolean;
   canAccessItems: boolean;
+  canSendCoating?: boolean;
+  canReceiveCoating?: boolean;
+  canAccessOutward?: boolean;
+  finishingLotsByAllocationId?: Map<string, FinishingLotStatus[]>;
   isArchived: boolean;
   duplicatingAllocId: string | null;
   onFieldChange: (
@@ -94,6 +99,10 @@ export const BomAllocationList = memo(function BomAllocationList({
   canAllocateStockBom,
   canReverseAllocation,
   canAccessItems,
+  canSendCoating = false,
+  canReceiveCoating = false,
+  canAccessOutward = false,
+  finishingLotsByAllocationId,
   isArchived,
   duplicatingAllocId,
   onFieldChange,
@@ -223,6 +232,16 @@ export const BomAllocationList = memo(function BomAllocationList({
               canAllocateStockBom={canAllocateStockBom}
               canReverseAllocation={canReverseAllocation}
               canAccessItems={canAccessItems}
+              canSendCoating={canSendCoating}
+              canReceiveCoating={canReceiveCoating}
+              canAccessOutward={canAccessOutward}
+              finishingLots={finishingLotsByAllocationId?.get(alloc.id)}
+              onOpenOutwardForCoating={
+                onViewChange
+                  ? ({ orderId, batchId, highlightStageName }) =>
+                      onViewChange('outward', { orderId, filterOrderId: orderId, batchId, highlightStageName })
+                  : undefined
+              }
               isArchived={isArchived}
               isDuplicating={duplicatingAllocId === alloc.id}
               onFieldChange={onFieldChange}
@@ -292,6 +311,16 @@ export const BomAllocationList = memo(function BomAllocationList({
               canAllocateStockBom={canAllocateStockBom}
               canReverseAllocation={canReverseAllocation}
               canAccessItems={canAccessItems}
+              canSendCoating={canSendCoating}
+              canReceiveCoating={canReceiveCoating}
+              canAccessOutward={canAccessOutward}
+              finishingLots={finishingLotsByAllocationId?.get(alloc.id)}
+              onOpenOutwardForCoating={
+                onViewChange
+                  ? ({ orderId, batchId, highlightStageName }) =>
+                      onViewChange('outward', { orderId, filterOrderId: orderId, batchId, highlightStageName })
+                  : undefined
+              }
               isArchived={isArchived}
               isDuplicating={duplicatingAllocId === alloc.id}
               onFieldChange={onFieldChange}

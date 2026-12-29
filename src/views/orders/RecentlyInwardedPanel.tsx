@@ -1,18 +1,24 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Download, ExternalLink, Package, RotateCcw } from 'lucide-react';
 import { Button, Card, EmptyState, SearchInput, inputClass } from '@/components/ui';
-import type { Client, MaterialAllocationWithVendorRelations } from '@/lib/types/database';
+import type {
+  Client,
+  FinishingLotStatus,
+  MaterialAllocationWithVendorRelations,
+} from '@/lib/types/database';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { downloadCSV, formatDate, getTodayDateString } from '@/lib/utils';
 import { sanitizeCsvCell } from '../follow-up/followUpUtils';
 import {
   formatPrintingSummary,
+  isCoatingComponent,
   isServiceComponent,
   matchesPrintingDetailsQuery,
 } from './orderBomUtils';
 
 export type RecentlyInwardedPanelProps = {
   items: MaterialAllocationWithVendorRelations[];
+  finishingLotsByAllocationId?: Map<string, FinishingLotStatus[]>;
   clients?: Client[];
   sourceFilter: 'all' | 'vendor' | 'stock';
   onSourceFilterChange: (next: 'all' | 'vendor' | 'stock') => void;
@@ -27,6 +33,7 @@ export type RecentlyInwardedPanelProps = {
 
 export function RecentlyInwardedPanel({
   items,
+  finishingLotsByAllocationId,
   clients = [],
   sourceFilter,
   onSourceFilterChange,
@@ -292,14 +299,26 @@ export function RecentlyInwardedPanel({
                       </div>
 
                       {canReverseAllocation && isOrderActive ? (
-                        <button
-                          type="button"
-                          onClick={() => onRevert(item)}
-                          className="min-h-[40px] px-3 rounded-lg border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-800 hover:bg-amber-100 inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          Undo
-                        </button>
+                        isCoatingComponent(item.component_name) &&
+                        (finishingLotsByAllocationId?.get(item.id)?.some((l) => l.qty_sent > 0) ?? false) ? (
+                          <button
+                            type="button"
+                            onClick={() => onFocusOrder(item.order_id)}
+                            className="min-h-[40px] px-3 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 inline-flex items-center gap-1.5 cursor-pointer"
+                            title="Revert individual coating events inside the order's Coating modal"
+                          >
+                            Manage Coating
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onRevert(item)}
+                            className="min-h-[40px] px-3 rounded-lg border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-800 hover:bg-amber-100 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            Undo
+                          </button>
+                        )
                       ) : (
                         <span className="text-[11px] text-slate-400">
                           {!isOrderActive ? 'Archived' : '—'}
@@ -427,14 +446,26 @@ export function RecentlyInwardedPanel({
                         </td>
                         <td className="py-2 px-3 text-center">
                           {canReverseAllocation && isOrderActive ? (
-                            <button
-                              type="button"
-                              onClick={() => onRevert(item)}
-                              className="text-xs font-semibold text-amber-700 hover:text-amber-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              Undo
-                            </button>
+                            isCoatingComponent(item.component_name) &&
+                            (finishingLotsByAllocationId?.get(item.id)?.some((l) => l.qty_sent > 0) ?? false) ? (
+                              <button
+                                type="button"
+                                onClick={() => onFocusOrder(item.order_id)}
+                                className="text-xs font-semibold text-indigo-700 hover:text-indigo-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                title="Revert individual coating events inside the order's Coating modal"
+                              >
+                                Manage Coating
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => onRevert(item)}
+                                className="text-xs font-semibold text-amber-700 hover:text-amber-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                Undo
+                              </button>
+                            )
                           ) : (
                             <span className="text-[11px] text-slate-400">
                               {!isOrderActive ? 'Archived' : '—'}

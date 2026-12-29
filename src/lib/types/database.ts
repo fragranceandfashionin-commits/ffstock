@@ -160,11 +160,95 @@ export type StageMovement = {
   box_qty_used?: number | null;
   coloring_vendor_id?: string | null;
   coloring_vendor_name?: string | null;
+  order_id?: string | null;
+  allocation_id?: string | null;
+  movement_source?: MovementSource;
   location: string | null;
   image_url: string | null;
   remarks: string | null;
   done_by: string | null;
   created_at: string;
+};
+
+export type MovementSource =
+  | 'manual'
+  | 'order_coating_send'
+  | 'outward_coating_send'
+  | 'order_coating_receive_print'
+  | 'outward_coating_forward'
+  | 'order_coating_scrap'
+  | 'order_coating_reversal';
+
+export type FinishingProcessType = 'coating' | 'printing';
+
+export type FinishingEventType =
+  | 'sent'
+  | 'received_stored'
+  | 'stored_forwarded'
+  | 'received_forwarded'
+  | 'scrapped'
+  | 'reversed';
+
+export type FinishingReceipt = {
+  id: string;
+  order_id: string;
+  allocation_id: string;
+  batch_id: string;
+  stage_id: string;
+  process_type: FinishingProcessType;
+  event_type: FinishingEventType;
+  qty: number;
+  color: string | null;
+  vendor_id: string | null;
+  vendor_name: string | null;
+  location: string | null;
+  stage_movement_id: string | null;
+  reversal_of_id: string | null;
+  remarks: string | null;
+  recorded_by: string | null;
+  recorded_on: string;
+  created_at: string;
+};
+
+export type StoredLocationEntry = {
+  location: string;
+  color: string | null;
+  vendor_name: string | null;
+  qty: number;
+};
+
+export type FinishingLotStatus = {
+  order_id: string;
+  allocation_id: string;
+  batch_id: string;
+  stage_id: string;
+  process_type: FinishingProcessType;
+  qty_sent: number;
+  qty_received_stored_gross: number;
+  qty_stored_forwarded: number;
+  qty_received_stored: number;
+  qty_received_forwarded: number;
+  qty_scrapped: number;
+  qty_at_vendor: number;
+  vendor_id: string | null;
+  vendor_name: string | null;
+  color: string | null;
+  stored_locations: StoredLocationEntry[];
+  order_no: string;
+  product_name: string;
+  client_name: string | null;
+  batch_no: string;
+  item_name: string | null;
+  last_event_on: string;
+  last_event_at: string;
+};
+
+export type LinkedOrderSummary = {
+  id: string;
+  order_no: string;
+  product_name: string;
+  status?: ProductionOrder['status'];
+  client?: Pick<Client, 'id' | 'name' | 'company_name'> | null;
 };
 
 export type Dispatch = {
@@ -191,6 +275,7 @@ export type BatchWithRelations = InwardBatch & {
   cap_item?: Item | null;
   atomizer_item?: Item | null;
   box_item?: Item | null;
+  order?: LinkedOrderSummary | null;
 };
 
 export type MovementWithRelations = StageMovement & {
@@ -200,6 +285,7 @@ export type MovementWithRelations = StageMovement & {
   atomizer_item?: Item | null;
   box_item?: Item | null;
   coloring_vendor?: Supplier | null;
+  order?: LinkedOrderSummary | null;
 };
 
 export type ComponentOrderUsage = {

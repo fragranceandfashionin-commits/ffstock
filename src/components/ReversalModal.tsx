@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle, ShieldAlert } from 'lucide-react';
 import { Modal, Field, inputClass, Button, ErrorBanner, QuantityInput } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import type { MovementWithRelations } from '@/lib/supabase';
-import { insertReversalMovement } from '@/lib/queries';
+import { insertReversalMovement, revertFinishingEvent } from '@/lib/queries';
 import { formatNumber, getErrorMessage } from '@/lib/utils';
 import { useAuth } from '@/lib/auth';
 
@@ -48,24 +48,37 @@ export function ReversalModal({
 
   if (!isOpen || !reversalTarget) return null;
 
+  const isSyncedFinishingMovement = Boolean(
+    reversalTarget.movement_source && reversalTarget.movement_source !== 'manual'
+  );
   const maxReversible = Math.min(reversalTarget.qty_moved, Math.max(0, availableInStage));
   const isFullyAvailable = availableInStage >= reversalTarget.qty_moved;
   const isPartiallyAvailable = availableInStage > 0 && availableInStage < reversalTarget.qty_moved;
   const isZeroAvailable = availableInStage <= 0;
+  const cannotSubmit = isSyncedFinishingMovement
+    ? !isFullyAvailable
+    : isZeroAvailable || maxReversible <= 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setReversalError(null);
 
-    if (role !== 'admin' && !canPerform('reverse_allocation')) {
+    const requiredAction = isSyncedFinishingMovement ? 'revert_finishing_event' : 'reverse_allocation';
+    if (role !== 'admin' && !canPerform(requiredAction)) {
       const roleLabel = roleDefinition?.name || role;
       setReversalError(`Your role (${roleLabel}) is not authorized to reverse stage movements.`);
       return;
     }
 
-    const qtyNum = Number(reversalQty);
+    const qtyNum = isSyncedFinishingMovement ? reversalTarget.qty_moved : Number(reversalQty);
     if (!Number.isInteger(qtyNum) || qtyNum <= 0) {
       setReversalError('Quantity must be a positive whole number.');
+      return;
+    }
+    if (isSyncedFinishingMovement && !isFullyAvailable) {
+      setReversalError(
+        `Cannot reverse synced coating movement: full ${formatNumber(reversalTarget.qty_moved)} ${unitLabel} must be available in ${reversalTarget.to_stage?.name ?? 'Stage'}.`
+      );
       return;
     }
     if (qtyNum > maxReversible) {
@@ -81,12 +94,20 @@ export function ReversalModal({
 
     setReversalSubmitting(true);
     try {
-      await insertReversalMovement(
-        reversalTarget,
-        reversalReason.trim(),
-        reversalDoneBy.trim() || undefined,
-        qtyNum
-      );
+      if (isSyncedFinishingMovement) {
+        await revertFinishingEvent({
+          stageMovementId: reversalTarget.id,
+          reason: reversalReason.trim(),
+          doneBy: reversalDoneBy.trim() || undefined,
+        });
+      } else {
+        await insertReversalMovement(
+          reversalTarget,
+          reversalReason.trim(),
+          reversalDoneBy.trim() || undefined,
+          qtyNum
+        );
+      }
 
       toast.success(
         `Ledger Reversal of ${formatNumber(qtyNum)} ${unitLabel} logged successfully.`,
@@ -199,21 +220,23 @@ export function ReversalModal({
           label="Quantity to Reverse"
           required
           hint={
-            maxReversible > 0
+            isSyncedFinishingMovement
+              ? `Synced coating movement — full-event reversal only (${formatNumber(reversalTarget.qty_moved)} ${unitLabel})`
+              : maxReversible > 0
               ? `Max currently reversible: ${formatNumber(maxReversible)} ${unitLabel}`
               : `No ${unitLabel} currently available in this stage`
           }
         >
           <div className="relative flex items-center gap-2">
             <QuantityInput
-              value={reversalQty}
+              value={isSyncedFinishingMovement ? String(reversalTarget.qty_moved) : reversalQty}
               onValueChange={setReversalQty}
               placeholder="Enter quantity"
               className={inputClass}
-              disabled={isZeroAvailable}
+              disabled={isZeroAvailable || isSyncedFinishingMovement}
               required
             />
-            {maxReversible > 0 && (
+            {!isSyncedFinishingMovement && maxReversible > 0 && (
               <button
                 type="button"
                 onClick={() => setReversalQty(String(maxReversible))}
@@ -259,7 +282,7 @@ export function ReversalModal({
             variant="primary"
             type="submit"
             loading={reversalSubmitting}
-            disabled={isZeroAvailable || maxReversible <= 0}
+            disabled={cannotSubmit}
             className="bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 cursor-pointer"
           >
             Confirm Ledger Reversal

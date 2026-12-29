@@ -2,7 +2,7 @@ import { supabase } from '../supabase';
 import { getErrorMessage } from '../utils';
 import { sortAllocations } from '@/views/orders/orderBomUtils';
 import { sortFollowUpSteps } from '@/views/follow-up/followUpUtils';
-import { sortBatchDetails } from '@/views/orders/orderContextualSections';
+import { sortBatchDetails } from '@/lib/orderSorting';
 import type {
   MaterialAllocation,
   OrderBatchDetail,
@@ -25,6 +25,7 @@ export type OrdersSchemaReadiness = {
   missingPrintingDetails: boolean;
   missingOrderDate: boolean;
   missingBatchDetails: boolean;
+  missingFinishingReceipts: boolean;
 };
 
 function isMissingColumnError(error: unknown, columnName: string): boolean {
@@ -53,10 +54,11 @@ function isMissingTableError(error: unknown, tableName: string): boolean {
  */
 export async function checkOrdersSchemaReadiness(): Promise<OrdersSchemaReadiness> {
   try {
-    const [printingRes, orderDateRes, batchRes] = await Promise.all([
+    const [printingRes, orderDateRes, batchRes, finishingRes] = await Promise.all([
       supabase.from('material_allocations').select('printing_details').limit(0),
       supabase.from('production_orders').select('order_date').limit(0),
       supabase.from('order_batch_details').select('id').limit(0),
+      supabase.from('finishing_receipts').select('id').limit(0),
     ]);
 
     return {
@@ -69,12 +71,16 @@ export async function checkOrdersSchemaReadiness(): Promise<OrdersSchemaReadines
       missingBatchDetails: Boolean(
         batchRes.error && isMissingTableError(batchRes.error, 'order_batch_details')
       ),
+      missingFinishingReceipts: Boolean(
+        finishingRes.error && isMissingTableError(finishingRes.error, 'finishing_receipts')
+      ),
     };
   } catch {
     return {
       missingPrintingDetails: false,
       missingOrderDate: false,
       missingBatchDetails: false,
+      missingFinishingReceipts: false,
     };
   }
 }
@@ -163,18 +169,6 @@ export async function fetchUnifiedOrders(
     return [];
   }
 
-function isMissingBatchDetailsTableError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const errObj = error as { code?: unknown; message?: unknown };
-  const code = typeof errObj.code === 'string' ? errObj.code : '';
-  const msg = typeof errObj.message === 'string' ? errObj.message : '';
-  return (
-    code === 'PGRST205' ||
-    code === '42P01' ||
-    msg.includes('order_batch_details') && (msg.includes('Could not find') || msg.includes('does not exist'))
-  );
-}
-
   // 4. Parallel chunked child fetching (<= 40 order IDs per call to stay safely under PostgREST 1,000-row cap)
   const orderIds = mergedOrders.map((o) => o.id);
   const allocsByOrder = new Map<string, MaterialAllocation[]>();
@@ -214,7 +208,7 @@ function isMissingBatchDetailsTableError(error: unknown): boolean {
       if (stepsRes.error) {
         throw new Error(getErrorMessage(stepsRes.error, 'Failed to load order follow-up steps'));
       }
-      if (batchRes.error && !isMissingBatchDetailsTableError(batchRes.error)) {
+      if (batchRes.error && !isMissingTableError(batchRes.error, 'order_batch_details')) {
         throw new Error(getErrorMessage(batchRes.error, 'Failed to load order batch details'));
       }
 

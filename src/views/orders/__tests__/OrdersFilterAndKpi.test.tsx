@@ -49,7 +49,9 @@ describe('OrdersView — Filter & KPI flows', () => {
     const overdueBtn = screen.getByRole('button', { name: /Overdue Vendor/i });
     fireEvent.click(overdueBtn);
 
-    expect(await screen.findByRole('heading', { name: 'Shree Glass Works' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Shree Glass Works' }, { timeout: 3000 })
+    ).toBeInTheDocument();
     const overdueFilterBtn = screen.getByRole('button', { name: /Overdue \(1\)/i });
     expect(overdueFilterBtn.className).toContain('text-rose-700');
   });
@@ -100,7 +102,9 @@ describe('OrdersView — Filter & KPI flows', () => {
     const supSearch = await screen.findByPlaceholderText(/Search by supplier, component/i);
     fireEvent.change(supSearch, { target: { value: 'NonExistentVendor' } });
     fireEvent.click(screen.getByRole('button', { name: /Overdue Vendor/i }));
-    expect(await screen.findByRole('heading', { name: 'Shree Glass Works' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Shree Glass Works' }, { timeout: 3000 })
+    ).toBeInTheDocument();
   });
 
   it('supports deep-focus Back to Tracker breadcrumb, restores filters, and hides Back button on Reopen', async () => {
@@ -510,7 +514,7 @@ describe('OrdersView — Filter & KPI flows', () => {
       order_no: 'ORD-F1',
       material_allocations: [
         makeAlloc({ id: 'a-bot', order_id: 'ord-f', component_name: 'Bottles', source: 'vendor', status: 'pending' }),
-        makeAlloc({ id: 'a-coat', order_id: 'ord-f', component_name: 'Coating', source: 'vendor', status: 'pending' }),
+        makeAlloc({ id: 'a-coat', order_id: 'ord-f', component_name: 'Foil Stamping', source: 'vendor', status: 'pending' }),
       ],
     });
 

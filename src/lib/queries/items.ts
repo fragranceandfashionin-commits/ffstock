@@ -15,17 +15,13 @@ export async function fetchItems(): Promise<Item[]> {
   }, CACHE_TTL.ITEMS);
 }
 
-/** Items with category = 'Cap' for component selection dropdowns (in-memory fast filter). */
-export async function fetchCaps(): Promise<Item[]> {
-  const all = await fetchItems().catch(() => []);
+export function filterCaps(all: Item[]): Item[] {
   return all.filter((i) =>
     (i.category ?? '').toLowerCase().includes('cap') || i.name.toLowerCase().includes('cap')
   );
 }
 
-/** Items with category = 'Atomizer' for component selection dropdowns (in-memory fast filter). */
-export async function fetchAtomizers(): Promise<Item[]> {
-  const all = await fetchItems().catch(() => []);
+export function filterAtomizers(all: Item[]): Item[] {
   return all.filter((i) =>
     (i.category ?? '').toLowerCase().includes('atomizer') ||
     i.name.toLowerCase().includes('atomizer') ||
@@ -34,9 +30,7 @@ export async function fetchAtomizers(): Promise<Item[]> {
   );
 }
 
-/** Items with category = 'Packaging' or box/carton for packaging selection dropdowns (in-memory fast filter). */
-export async function fetchBoxes(): Promise<Item[]> {
-  const all = await fetchItems().catch(() => []);
+export function filterBoxes(all: Item[]): Item[] {
   return all.filter((i) =>
     (i.category ?? '').toLowerCase().includes('pack') ||
     (i.category ?? '').toLowerCase().includes('box') ||
@@ -44,6 +38,21 @@ export async function fetchBoxes(): Promise<Item[]> {
     i.name.toLowerCase().includes('carton') ||
     i.name.toLowerCase().includes('mono')
   );
+}
+
+/** Items with category = 'Cap' for component selection dropdowns (in-memory fast filter). */
+export async function fetchCaps(): Promise<Item[]> {
+  return filterCaps(await fetchItems().catch(() => []));
+}
+
+/** Items with category = 'Atomizer' for component selection dropdowns (in-memory fast filter). */
+export async function fetchAtomizers(): Promise<Item[]> {
+  return filterAtomizers(await fetchItems().catch(() => []));
+}
+
+/** Items with category = 'Packaging' or box/carton for packaging selection dropdowns (in-memory fast filter). */
+export async function fetchBoxes(): Promise<Item[]> {
+  return filterBoxes(await fetchItems().catch(() => []));
 }
 
 export async function insertItem(payload: {

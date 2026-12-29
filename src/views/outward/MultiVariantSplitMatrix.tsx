@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Sparkles, Plus, Trash2, ArrowRight, AlertCircle } from 'lucide-react';
 import { Field, inputClass, Button, ErrorBanner, ColorSelect, PrintingSelect, Badge, QuantityInput } from '@/components/ui';
 import { ColoringVendorField } from '@/components/ColoringVendorField';
-import type { Item, Supplier, ComponentStockSummary } from '@/lib/supabase';
+import type { Item, Supplier, ComponentStockSummary, MaterialAllocation, StoredLocationEntry } from '@/lib/supabase';
 import type { VariantRow } from './types';
 import { formatNumber } from '@/lib/utils';
 
@@ -38,6 +38,8 @@ export type MultiVariantSplitMatrixProps = {
   onSubmit: () => void;
   submitting: boolean;
   formError: string | null;
+  pendingCoatingAllocs?: MaterialAllocation[];
+  storedRooms?: StoredLocationEntry[];
 };
 
 export function MultiVariantSplitMatrix({
@@ -70,6 +72,8 @@ export function MultiVariantSplitMatrix({
   onSubmit,
   submitting,
   formError,
+  pendingCoatingAllocs = [],
+  storedRooms = [],
 }: MultiVariantSplitMatrixProps) {
   const [defaultVendorId, setDefaultVendorId] = useState('');
   const [defaultVendorName, setDefaultVendorName] = useState('');
@@ -828,6 +832,55 @@ export function MultiVariantSplitMatrix({
           />
         </Field>
       </div>
+
+      {(isColoringStage && pendingCoatingAllocs.length > 1) || (isLeavingColoring && storedRooms.length > 0) ? (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2 text-xs">
+          <div className="font-bold text-indigo-950">Coating Sync per Variant Row</div>
+          <div className="space-y-1.5">
+            {variantRows.map((row, idx) => (
+              <div key={`coating-sync-${row.id}`} className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-slate-700 w-16 shrink-0">Row #{idx + 1}</span>
+                {isColoringStage && pendingCoatingAllocs.length > 1 && (
+                  <select
+                    className={`${inputClass} flex-1 min-w-[160px]`}
+                    value={row.allocation_id ?? ''}
+                    onChange={(e) =>
+                      setVariantRows((prev) =>
+                        prev.map((r) => (r.id === row.id ? { ...r, allocation_id: e.target.value } : r))
+                      )
+                    }
+                  >
+                    <option value="">Select Coating row…</option>
+                    {pendingCoatingAllocs.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.component_name}{a.description ? ` · ${a.description}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {isLeavingColoring && storedRooms.length > 0 && (
+                  <select
+                    className={`${inputClass} flex-1 min-w-[160px]`}
+                    value={row.source_location ?? ''}
+                    onChange={(e) =>
+                      setVariantRows((prev) =>
+                        prev.map((r) => (r.id === row.id ? { ...r, source_location: e.target.value } : r))
+                      )
+                    }
+                  >
+                    <option value="">Auto FIFO room</option>
+                    {storedRooms.map((rm) => (
+                      <option key={`${rm.location}:${rm.color ?? ''}`} value={rm.location}>
+                        {rm.location || 'Room'} ({formatNumber(rm.qty)})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {formError && <ErrorBanner message={formError} />}
 

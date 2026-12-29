@@ -21,9 +21,14 @@ export type PrintingTrackEntry = {
 };
 
 export function isServiceComponent(componentName: string): boolean {
-  return /(printing|coating|stamping|metalliz|emboss|coloring|frosting|lacquer|etching)/i.test(
+  return /(printing|coating|stamping|metalliz|emboss|colou?ring|frosting|lacquer|etching)/i.test(
     componentName || ''
   );
+}
+
+export function isCoatingComponent(componentName: string): boolean {
+  const name = componentName || '';
+  return /(coating|colou?ring)/i.test(name) && !/printing/i.test(name);
 }
 
 export function isPrintingComponent(componentName: string): boolean {

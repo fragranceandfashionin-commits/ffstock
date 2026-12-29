@@ -14,8 +14,9 @@ import {
 } from 'lucide-react';
 import { Card, Badge, ItemCategoryBadge, ColorBadge } from '@/components/ui';
 import { ItemGroupedPicker } from '@/components/ItemGroupedPicker';
-import type { BatchWithRelations, Item, Stage } from '@/lib/supabase';
+import type { BatchWithRelations, FinishingLotStatus, Item, Stage } from '@/lib/supabase';
 import type { ItemGroup, BatchStageDetail } from './types';
+import { buildItemGroups } from './itemGroups';
 import { formatNumber, formatDate } from '@/lib/utils';
 import { useState, useEffect, useMemo } from 'react';
 
@@ -41,6 +42,7 @@ export type ItemSelectorCardProps = {
   selectedItem?: Item | null;
   batchStageDetails?: BatchStageDetail[];
   stages?: Stage[] | null;
+  finishingLotsByBatchId?: Map<string, FinishingLotStatus[]>;
 };
 
 export function ItemSelectorCard({
@@ -63,6 +65,7 @@ export function ItemSelectorCard({
   selectedItem,
   batchStageDetails = [],
   stages,
+  finishingLotsByBatchId,
 }: ItemSelectorCardProps) {
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -89,29 +92,11 @@ export function ItemSelectorCard({
     setTimeout(() => setCopiedText(null), 1800);
   };
 
-  // Derive itemGroups if not provided
+  // Derive itemGroups if not explicitly provided (preserve empty filtered arrays)
   const derivedItemGroups = useMemo<ItemGroup[]>(() => {
-    if (itemGroups && itemGroups.length > 0) return itemGroups;
+    if (itemGroups) return itemGroups;
     if (!batches || batches.length === 0) return [];
-    const map = new Map<string, { item: Item; batches: BatchWithRelations[]; totalIntake: number }>();
-    for (const b of batches) {
-      if (!b.item) continue;
-      const itemId = b.item_id;
-      if (!map.has(itemId)) {
-        map.set(itemId, { item: b.item, batches: [], totalIntake: 0 });
-      }
-      const entry = map.get(itemId)!;
-      entry.batches.push(b);
-      entry.totalIntake += b.qty_received || 0;
-    }
-    return Array.from(map.entries()).map(([itemId, val]) => ({
-      item_id: itemId,
-      item: val.item,
-      batches: val.batches,
-      supplierNames: [],
-      locations: Array.from(new Set(val.batches.map((b) => b.location).filter(Boolean))),
-      totalIntake: val.totalIntake,
-    }));
+    return buildItemGroups(batches);
   }, [itemGroups, batches]);
 
   // Handle selection (delegates to onSelectItem if provided, or onBatchChange)
@@ -165,7 +150,7 @@ export function ItemSelectorCard({
             <Badge label="Required" variant="amber" size="sm" />
           </div>
           <span className="text-xs font-semibold text-slate-400">
-            {derivedItemGroups.length} items ({batches.length} batches) in factory
+            {derivedItemGroups.length} items ({derivedItemGroups.reduce((sum, g) => sum + g.batches.length, 0)} batches) in factory
           </span>
         </div>
 
@@ -191,6 +176,7 @@ export function ItemSelectorCard({
             isOpen={isSearchOpen}
             onClose={() => setIsSearchOpen(false)}
             stages={stages}
+            finishingLotsByBatchId={finishingLotsByBatchId}
           />
         )}
       </Card>
@@ -208,6 +194,7 @@ export function ItemSelectorCard({
           isOpen={isSearchOpen}
           onClose={() => setIsSearchOpen(false)}
           stages={stages}
+          finishingLotsByBatchId={finishingLotsByBatchId}
         />
       )}
 
@@ -254,6 +241,13 @@ export function ItemSelectorCard({
                 {selectedBatch?.brand_name && (
                   <span className="font-extrabold text-amber-200 bg-amber-950/80 border border-amber-500/50 px-2.5 py-0.5 rounded-lg text-xs shadow-2xs inline-flex items-center gap-1.5">
                     🏢 {selectedBatch.brand_name}
+                  </span>
+                )}
+
+                {selectedBatch?.order?.order_no && (
+                  <span className="font-bold text-indigo-100 bg-indigo-500/30 border border-indigo-300/40 px-2.5 py-0.5 rounded-lg text-xs inline-flex items-center gap-1">
+                    {selectedBatch.order.order_no} · {selectedBatch.order.product_name}
+                    {selectedBatch.order.client?.name ? ` (${selectedBatch.order.client.name})` : ''}
                   </span>
                 )}
 

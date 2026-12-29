@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import {
   ShieldCheck, Download, Printer, RefreshCw, Zap, Package, LayoutDashboard, Layers, ArrowLeftRight, Truck, MapPin, PackageCheck, Filter, Clock, RotateCcw, Calendar, ClipboardList, Users
 } from 'lucide-react';
@@ -6,7 +6,6 @@ import {
   Button, ErrorBanner, SearchInput, CardSkeleton, TableSkeleton, Modal
 } from '@/components/ui';
 import { useToast } from '@/components/Toast';
-import { DeliveryChallanModal } from '@/components/DeliveryChallanModal';
 import type {
   BatchWithRelations,
   MovementWithRelations,
@@ -32,16 +31,32 @@ import { TransitionsTab } from './dashboard/TransitionsTab';
 import { DispatchesTab } from './dashboard/DispatchesTab';
 import { LocationsTab } from './dashboard/LocationsTab';
 import { ComponentsTab } from './dashboard/ComponentsTab';
-import { QuickActionModal } from './dashboard/QuickActionModal';
-import { ReversalModal } from '@/components/ReversalModal';
-import { MilestoneDrilldownModal } from './dashboard/MilestoneDrilldownModal';
-import { ComponentDrilldownModal } from './dashboard/ComponentDrilldownModal';
-import { BatchInspectionModal } from './dashboard/BatchInspectionModal';
-import { AllocateModal } from './items/AllocateModal';
 import type { NavigationContext } from '@/components/AppShell';
 import { useDashboardData } from './dashboard/useDashboardData';
 import { useDashboardFilters } from './dashboard/useDashboardFilters';
 import { useAuth } from '@/lib/auth';
+
+const DeliveryChallanModal = lazy(() =>
+  import('@/components/DeliveryChallanModal').then((m) => ({ default: m.DeliveryChallanModal }))
+);
+const QuickActionModal = lazy(() =>
+  import('./dashboard/QuickActionModal').then((m) => ({ default: m.QuickActionModal }))
+);
+const ReversalModal = lazy(() =>
+  import('@/components/ReversalModal').then((m) => ({ default: m.ReversalModal }))
+);
+const MilestoneDrilldownModal = lazy(() =>
+  import('./dashboard/MilestoneDrilldownModal').then((m) => ({ default: m.MilestoneDrilldownModal }))
+);
+const ComponentDrilldownModal = lazy(() =>
+  import('./dashboard/ComponentDrilldownModal').then((m) => ({ default: m.ComponentDrilldownModal }))
+);
+const BatchInspectionModal = lazy(() =>
+  import('./dashboard/BatchInspectionModal').then((m) => ({ default: m.BatchInspectionModal }))
+);
+const AllocateModal = lazy(() =>
+  import('./items/AllocateModal').then((m) => ({ default: m.AllocateModal }))
+);
 
 export type DashboardViewProps = {
   onViewChange: (view: View, context?: NavigationContext) => void;
@@ -96,6 +111,7 @@ export function DashboardView({
     items,
     componentStocks,
     allocations,
+    finishingLotsByBatchId,
     vendorPortalMetrics,
     loading,
     error,
@@ -1165,6 +1181,7 @@ export function DashboardView({
       )}
 
       {/* ─── Modals ─── */}
+      <Suspense fallback={null}>
       {quickModalOpen && (
         <QuickActionModal
           isOpen={quickModalOpen}
@@ -1178,6 +1195,7 @@ export function DashboardView({
           boxes={boxes}
           suppliers={suppliers}
           calculations={calculations}
+          finishingLotsByBatchId={finishingLotsByBatchId}
           onSuccess={loadData}
           onNavigateToOutward={(bId) => onViewChange('outward', { batchId: bId })}
         />
@@ -1277,6 +1295,7 @@ export function DashboardView({
           dispatch={challanDispatch}
         />
       )}
+      </Suspense>
 
       {/* Universal Export Modal */}
       {exportModalOpen && calculations && (

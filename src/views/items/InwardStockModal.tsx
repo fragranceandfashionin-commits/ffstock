@@ -78,7 +78,22 @@ export function InwardStockModal({
   const [qtyReceived, setQtyReceived] = useState('');
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState('');
+  const imagePreviewRef = useRef('');
   const [imageUrl, setImageUrl] = useState('');
+
+  const updateImagePreview = (nextUrl: string) => {
+    imagePreviewRef.current = nextUrl;
+    setImagePreview(nextUrl);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (imagePreviewRef.current) {
+        URL.revokeObjectURL(imagePreviewRef.current);
+        imagePreviewRef.current = '';
+      }
+    };
+  }, []);
 
   // Optional BOM Component & Packaging Specs
   const [color, setColor] = useState('');
@@ -237,22 +252,26 @@ export function InwardStockModal({
   }, [isOpen, preselectedItemId]);
 
   const clearPhoto = () => {
-    if (imagePreview) URL.revokeObjectURL(imagePreview);
+    if (imagePreviewRef.current) {
+      URL.revokeObjectURL(imagePreviewRef.current);
+    }
     setImageFile(null);
-    setImagePreview('');
+    updateImagePreview('');
     setImageUrl('');
   };
 
   const handleFileSelect = (file: File | null) => {
-    if (imagePreview) URL.revokeObjectURL(imagePreview);
+    if (imagePreviewRef.current) {
+      URL.revokeObjectURL(imagePreviewRef.current);
+    }
     if (!file) {
       setImageFile(null);
-      setImagePreview('');
+      updateImagePreview('');
       setImageUrl('');
       return;
     }
     setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
+    updateImagePreview(URL.createObjectURL(file));
   };
 
   // Reset batch-specific fields to start a new batch cleanly

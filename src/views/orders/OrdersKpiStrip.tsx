@@ -17,6 +17,7 @@ export type OrdersKpiStripProps = {
   onToggleBlocked: () => void;
   onTogglePendingMaterials: () => void;
   onSelectOverdueVendor: () => void;
+  onPreloadOverdueVendor?: () => void;
 };
 
 export function OrdersKpiStrip({
@@ -32,6 +33,7 @@ export function OrdersKpiStrip({
   onToggleBlocked,
   onTogglePendingMaterials,
   onSelectOverdueVendor,
+  onPreloadOverdueVendor,
 }: OrdersKpiStripProps) {
   return (
     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2">
@@ -135,6 +137,8 @@ export function OrdersKpiStrip({
 
       <button
         type="button"
+        onMouseEnter={() => onPreloadOverdueVendor?.()}
+        onFocus={() => onPreloadOverdueVendor?.()}
         onClick={onSelectOverdueVendor}
         className={classNames(
           'col-span-2 md:col-span-1 text-left p-2 sm:px-3 sm:py-2 rounded-xl border bg-white shadow-2xs hover:border-rose-300 transition cursor-pointer flex items-center justify-between gap-2',

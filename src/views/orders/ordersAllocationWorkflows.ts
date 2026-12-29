@@ -2,7 +2,10 @@ import {
   batchMarkAllocationsReceived,
   batchRevertAllocationsToPending,
   markAllocationReceived,
+  receiveOrderCoating,
   revertAllocationToPending,
+  revertFinishingEvent,
+  sendOrderCoatingToColoring,
   setAllocationNotApplicable,
 } from '@/lib/queries';
 import type {
@@ -12,7 +15,7 @@ import type {
   UnifiedProductionOrder,
 } from '@/lib/types/database';
 import { getErrorMessage } from '@/lib/utils';
-import { isServiceComponent } from './orderBomUtils';
+import { isCoatingComponent, isServiceComponent } from './orderBomUtils';
 import type {
   AllocationDraftOverride,
   OrdersMutationRuntime,
@@ -26,8 +29,11 @@ function guardReceiveAccess(
   permissionMessage: string,
   archivedMessage: string
 ): boolean {
+  const isCoating = isCoatingComponent(alloc.component_name);
   const canReceiveThis =
-    runtime.canEditOrders() || (alloc.source === 'stock' && runtime.canAllocateStockBom());
+    runtime.canEditOrders() ||
+    (alloc.source === 'stock' && runtime.canAllocateStockBom()) ||
+    (isCoating && (runtime.canSendOrderCoating() || runtime.canReceiveOrderCoating()));
   if (!canReceiveThis) {
     runtime.toast.error(permissionMessage);
     return false;
@@ -100,9 +106,10 @@ function buildReceivedAllocationPatch(params: {
 function createUndoAction(
   runtime: OrdersMutationRuntime,
   mutationIds: Array<string | null | undefined>,
-  onUndo: () => Promise<void>
+  onUndo: () => Promise<void>,
+  isAllowed: () => boolean = () => runtime.canReverseAllocation()
 ) {
-  if (!runtime.canReverseAllocation()) return undefined;
+  if (!isAllowed()) return undefined;
   return {
     action: {
       label: 'UNDO',
@@ -350,6 +357,13 @@ export async function initiateAllocationReceiveWorkflow(
     : { ok: true, alloc };
   if (!ok) return;
 
+  // Coating rows ALWAYS route through the dedicated Coating Send/Receive modals
+  // before `if (!forceModal)` and the generic service fast-path.
+  if (isCoatingComponent(flushed.component_name)) {
+    setReceiveModalTarget(buildReceiveModalTarget(flushed, order, runtime));
+    return;
+  }
+
   if (!forceModal) {
     const isService = isServiceComponent(flushed.component_name);
     if (isService) {
@@ -585,6 +599,201 @@ export async function executeSetAllocationNotApplicableWorkflow(
   } catch (err) {
     runtime.toast.error(getErrorMessage(err, 'Failed to update component applicability'));
     return false;
+  } finally {
+    release();
+  }
+}
+
+export async function executeCoatingSendWorkflow(
+  runtime: OrdersMutationRuntime,
+  payload: {
+    allocationId: string;
+    batchId: string;
+    qty: number;
+    vendorId: string | null;
+    vendorName: string | null;
+    color: string | null;
+    remarks: string | null;
+    doneBy: string | null;
+    sentOn: string;
+  },
+  orderId?: string | null,
+  onAfterUndo?: () => Promise<void>
+): Promise<boolean> {
+  if (!runtime.canSendOrderCoating()) {
+    runtime.toast.error('Permission denied: You do not have permission to send bottles to Coloring.');
+    return false;
+  }
+  const release = runtime.beginMutation([payload.allocationId, orderId]);
+  try {
+    if (runtime.isOffline()) {
+      throw new Error('Workstation is offline. Reconnect before sending bottles to Coloring.');
+    }
+    const res = await sendOrderCoatingToColoring(payload);
+    if (!runtime.isMounted()) return false;
+    runtime.markLocalIds([payload.allocationId, orderId]);
+    runtime.patchAllocation(
+      payload.allocationId,
+      {
+        ...(payload.vendorId ? { vendor_id: payload.vendorId } : {}),
+        ...(res.updated_at !== undefined ? { updated_at: res.updated_at } : {}),
+      },
+      (res.order_status as UnifiedProductionOrder['status']) || undefined
+    );
+    const undoAction = createUndoAction(
+      runtime,
+      [payload.allocationId, orderId],
+      async () => {
+        try {
+          const revRes = await revertFinishingEvent({
+            receiptId: res.receipt_id,
+            reason: 'Undo Send to Coloring',
+            doneBy: payload.doneBy,
+          });
+          if (runtime.isMounted()) {
+            runtime.patchAllocation(
+              payload.allocationId,
+              {
+                status: revRes.status ?? 'pending',
+                ...(revRes.status === 'received' ? {} : { received_at: null }),
+                ...(revRes.total_good_received !== undefined
+                  ? { qty_received: revRes.total_good_received && revRes.total_good_received > 0 ? revRes.total_good_received : null }
+                  : {}),
+                ...(revRes.updated_at ? { updated_at: revRes.updated_at } : {}),
+              },
+              (revRes.order_status as UnifiedProductionOrder['status']) || undefined
+            );
+            await onAfterUndo?.();
+          }
+          runtime.toast.info('Reverted Send to Coloring back to Raw Stock.');
+        } catch (revErr) {
+          runtime.toast.error(getErrorMessage(revErr, 'Failed to undo Send to Coloring'));
+        }
+      },
+      () => runtime.canRevertFinishingEvent()
+    );
+    runtime.toast.success(
+      `Sent ${res.qty_sent.toLocaleString()} pcs to Coloring (${res.location}).`,
+      undoAction
+    );
+    return true;
+  } catch (err) {
+    runtime.toast.error(getErrorMessage(err, 'Failed to send bottles to Coloring'));
+    throw err;
+  } finally {
+    release();
+  }
+}
+
+export async function executeCoatingReceiveWorkflow(
+  runtime: OrdersMutationRuntime,
+  payload: {
+    allocationId: string;
+    batchId: string;
+    qtyGood: number;
+    destination: 'stored' | 'printing';
+    location: string | null;
+    color: string | null;
+    qtyScrap: number;
+    scrapReason: string | null;
+    remarks: string | null;
+    receivedOn: string;
+    doneBy: string | null;
+    closeAllocation: boolean;
+  },
+  orderId?: string | null
+): Promise<boolean> {
+  if (!runtime.canReceiveOrderCoating()) {
+    runtime.toast.error('Permission denied: You do not have permission to receive coated bottles.');
+    return false;
+  }
+  const release = runtime.beginMutation([payload.allocationId, orderId]);
+  try {
+    if (runtime.isOffline()) {
+      throw new Error('Workstation is offline. Reconnect before receiving coated bottles.');
+    }
+    const res = await receiveOrderCoating(payload);
+    if (!runtime.isMounted()) return false;
+    runtime.markLocalIds([payload.allocationId, orderId]);
+    runtime.patchAllocation(
+      payload.allocationId,
+      {
+        status: res.status,
+        ...(res.status === 'received' ? { received_at: new Date().toISOString() } : { received_at: null }),
+        ...(res.total_good_received !== undefined
+          ? { qty_received: res.total_good_received > 0 ? res.total_good_received : null }
+          : {}),
+        ...(res.status === 'received' && res.location ? { location: res.location } : {}),
+        ...(res.updated_at !== undefined ? { updated_at: res.updated_at } : {}),
+      },
+      (res.order_status as UnifiedProductionOrder['status']) || undefined
+    );
+    const destText =
+      payload.qtyGood > 0
+        ? payload.destination === 'stored'
+          ? `stored ${payload.qtyGood.toLocaleString()} pcs in ${payload.location || 'Room'}`
+          : `forwarded ${payload.qtyGood.toLocaleString()} pcs to Printing`
+        : '';
+    const scrapText = payload.qtyScrap > 0 ? `scrapped ${payload.qtyScrap.toLocaleString()} pcs` : '';
+    const summary = [destText, scrapText].filter(Boolean).join(' & ');
+    runtime.toast.success(`Coating receipt saved: ${summary}.`);
+    return true;
+  } catch (err) {
+    runtime.toast.error(getErrorMessage(err, 'Failed to save coating receipt'));
+    throw err;
+  } finally {
+    release();
+  }
+}
+
+export async function executeFinishingRevertWorkflow(
+  runtime: OrdersMutationRuntime,
+  payload: {
+    receiptId?: string | null;
+    stageMovementId?: string | null;
+    reason?: string | null;
+    doneBy?: string | null;
+  },
+  allocationId?: string | null,
+  orderId?: string | null
+): Promise<boolean> {
+  if (!runtime.canRevertFinishingEvent()) {
+    runtime.toast.error('Permission denied: Only admin or stock_manager can revert coating events.');
+    return false;
+  }
+  const release = runtime.beginMutation([allocationId, orderId]);
+  try {
+    if (runtime.isOffline()) {
+      throw new Error('Workstation is offline. Reconnect before reverting coating events.');
+    }
+    const res = await revertFinishingEvent(payload);
+    if (!runtime.isMounted()) return false;
+    runtime.markLocalIds([allocationId, orderId]);
+    if (allocationId) {
+      const nextStatus = res.status ?? 'pending';
+      runtime.patchAllocation(
+        allocationId,
+        {
+          status: nextStatus,
+          ...(nextStatus === 'received' ? {} : { received_at: null }),
+          ...(res.total_good_received !== undefined
+            ? {
+                qty_received:
+                  res.total_good_received && res.total_good_received > 0
+                    ? res.total_good_received
+                    : null,
+              }
+            : { qty_received: null }),
+          ...(res.updated_at ? { updated_at: res.updated_at } : {}),
+        },
+        (res.order_status as UnifiedProductionOrder['status']) || undefined
+      );
+    }
+    runtime.toast.info('Coating ledger event reversed cleanly.');
+    return true;
+  } catch (err) {
+    runtime.toast.error(getErrorMessage(err, 'Failed to revert coating event'));
+    throw err;
   } finally {
     release();
   }

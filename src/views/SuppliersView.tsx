@@ -289,7 +289,12 @@ export function SuppliersView({ initialSupplierId }: SuppliersViewProps = {}) {
     setDeleting(true);
     try {
       const { error: deleteErr } = await supabase.from('suppliers').delete().eq('id', deleteModalSupplier.id);
-      if (deleteErr) throw deleteErr;
+      if (deleteErr) {
+        if ((deleteErr as { code?: string }).code === '23503') {
+          throw new Error('Cannot delete supplier referenced in coating ledger history.');
+        }
+        throw deleteErr;
+      }
       toast.success(`Supplier "${deleteModalSupplier.name}" deleted.`, 'Supplier Removed');
       setDeleteModalSupplier(null);
       await load(true);

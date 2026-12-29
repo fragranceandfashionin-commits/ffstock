@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.e2e.json",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "check": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "check:budget": "node scripts/check-bundle-budget.mjs",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build && npm run check:budget",
     "backup": "node scripts/backup.js",
     "prepare": "node -e \"const fs=require('fs'),cp=require('child_process');if(fs.existsSync('.git')){try{cp.execSync('git config core.hooksPath .githooks',{stdio:'ignore'})}catch{}}\""
   },

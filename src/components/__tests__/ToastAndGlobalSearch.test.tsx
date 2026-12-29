@@ -21,9 +21,12 @@ vi.mock('@/lib/auth', () => ({
   }),
 }));
 
-vi.mock('@/lib/queries', () => ({
+vi.mock('@/lib/queries/search', () => ({
   fetchGlobalSearchSuggestions: (...args: unknown[]) => suggestionsMock(...args),
   fetchGlobalSearchResults: (...args: unknown[]) => resultsMock(...args),
+}));
+
+vi.mock('@/lib/queries', () => ({
   fetchBatches: (...args: unknown[]) => legacyFetchMock('batches', ...args),
   fetchItems: (...args: unknown[]) => legacyFetchMock('items', ...args),
   fetchSuppliers: (...args: unknown[]) => legacyFetchMock('suppliers', ...args),

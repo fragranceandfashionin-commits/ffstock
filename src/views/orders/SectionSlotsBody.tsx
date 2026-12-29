@@ -4,6 +4,7 @@ import { Button, type SearchSelectOption } from '@/components/ui';
 import type { NavigationContext } from '@/components/AppShell';
 import type { View } from '@/lib/types';
 import type {
+  FinishingLotStatus,
   FollowUpStatus,
   Item,
   MaterialAllocation,
@@ -33,6 +34,10 @@ export type SectionSlotsBodyProps = {
   canAllocateStockBom: boolean;
   canReverseAllocation: boolean;
   canAccessItems: boolean;
+  canSendCoating?: boolean;
+  canReceiveCoating?: boolean;
+  canAccessOutward?: boolean;
+  finishingLotsByAllocationId?: Map<string, FinishingLotStatus[]>;
   isOrderReadOnly: boolean;
   isFollowUpReadOnly: boolean;
   isArchived: boolean;
@@ -110,6 +115,10 @@ export const SectionSlotsBody = memo(function SectionSlotsBody({
   canAllocateStockBom,
   canReverseAllocation,
   canAccessItems,
+  canSendCoating = false,
+  canReceiveCoating = false,
+  canAccessOutward = false,
+  finishingLotsByAllocationId,
   isOrderReadOnly,
   isFollowUpReadOnly,
   isArchived,
@@ -231,6 +240,10 @@ export const SectionSlotsBody = memo(function SectionSlotsBody({
               canAllocateStockBom={canAllocateStockBom}
               canReverseAllocation={canReverseAllocation}
               canAccessItems={canAccessItems}
+              canSendCoating={canSendCoating}
+              canReceiveCoating={canReceiveCoating}
+              canAccessOutward={canAccessOutward}
+              finishingLotsByAllocationId={finishingLotsByAllocationId}
               isArchived={isArchived}
               duplicatingAllocId={duplicatingAllocId}
               onFieldChange={onAllocationFieldChange}

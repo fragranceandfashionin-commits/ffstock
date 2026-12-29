@@ -25,6 +25,7 @@ import type { NavigationContext } from '@/components/AppShell';
 import type { View } from '@/lib/types';
 import type {
   Client,
+  FinishingLotStatus,
   FollowUpStatus,
   Item,
   MaterialAllocation,
@@ -36,7 +37,13 @@ import type {
 } from '@/lib/types/database';
 import { classNames, formatDate, getTodayDateString } from '@/lib/utils';
 import { useMediaQuery } from '@/lib/useMediaQuery';
-import { formatPrintingSummary, isServiceComponent, type PrintingTrackEntry } from './orderBomUtils';
+import { CoatingStatusBadge } from './CoatingStatusBadge';
+import {
+  formatPrintingSummary,
+  isCoatingComponent,
+  isServiceComponent,
+  type PrintingTrackEntry,
+} from './orderBomUtils';
 import { NotApplicableButton } from './NotApplicableButton';
 import { SectionSlotsBody } from './SectionSlotsBody';
 import {
@@ -57,6 +64,9 @@ export type ComponentTrackerPanelProps = {
   canEditFollowUps: boolean;
   canAllocateStockBom: boolean;
   canReverseAllocation: boolean;
+  canSendCoating?: boolean;
+  canReceiveCoating?: boolean;
+  finishingLotsByAllocationId?: Map<string, FinishingLotStatus[]>;
   canAccessView: (view: View) => boolean;
   duplicatingAllocId: string | null;
   missingStickerStagesInDb?: boolean;
@@ -154,6 +164,9 @@ export function ComponentTrackerPanel({
   canEditFollowUps,
   canAllocateStockBom,
   canReverseAllocation,
+  canSendCoating = false,
+  canReceiveCoating = false,
+  finishingLotsByAllocationId,
   canAccessView,
   duplicatingAllocId,
   missingStickerStagesInDb = false,
@@ -615,6 +628,19 @@ export function ComponentTrackerPanel({
                       {section.allocations.map((alloc) => {
                         const isReceived = alloc.status === 'received';
                         const isService = isServiceComponent(alloc.component_name);
+                        const isCoating = isCoatingComponent(alloc.component_name);
+                        const coatingLots = isCoating
+                          ? finishingLotsByAllocationId?.get(alloc.id)
+                          : undefined;
+                        const hasAtVendor = Boolean(
+                          coatingLots?.some((l) => l.qty_at_vendor > 0)
+                        );
+                        const hasCoatingHistory = Boolean(
+                          coatingLots?.some((l) => l.qty_sent > 0)
+                        );
+                        const canActCoating =
+                          isCoating &&
+                          (hasAtVendor ? canReceiveCoating : canSendCoating);
                         return (
                           <div
                             key={alloc.id}
@@ -626,7 +652,31 @@ export function ComponentTrackerPanel({
                                 <span className="text-slate-500 ml-1">• {alloc.description}</span>
                               )}
                             </div>
-                            {isReceived ? (
+                            {isCoating ? (
+                              <div className="inline-flex flex-wrap items-center gap-1">
+                                <CoatingStatusBadge alloc={alloc} lots={coatingLots} compact />
+                                {canActCoating && (!isReceived || hasAtVendor) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onInitiateReceive(alloc, order)}
+                                    className={`rounded-md text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer min-h-[40px] ${
+                                      hasAtVendor
+                                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                                        : 'bg-amber-600 hover:bg-amber-700'
+                                    }`}
+                                  >
+                                    {hasAtVendor ? 'Receive Coated' : 'Send to Coloring'}
+                                  </button>
+                                )}
+                                {canEditOrders && !hasCoatingHistory && onMarkNotApplicable && (
+                                  <NotApplicableButton
+                                    componentName={alloc.component_name}
+                                    size="touch"
+                                    onTrigger={() => onMarkNotApplicable(alloc, order)}
+                                  />
+                                )}
+                              </div>
+                            ) : isReceived ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                                 <CheckCircle2 className="h-3 w-3" />
                                 {isService ? 'Done' : alloc.inward_batch?.batch_no || 'Received'}
@@ -869,7 +919,45 @@ export function ComponentTrackerPanel({
                                   </div>
                                 </div>
 
-                                {isReceived ? (
+                                {isCoatingComponent(alloc.component_name) ? (
+                                  <div className="inline-flex flex-wrap items-center gap-1 shrink-0">
+                                    <CoatingStatusBadge
+                                      alloc={alloc}
+                                      lots={finishingLotsByAllocationId?.get(alloc.id)}
+                                      compact
+                                    />
+                                    {(() => {
+                                      const lots = finishingLotsByAllocationId?.get(alloc.id);
+                                      const hasAtVendor = Boolean(lots?.some((l) => l.qty_at_vendor > 0));
+                                      const hasHist = Boolean(lots?.some((l) => l.qty_sent > 0));
+                                      const canAct = hasAtVendor ? canReceiveCoating : canSendCoating;
+                                      return (
+                                        <>
+                                          {canAct && (!isReceived || hasAtVendor) && (
+                                            <button
+                                              type="button"
+                                              onClick={() => onInitiateReceive(alloc, order)}
+                                              className={`rounded-md text-white px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                                                hasAtVendor
+                                                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                                                  : 'bg-amber-600 hover:bg-amber-700'
+                                              }`}
+                                            >
+                                              {hasAtVendor ? 'Receive Coated' : 'Send to Coloring'}
+                                            </button>
+                                          )}
+                                          {canEditOrders && !hasHist && onMarkNotApplicable && (
+                                            <NotApplicableButton
+                                              componentName={alloc.component_name}
+                                              size="xs"
+                                              onTrigger={() => onMarkNotApplicable(alloc, order)}
+                                            />
+                                          )}
+                                        </>
+                                      );
+                                    })()}
+                                  </div>
+                                ) : isReceived ? (
                                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700 shrink-0">
                                     <CheckCircle2 className="h-3 w-3" />
                                     {isService
@@ -1105,6 +1193,10 @@ export function ComponentTrackerPanel({
                     canEditFollowUps={canEditFollowUps}
                     canAllocateStockBom={canAllocateStockBom}
                     canReverseAllocation={canReverseAllocation}
+                    canSendCoating={canSendCoating}
+                    canReceiveCoating={canReceiveCoating}
+                    canAccessOutward={canAccessView('outward')}
+                    finishingLotsByAllocationId={finishingLotsByAllocationId}
                     canAccessItems={canAccessView('items')}
                     isOrderReadOnly={isOrderReadOnly}
                     isFollowUpReadOnly={isFollowUpReadOnly}

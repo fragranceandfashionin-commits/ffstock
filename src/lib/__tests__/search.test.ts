@@ -198,7 +198,7 @@ describe('Search Engine - Algorithms & Unit Tests', () => {
       },
     ];
 
-    const indexes = mockGroups.map(buildItemGroupIndex);
+    const indexes = mockGroups.map((g) => buildItemGroupIndex(g));
 
     it('Scenario 1: Spacing & Unit Glues - "100ml" matches "100 ml Jeans perfume bottle plain"', () => {
       const results = searchAndScoreItemGroups(indexes, '100ml');

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import type { ReactNode } from 'react';
 import {
   LayoutDashboard,
@@ -20,10 +20,15 @@ import type { View } from '@/lib/types';
 import { classNames } from '@/lib/utils';
 import { ToastProvider } from '@/components/Toast';
 import { Button } from '@/components/ui';
-import { GlobalSearchModal } from '@/components/GlobalSearchModal';
-import { LoginView } from '@/views/LoginView';
 import { useAuth } from '@/lib/auth';
 import type { BatchWithRelations, Dispatch } from '@/lib/supabase';
+
+const GlobalSearchModal = lazy(() =>
+  import('@/components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
+);
+const LoginView = lazy(() =>
+  import('@/views/LoginView').then((m) => ({ default: m.LoginView }))
+);
 
 type NavItem = { id: View; label: string; icon: typeof LayoutDashboard; shortLabel?: string };
 
@@ -49,6 +54,8 @@ export type NavigationContext = {
   activeTab?: 'catalogue' | 'batches';
   orderId?: string;
   clientId?: string;
+  highlightStageName?: string;
+  filterOrderId?: string;
   ordersMode?: 'orders' | 'by-component' | 'supplier-pending' | 'recent-inward';
 };
 
@@ -251,11 +258,15 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
         </header>
 
         {/* Global Search Modal */}
-        <GlobalSearchModal
-          isOpen={searchOpen}
-          onClose={() => setSearchOpen(false)}
-          onNavigate={handleSearchNavigate}
-        />
+        {searchOpen && (
+          <Suspense fallback={null}>
+            <GlobalSearchModal
+              isOpen={searchOpen}
+              onClose={() => setSearchOpen(false)}
+              onNavigate={handleSearchNavigate}
+            />
+          </Suspense>
+        )}
 
         {/* Mobile Slide-out Drawer (Categorized into Production & CRM vs Factory & Inventory) */}
         {mobileOpen && (
@@ -407,10 +418,14 @@ export function AppShell({ view, onViewChange, children }: AppShellProps) {
         </footer>
 
         {/* Workstation & Shift Login Modal */}
-        <LoginView
-          isOpen={loginOpen}
-          onClose={() => setLoginOpen(false)}
-        />
+        {loginOpen && (
+          <Suspense fallback={null}>
+            <LoginView
+              isOpen={loginOpen}
+              onClose={() => setLoginOpen(false)}
+            />
+          </Suspense>
+        )}
       </div>
     </ToastProvider>
   );
