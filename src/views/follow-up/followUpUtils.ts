@@ -3,6 +3,10 @@ import type {
   OrderFollowUpStep,
   ProductionOrderWithFollowUp,
 } from '@/lib/types/database';
+import {
+  resolveStepNotApplicableComponent,
+  type StepApplicableAllocation,
+} from '../orders/orderBomUtils';
 
 export const CANONICAL_FOLLOW_UP_PHASES = [
   'Order Confirmation',
@@ -21,6 +25,7 @@ export type OrderFollowUpStats = {
   yesCount: number;
   noCount: number;
   pendingCount: number;
+  notApplicableCount: number;
   totalSteps: number;
   completionPct: number;
   orderConfirmedStatus: FollowUpStatus;
@@ -142,16 +147,26 @@ export function groupStepsByPhase(steps?: OrderFollowUpStep[] | null): FollowUpP
   return result;
 }
 
-export function computeOrderFollowUpStats(steps?: OrderFollowUpStep[] | null): OrderFollowUpStats {
+export function computeOrderFollowUpStats(
+  steps?: OrderFollowUpStep[] | null,
+  allocations?: ReadonlyArray<StepApplicableAllocation> | null
+): OrderFollowUpStats {
   const list = (steps ?? []).filter((s) => isActiveCanonicalStepKey(s.step_key));
-  const totalSteps = list.length;
 
+  let totalSteps = 0;
   let yesCount = 0;
   let noCount = 0;
   let pendingCount = 0;
+  let notApplicableCount = 0;
   let orderConfirmedStatus: FollowUpStatus = 'pending';
 
   for (const step of list) {
+    if (resolveStepNotApplicableComponent(step.step_key, allocations)) {
+      notApplicableCount += 1;
+      continue;
+    }
+
+    totalSteps += 1;
     if (step.status === 'yes') yesCount += 1;
     else if (step.status === 'no') noCount += 1;
     else pendingCount += 1;
@@ -167,6 +182,7 @@ export function computeOrderFollowUpStats(steps?: OrderFollowUpStep[] | null): O
     yesCount,
     noCount,
     pendingCount,
+    notApplicableCount,
     totalSteps,
     completionPct,
     orderConfirmedStatus,
@@ -251,9 +267,14 @@ export function filterFollowUpOrders(
   });
 }
 
-export function buildWhatsAppFollowUpMessage(order: ProductionOrderWithFollowUp): string {
+export function buildWhatsAppFollowUpMessage(
+  order: ProductionOrderWithFollowUp & {
+    material_allocations?: ReadonlyArray<StepApplicableAllocation> | null;
+  }
+): string {
   const steps = sortFollowUpSteps(order.follow_up_steps);
-  const stats = computeOrderFollowUpStats(steps);
+  const allocations = order.material_allocations;
+  const stats = computeOrderFollowUpStats(steps, allocations);
   const clientName = order.client?.name?.trim() || 'Partner';
   const companySuffix = order.client?.company_name?.trim()
     ? ` (${order.client.company_name.trim()})`
@@ -267,8 +288,11 @@ export function buildWhatsAppFollowUpMessage(order: ProductionOrderWithFollowUp)
     `Progress: ${stats.yesCount}/${stats.totalSteps} steps completed`,
   ];
 
-  const blockedSteps = steps.filter((s) => s.status === 'no');
-  const pendingSteps = steps.filter((s) => s.status === 'pending');
+  const applicableSteps = steps.filter(
+    (s) => !resolveStepNotApplicableComponent(s.step_key, allocations)
+  );
+  const blockedSteps = applicableSteps.filter((s) => s.status === 'no');
+  const pendingSteps = applicableSteps.filter((s) => s.status === 'pending');
 
   if (blockedSteps.length > 0) {
     lines.push('');
@@ -288,9 +312,9 @@ export function buildWhatsAppFollowUpMessage(order: ProductionOrderWithFollowUp)
     }
   }
 
-  if (blockedSteps.length === 0 && pendingSteps.length === 0 && steps.length > 0) {
+  if (blockedSteps.length === 0 && pendingSteps.length === 0 && stats.totalSteps > 0) {
     lines.push('');
-    lines.push(`All ${steps.length} follow-up milestones are marked Yes and ready.`);
+    lines.push(`All ${stats.totalSteps} follow-up milestones are marked Yes and ready.`);
   }
 
   return lines.join('\n');

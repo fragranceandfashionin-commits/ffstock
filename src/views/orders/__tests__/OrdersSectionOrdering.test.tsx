@@ -1121,5 +1121,57 @@ describe('OrdersView — Section Ordering & Order Modals', () => {
     unmount();
     expect(hookVal.handleAllocationFieldChange).not.toHaveBeenCalled();
   });
+
+  it('shows N/A on derived-N/A follow-up rows, excludes them from Steps X/Y and Action Needed Only, and suppresses Complete Order warnings', async () => {
+    const order = makeOrder({
+      material_allocations: [
+        makeAlloc({ id: 'a-bot', component_name: 'Bottles', sort_order: 1, status: 'received' }),
+        makeAlloc({ id: 'a-coat', component_name: 'Coating', sort_order: 7, status: 'not_applicable' }),
+      ],
+      follow_up_steps: [
+        {
+          ...makeStep('yes'),
+          id: 's-1',
+          step_key: 'order_confirmed',
+          label: 'Order Confirmed',
+          group_name: 'Order Confirmation',
+          sort_order: 1,
+          party_type: 'client',
+        },
+        {
+          ...makeStep('no'),
+          id: 's-5',
+          step_key: 'bottle_colour_approval',
+          label: 'Bottle Colour Approval',
+          group_name: 'Bottles & Bottle Finish',
+          sort_order: 5,
+          party_type: 'client',
+        },
+      ],
+    });
+
+    const hookVal = buildHookValue([order]);
+    useUnifiedOrdersDataMock.mockReturnValue(hookVal);
+
+    render(<OrdersView />);
+
+    // Only order_confirmed is applicable -> Steps 1/1
+    expect(await screen.findByText('Steps 1/1')).toBeInTheDocument();
+    expect(screen.getByText('Steps N/A')).toBeInTheDocument();
+    expect(screen.getByLabelText('Bottle Colour Approval status: Not Applicable (Coating)')).toBeInTheDocument();
+
+    // Action Needed Only hides derived-N/A step row
+    fireEvent.click(screen.getByRole('button', { name: /Action Needed Only/i }));
+    expect(
+      screen.queryByLabelText('Bottle Colour Approval status: Not Applicable (Coating)')
+    ).not.toBeInTheDocument();
+
+    // Complete Order modal reports everything complete with no warning about N/A step
+    fireEvent.click(screen.getByRole('button', { name: /Complete Order/i }));
+    const confirmDialog = await screen.findByRole('dialog');
+    expect(
+      within(confirmDialog).getByText(/All materials and follow-up steps are complete!/i)
+    ).toBeInTheDocument();
+  });
 });
 

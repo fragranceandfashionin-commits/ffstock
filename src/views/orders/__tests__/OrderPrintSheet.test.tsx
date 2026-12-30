@@ -346,4 +346,38 @@ describe('OrderPrintSheet', () => {
     expect(screen.queryByText('Cap')).not.toBeInTheDocument();
     expect(screen.getByText('Bottles')).toBeInTheDocument();
   });
+
+  it('prints N/A for derived-N/A follow-up steps in both combined and follow_up modes', () => {
+    const order = makeOrder();
+    order.material_allocations = order.material_allocations.map((a) =>
+      a.component_name === 'Box' ? { ...a, status: 'not_applicable' as const } : a
+    );
+    order.follow_up_steps = order.follow_up_steps.map((s) =>
+      s.step_key === 'box_keyline_received' ? { ...s, status: 'no' as const } : s
+    );
+
+    const { rerender } = render(
+      <OrderPrintSheet
+        printJob={{ mode: 'combined', order }}
+        suppliers={SUPPLIERS}
+        items={ITEMS}
+      />
+    );
+
+    const combinedBoxRow = screen.getByText('Box Keyline Received').closest('div')!.parentElement!;
+    expect(within(combinedBoxRow).getByText('N/A')).toBeInTheDocument();
+    expect(within(combinedBoxRow).queryByText('NO')).not.toBeInTheDocument();
+
+    rerender(
+      <OrderPrintSheet
+        printJob={{ mode: 'follow_up', order }}
+        suppliers={SUPPLIERS}
+        items={ITEMS}
+      />
+    );
+
+    const followUpBoxRow = screen.getByText('Box Keyline Received').closest('tr')!;
+    expect(within(followUpBoxRow).getByText('N/A')).toBeInTheDocument();
+    expect(within(followUpBoxRow).queryByText('NO')).not.toBeInTheDocument();
+  });
 });

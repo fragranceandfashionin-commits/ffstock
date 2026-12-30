@@ -6,10 +6,13 @@ import {
   getSpecPlaceholderForComponent,
   isAllocationApplicable,
   isAllocationDeletable,
+  isBoxComponent,
   isPrintingComponent,
+  isStickerComponent,
   mapFailedBatchOrderLines,
   matchesPrintingDetailsQuery,
   normalizePrintingDetails,
+  resolveStepNotApplicableComponent,
   sumPrintingDetailsQty,
   validateAndBuildBatchOrderPayloads,
   type BatchOrderLineDraft,
@@ -201,5 +204,88 @@ describe('orderBomUtils batch validation & helpers', () => {
     expect(isAllocationDeletable(bot1, [bot1, bot2])).toBe(false);
     expect(isAllocationDeletable(bot2, [bot1, bot2])).toBe(false);
     expect(isAllocationDeletable(custom, [bot1, bot2, custom])).toBe(true);
+  });
+
+  it('matches box/sticker components with resolveSectionForAllocation precedence and derives step N/A', () => {
+    expect(isBoxComponent('Box')).toBe(true);
+    expect(isBoxComponent('Carton Box')).toBe(true);
+    expect(isBoxComponent('Inner Outer Box')).toBe(false);
+    expect(isBoxComponent('Box Card')).toBe(false);
+    expect(isBoxComponent('Bottle Box')).toBe(false);
+
+    expect(isStickerComponent('Sticker')).toBe(true);
+    expect(isStickerComponent('Gold Foil Label')).toBe(true);
+    expect(isStickerComponent('Box Sticker')).toBe(false);
+    expect(isStickerComponent('Cap Label')).toBe(false);
+    expect(isStickerComponent('Bottle Label')).toBe(false);
+
+    // Empty / unmatched / unmapped / order_confirmed -> never N/A
+    expect(resolveStepNotApplicableComponent('box_keyline_received', [])).toBeNull();
+    expect(resolveStepNotApplicableComponent('box_keyline_received', null)).toBeNull();
+    expect(
+      resolveStepNotApplicableComponent('box_keyline_received', [
+        { component_name: 'Bottles', status: 'not_applicable', sort_order: 1 },
+        { component_name: 'Cap', status: 'not_applicable', sort_order: 6 },
+      ])
+    ).toBeNull();
+    expect(
+      resolveStepNotApplicableComponent('order_confirmed', [
+        { component_name: 'Box', status: 'not_applicable', sort_order: 4 },
+      ])
+    ).toBeNull();
+
+    // All matching lines N/A -> returns canonical label
+    expect(
+      resolveStepNotApplicableComponent('box_keyline_received', [
+        { component_name: 'Box', status: 'not_applicable', sort_order: 4 },
+        { component_name: 'Carton Box', status: 'not_applicable', sort_order: 4 },
+      ])
+    ).toBe('Box');
+    expect(
+      resolveStepNotApplicableComponent('bottle_colour_approval', [
+        { component_name: 'Coloring', status: 'not_applicable', sort_order: 7 },
+      ])
+    ).toBe('Coating');
+    expect(
+      resolveStepNotApplicableComponent('bottle_printing_positive', [
+        { component_name: 'Printing', status: 'not_applicable', sort_order: 8 },
+      ])
+    ).toBe('Printing');
+    expect(
+      resolveStepNotApplicableComponent('sticker_design_received', [
+        { component_name: 'Label', status: 'not_applicable', sort_order: 3 },
+      ])
+    ).toBe('Sticker');
+
+    // Split component with one pending line -> NOT N/A
+    expect(
+      resolveStepNotApplicableComponent('box_design_received', [
+        { component_name: 'Box', status: 'not_applicable', sort_order: 4 },
+        { component_name: 'Carton Box', status: 'pending', sort_order: 4 },
+      ])
+    ).toBeNull();
+
+    // Precedence collisions and custom rows (sort_order > 10) are ignored
+    expect(
+      resolveStepNotApplicableComponent('box_keyline_received', [
+        { component_name: 'Inner Outer Box', status: 'not_applicable', sort_order: 9 },
+        { component_name: 'Box Card', status: 'not_applicable', sort_order: 9 },
+        { component_name: 'Bottle Box', status: 'not_applicable', sort_order: 1 },
+        { component_name: 'Box', status: 'not_applicable', sort_order: 11 },
+      ])
+    ).toBeNull();
+    expect(
+      resolveStepNotApplicableComponent('sticker_dimension_to_party', [
+        { component_name: 'Box Sticker', status: 'not_applicable', sort_order: 4 },
+        { component_name: 'Cap Label', status: 'not_applicable', sort_order: 6 },
+        { component_name: 'Sticker', status: 'not_applicable', sort_order: 12 },
+      ])
+    ).toBeNull();
+    expect(
+      resolveStepNotApplicableComponent('sticker_dimension_to_party', [
+        { component_name: 'Sticker', status: 'not_applicable', sort_order: 3 },
+        { component_name: 'Box Sticker', status: 'pending', sort_order: 4 },
+      ])
+    ).toBe('Sticker');
   });
 });

@@ -19,7 +19,13 @@ import {
 import {
   formatPrintingSummary,
   isAllocationApplicable,
+  isBottlesFinishComponent,
+  isBoxComponent,
+  isCapAtomizerComponent,
+  isCardsPackagingComponent,
+  isStickerComponent,
   matchesPrintingDetailsQuery,
+  resolveStepNotApplicableComponent,
   sortAllocations,
 } from './orderBomUtils';
 
@@ -121,6 +127,7 @@ export type ContextualSectionGroup = ContextualSectionMeta & {
   stepsYesCount: number;
   stepsNoCount: number;
   stepsPendingCount: number;
+  stepsNotApplicableCount: number;
   stepsTotalCount: number;
   hasActionNeeded: boolean;
 };
@@ -146,50 +153,25 @@ export function resolveSectionForAllocation(alloc: MaterialAllocation): Contextu
     return 'raw_material_custom';
   }
 
-  const name = (alloc.component_name || '').toLowerCase().trim();
+  const name = alloc.component_name || '';
 
-  if (
-    name === 'bottles' ||
-    name === 'bottle' ||
-    name === 'coating' ||
-    name === 'coloring' ||
-    name === 'colouring' ||
-    name === 'printing' ||
-    name.includes('bottle') ||
-    name.includes('flask') ||
-    name.includes('vial') ||
-    /(coating|colou?ring)/i.test(name) ||
-    name.includes('printing')
-  ) {
+  if (isBottlesFinishComponent(name)) {
     return 'bottles_finish';
   }
 
-  if (
-    name === 'inner outer' ||
-    name === 'cellophane' ||
-    name.includes('inner outer') ||
-    name.includes('cellophane') ||
-    name.includes('card')
-  ) {
+  if (isCardsPackagingComponent(name)) {
     return 'cards_packaging';
   }
 
-  if (name === 'box' || name.includes('box') || name.includes('carton')) {
+  if (isBoxComponent(name)) {
     return 'box_keyline';
   }
 
-  if (
-    name === 'cap' ||
-    name === 'atomizer' ||
-    name.includes('cap') ||
-    name.includes('closure') ||
-    name.includes('atomizer') ||
-    name.includes('pump')
-  ) {
+  if (isCapAtomizerComponent(name)) {
     return 'cap_atomizer';
   }
 
-  if (name === 'sticker' || name.includes('sticker') || name.includes('label')) {
+  if (isStickerComponent(name)) {
     return 'sticker_labels';
   }
 
@@ -284,10 +266,7 @@ function buildOrderedSlotsForSection(
   }
 
   if (sectionId === 'box_keyline') {
-    const boxAllocs = secAllocs.filter((a) => {
-      const name = (a.component_name || '').toLowerCase().trim();
-      return name === 'box' || name.includes('box') || name.includes('carton');
-    });
+    const boxAllocs = secAllocs.filter((a) => isBoxComponent(a.component_name));
     pushStepKey('box_keyline_received');
     pushStepKey('box_keyline_sent_to_party');
     pushStepKey('box_design_received');
@@ -303,10 +282,7 @@ function buildOrderedSlotsForSection(
   }
 
   if (sectionId === 'sticker_labels') {
-    const stickerAllocs = secAllocs.filter((a) => {
-      const name = (a.component_name || '').toLowerCase().trim();
-      return name === 'sticker' || name.includes('sticker') || name.includes('label');
-    });
+    const stickerAllocs = secAllocs.filter((a) => isStickerComponent(a.component_name));
     pushStepKey('sticker_dimension_to_party');
     pushStepKey('sticker_design_received');
     pushBomGroup('sticker', stickerAllocs);
@@ -361,7 +337,8 @@ export function groupOrderIntoContextualSections(
   allocations?: MaterialAllocation[] | null,
   steps?: OrderFollowUpStep[] | null
 ): GroupedOrderSections {
-  const sortedAllocs = sortAllocations((allocations ?? []).filter(isAllocationApplicable));
+  const rawAllocs = allocations ?? [];
+  const sortedAllocs = sortAllocations(rawAllocs.filter(isAllocationApplicable));
   const sortedSteps = sortFollowUpSteps(steps ?? []);
 
   let orderConfirmationStep: OrderFollowUpStep | null = null;
@@ -399,13 +376,18 @@ export function groupOrderIntoContextualSections(
     let stepsYesCount = 0;
     let stepsNoCount = 0;
     let stepsPendingCount = 0;
+    let stepsNotApplicableCount = 0;
     for (const s of secSteps) {
+      if (resolveStepNotApplicableComponent(s.step_key, rawAllocs)) {
+        stepsNotApplicableCount += 1;
+        continue;
+      }
       if (s.status === 'yes') stepsYesCount += 1;
       else if (s.status === 'no') stepsNoCount += 1;
       else stepsPendingCount += 1;
     }
 
-    const stepsTotalCount = secSteps.length;
+    const stepsTotalCount = stepsYesCount + stepsNoCount + stepsPendingCount;
     const hasActionNeeded = bomPendingCount > 0 || stepsNoCount > 0 || stepsPendingCount > 0;
 
     return {
@@ -419,6 +401,7 @@ export function groupOrderIntoContextualSections(
       stepsYesCount,
       stepsNoCount,
       stepsPendingCount,
+      stepsNotApplicableCount,
       stepsTotalCount,
       hasActionNeeded,
     };
@@ -603,7 +586,7 @@ export function computeUnifiedOrderKpis(
     }
     activeOrders += 1;
 
-    const stats = computeOrderFollowUpStats(order.follow_up_steps);
+    const stats = computeOrderFollowUpStats(order.follow_up_steps, order.material_allocations);
     if (stats.isConfirmed) confirmedOrders += 1;
     blockedStepsCount += stats.noCount;
 
@@ -672,7 +655,7 @@ export function filterUnifiedOrders(
     }
 
     const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
-    const stats = computeOrderFollowUpStats(steps);
+    const stats = computeOrderFollowUpStats(steps, order.material_allocations);
 
     if (readiness === 'confirmed' && !stats.isConfirmed) return false;
     if (readiness === 'unconfirmed' && stats.isConfirmed) return false;
@@ -681,6 +664,9 @@ export function filterUnifiedOrders(
     if (readiness === 'ready' && !stats.isFullyReady) return false;
 
     if (stepKey) {
+      if (resolveStepNotApplicableComponent(stepKey, order.material_allocations)) {
+        return false;
+      }
       const targetStep = steps.find((s) => s.step_key === stepKey);
       if (!targetStep || (targetStep.status !== 'pending' && targetStep.status !== 'no')) {
         return false;
@@ -920,6 +906,9 @@ export function computeStepBottleneckCounts(
     for (const step of sortFollowUpSteps(order.follow_up_steps ?? [])) {
       if (seenKeys.has(step.step_key)) continue;
       seenKeys.add(step.step_key);
+      if (resolveStepNotApplicableComponent(step.step_key, order.material_allocations)) {
+        continue;
+      }
       const bucket = counters.get(step.step_key);
       if (!bucket) continue;
       bucket.totalWithStepCount += 1;
@@ -973,7 +962,7 @@ export function computeReadinessQuickCounts(
 
   for (const order of matchingOrders) {
     const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
-    const stats = computeOrderFollowUpStats(steps);
+    const stats = computeOrderFollowUpStats(steps, order.material_allocations);
     if (stats.isConfirmed) counts.confirmed += 1;
     else counts.unconfirmed += 1;
     if (stats.isBlocked) counts.blocked += 1;
@@ -1098,7 +1087,7 @@ export function computeOrdersViewFacets(
     const hasPendingBom = isActive && allocs.some((a) => a.status === 'pending');
 
     const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
-    const stats = computeOrderFollowUpStats(steps);
+    const stats = computeOrderFollowUpStats(steps, allocs);
 
     const passClient = !clientId || order.client_id === clientId;
     const passBom = bomFilter !== 'pending_bom' || hasPendingBom;
@@ -1116,10 +1105,14 @@ export function computeOrdersViewFacets(
 
     let passStep = true;
     if (stepKey) {
-      const targetStep = steps.find((s) => s.step_key === stepKey);
-      passStep = Boolean(
-        targetStep && (targetStep.status === 'pending' || targetStep.status === 'no')
-      );
+      if (resolveStepNotApplicableComponent(stepKey, allocs)) {
+        passStep = false;
+      } else {
+        const targetStep = steps.find((s) => s.step_key === stepKey);
+        passStep = Boolean(
+          targetStep && (targetStep.status === 'pending' || targetStep.status === 'no')
+        );
+      }
     }
 
     let failCount =
@@ -1165,6 +1158,7 @@ export function computeOrdersViewFacets(
       for (const step of steps) {
         if (seenKeys.has(step.step_key)) continue;
         seenKeys.add(step.step_key);
+        if (resolveStepNotApplicableComponent(step.step_key, allocs)) continue;
         const bucket = stepBuckets.get(step.step_key);
         if (!bucket) continue;
         bucket.totalWithStepCount += 1;
@@ -1267,24 +1261,29 @@ export function extractMatchedOrderContext(
   const stepKey = filters.stepKey && filters.stepKey !== 'all' ? filters.stepKey : '';
   const bomFilter = filters.bomFilter ?? 'all';
 
+  const rawAllocs = order.material_allocations ?? [];
   const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
-  const allocs = sortAllocations((order.material_allocations ?? []).filter(isAllocationApplicable));
+  const allocs = sortAllocations(rawAllocs.filter(isAllocationApplicable));
   const batchDetails = sortBatchDetails(order.batch_details);
 
   const matchedStepIds = new Set<string>();
 
-  if (stepKey) {
+  if (stepKey && !resolveStepNotApplicableComponent(stepKey, rawAllocs)) {
     const exactStep = steps.find((s) => s.step_key === stepKey);
     if (exactStep) matchedStepIds.add(exactStep.id);
   }
 
   if (readiness === 'blocked') {
     for (const s of steps) {
-      if (s.status === 'no') matchedStepIds.add(s.id);
+      if (s.status === 'no' && !resolveStepNotApplicableComponent(s.step_key, rawAllocs)) {
+        matchedStepIds.add(s.id);
+      }
     }
   } else if (readiness === 'pending') {
     for (const s of steps) {
-      if (s.status === 'pending') matchedStepIds.add(s.id);
+      if (s.status === 'pending' && !resolveStepNotApplicableComponent(s.step_key, rawAllocs)) {
+        matchedStepIds.add(s.id);
+      }
     }
   } else if (readiness === 'unconfirmed' || readiness === 'confirmed') {
     const gateStep = steps.find((s) => s.step_key === 'order_confirmed');
@@ -1546,6 +1545,9 @@ export function buildUnifiedOrdersCsvRows(
         target === 'order_gate'
           ? 'Order Confirmation Gate'
           : (sectionTitleMap.get(target) ?? 'Other');
+      const isStepNotApplicable = Boolean(
+        resolveStepNotApplicableComponent(step.step_key, order.material_allocations)
+      );
 
       rows.push([
         sanitizeCsvCell(order.order_no),
@@ -1561,7 +1563,7 @@ export function buildUnifiedOrdersCsvRows(
         sanitizeCsvCell(sectionTitle),
         sanitizeCsvCell(step.label),
         sanitizeCsvCell(step.party_type),
-        sanitizeCsvCell(step.status),
+        sanitizeCsvCell(isStepNotApplicable ? 'not_applicable' : step.status),
         sanitizeCsvCell(step.sort_order),
         '',
         sanitizeCsvCell(step.custom_message ?? ''),

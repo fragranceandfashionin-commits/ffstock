@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  Ban,
   Calendar,
   Clock,
   ExternalLink,
@@ -27,10 +28,14 @@ import {
   type FollowUpReadinessFilter,
 } from '../follow-up/followUpUtils';
 import { MatchedOrderContextBody } from './MatchedOrderContextBody';
-import { isAllocationApplicable } from './orderBomUtils';
+import {
+  isAllocationApplicable,
+  resolveStepNotApplicableComponent,
+} from './orderBomUtils';
 import {
   CANONICAL_FOLLOW_UP_STAGES,
   resolveOrderedStageMeta,
+  resolveSectionForStep,
   type CanonicalStageMeta,
   type ContextualSectionId,
   type MatchedOrderContext,
@@ -247,6 +252,13 @@ export function OrdersChecklistView({
     );
   }, []);
 
+  const activeCellNaComponent = activeCellData
+    ? resolveStepNotApplicableComponent(
+        activeCellData.step.step_key,
+        activeCellData.order.material_allocations
+      )
+    : null;
+
   useLayoutEffect(() => {
     if (!activeCellData) return;
     updatePopoverPosition();
@@ -255,6 +267,7 @@ export function OrdersChecklistView({
     activeCellData?.step.status,
     activeCellData?.step.custom_message,
     activeCellData?.step.updated_at,
+    activeCellNaComponent,
     updatePopoverPosition,
   ]);
 
@@ -313,10 +326,13 @@ export function OrdersChecklistView({
   };
 
   const renderBomSummaryCell = (order: UnifiedProductionOrder) => {
-    const allocs = (order.material_allocations ?? []).filter(isAllocationApplicable);
+    const rawAllocs = order.material_allocations ?? [];
+    const allocs = rawAllocs.filter(isAllocationApplicable);
     const total = allocs.length;
+    const naCount = rawAllocs.length - total;
     const received = allocs.filter((a) => a.status === 'received').length;
     const allReceived = total > 0 && received === total;
+    const allMaterialsNotApplicable = total === 0 && naCount > 0;
     const isArchived = order.status === 'completed' || order.status === 'cancelled';
     const hasOverdueVendor =
       !isArchived &&
@@ -327,28 +343,52 @@ export function OrdersChecklistView({
           Boolean(a.timeline && a.timeline < today)
       );
 
+    if (allMaterialsNotApplicable) {
+      return (
+        <button
+          type="button"
+          onClick={() => onOpenOrderCard(order.id)}
+          className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600 hover:bg-slate-200 transition cursor-pointer whitespace-nowrap"
+          title="All BOM components marked Not Applicable — open order card to inspect or restore"
+        >
+          <Ban className="h-3 w-3 text-slate-500 shrink-0" />
+          <span>All N/A</span>
+        </button>
+      );
+    }
+
     return (
-      <button
-        type="button"
-        onClick={() => onOpenOrderCard(order.id)}
-        className={classNames(
-          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold transition cursor-pointer whitespace-nowrap',
-          allReceived
-            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-            : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
-        )}
-        title="Open order card materials"
-      >
-        {hasOverdueVendor && (
+      <div className="inline-flex flex-col items-center gap-0.5">
+        <button
+          type="button"
+          onClick={() => onOpenOrderCard(order.id)}
+          className={classNames(
+            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold transition cursor-pointer whitespace-nowrap',
+            allReceived
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+              : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+          )}
+          title="Open order card materials"
+        >
+          {hasOverdueVendor && (
+            <span
+              className="h-2 w-2 rounded-full bg-rose-600 shrink-0"
+              title="Has overdue vendor material"
+            />
+          )}
+          <span>
+            {received}/{total}
+          </span>
+        </button>
+        {naCount > 0 && (
           <span
-            className="h-2 w-2 rounded-full bg-rose-600 shrink-0"
-            title="Has overdue vendor material"
-          />
+            className="text-[10px] font-semibold text-slate-600 leading-none whitespace-nowrap"
+            title={`${naCount} component${naCount === 1 ? '' : 's'} marked Not Applicable`}
+          >
+            {naCount} N/A
+          </span>
         )}
-        <span>
-          {received}/{total}
-        </span>
-      </button>
+      </div>
     );
   };
 
@@ -359,8 +399,26 @@ export function OrdersChecklistView({
   ) => {
     const isArchived = order.status === 'completed' || order.status === 'cancelled';
     const isInitializing = initializingOrderIds.has(order.id);
+    const naComponent = resolveStepNotApplicableComponent(
+      step?.step_key ?? stage.step_key,
+      order.material_allocations
+    );
 
     if (!step) {
+      if (naComponent) {
+        const naTooltip = `${order.order_no} · #${stage.sort_order} ${stage.label}: N/A (${naComponent} marked Not Applicable)`;
+        return (
+          <span
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-1.5 py-1 text-[11px] font-bold text-slate-600 whitespace-nowrap"
+            title={naTooltip}
+            aria-label={naTooltip}
+          >
+            <Ban className="h-3 w-3 text-slate-500 shrink-0" />
+            <span>N/A</span>
+          </span>
+        );
+      }
+
       return (
         <div className="flex items-center justify-center gap-1">
           <span
@@ -386,6 +444,30 @@ export function OrdersChecklistView({
 
     const isActive = activeCell?.orderId === order.id && activeCell?.stepId === step.id;
     const hasNote = Boolean(step.custom_message?.trim());
+
+    if (naComponent) {
+      const tooltip = `${order.order_no} · #${stage.sort_order} ${stage.label}: N/A (${naComponent} marked Not Applicable)${
+        hasNote ? ` — ${step.custom_message!.trim()}` : ''
+      }`;
+      return (
+        <button
+          type="button"
+          aria-expanded={isActive}
+          aria-label={tooltip}
+          title={tooltip}
+          onClick={(e) => handleCellClick(order.id, step, e.currentTarget)}
+          className={classNames(
+            'inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-1.5 py-1 text-[11px] font-bold text-slate-600 transition cursor-pointer whitespace-nowrap hover:bg-slate-200',
+            isActive && 'ring-2 ring-indigo-500 ring-offset-1'
+          )}
+        >
+          <Ban className="h-3 w-3 text-slate-500 shrink-0" />
+          <span>N/A</span>
+          {hasNote && <MessageSquare className="h-2.5 w-2.5 opacity-80 shrink-0" />}
+        </button>
+      );
+    }
+
     const statusChip =
       step.status === 'yes'
         ? {
@@ -466,10 +548,17 @@ export function OrdersChecklistView({
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              {isPopoverReadOnly && (
-                <span className="rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                  Read-only
+              {activeCellNaComponent ? (
+                <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                  <Ban className="h-2.5 w-2.5 text-slate-500" />
+                  N/A
                 </span>
+              ) : (
+                isPopoverReadOnly && (
+                  <span className="rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                    Read-only
+                  </span>
+                )
               )}
               <button
                 type="button"
@@ -487,6 +576,7 @@ export function OrdersChecklistView({
             step={activeCellData.step}
             orderId={activeCellData.order.id}
             isReadOnly={isPopoverReadOnly}
+            notApplicableReason={activeCellNaComponent}
             variant="popover"
             onStatusChange={(stepId, nextStatus, rowOrderId) =>
               onStepStatusChange(rowOrderId ?? activeCellData.order.id, stepId, nextStatus)
@@ -495,6 +585,28 @@ export function OrdersChecklistView({
               onStepMessageSave(rowOrderId ?? activeCellData.order.id, stepId, nextMessage)
             }
           />
+
+          {activeCellNaComponent && (
+            <div className="flex justify-end border-t border-slate-100 pt-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const targetOrderId = activeCellData.order.id;
+                  const targetSection = resolveSectionForStep(activeCellData.step);
+                  closePopover(false);
+                  onOpenOrderCard(
+                    targetOrderId,
+                    targetSection === 'order_gate' ? undefined : targetSection
+                  );
+                }}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open Order Card
+              </Button>
+            </div>
+          )}
         </div>,
         document.body
       )
@@ -563,9 +675,10 @@ export function OrdersChecklistView({
                   const isArchived = order.status === 'completed' || order.status === 'cancelled';
                   const isOverdue = !isArchived && Boolean(order.due_date && order.due_date < today);
                   const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
-                  const stats = computeOrderFollowUpStats(steps);
+                  const stats = computeOrderFollowUpStats(steps, order.material_allocations);
                   const applicableAllocs = order.material_allocations.filter(isAllocationApplicable);
                   const totalBom = applicableAllocs.length;
+                  const naBomCount = order.material_allocations.length - totalBom;
                   const receivedBom = applicableAllocs.filter(
                     (a) => a.status === 'received'
                   ).length;
@@ -690,8 +803,15 @@ export function OrdersChecklistView({
                             Steps {stats.yesCount}/{stats.totalSteps}
                           </div>
                           <div className="font-semibold text-slate-500">
-                            Materials {receivedBom}/{totalBom}
+                            {totalBom === 0 && naBomCount > 0
+                              ? 'Materials All N/A'
+                              : `Materials ${receivedBom}/${totalBom}`}
                           </div>
+                          {totalBom > 0 && naBomCount > 0 && (
+                            <div className="text-[10px] font-semibold text-slate-500">
+                              {naBomCount} N/A
+                            </div>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -706,9 +826,10 @@ export function OrdersChecklistView({
               const isArchived = order.status === 'completed' || order.status === 'cancelled';
               const isOverdue = !isArchived && Boolean(order.due_date && order.due_date < today);
               const steps = sortFollowUpSteps(order.follow_up_steps ?? []);
-              const stats = computeOrderFollowUpStats(steps);
+              const stats = computeOrderFollowUpStats(steps, order.material_allocations);
               const applicableAllocs = order.material_allocations.filter(isAllocationApplicable);
               const totalBom = applicableAllocs.length;
+              const naBomCount = order.material_allocations.length - totalBom;
               const receivedBom = applicableAllocs.filter(
                 (a) => a.status === 'received'
               ).length;
@@ -742,7 +863,10 @@ export function OrdersChecklistView({
                       )}
                     </div>
                     <div className="text-[11px] font-mono font-semibold text-slate-600">
-                      {stats.yesCount}/{stats.totalSteps} · {receivedBom}/{totalBom} BOM
+                      {stats.yesCount}/{stats.totalSteps} ·{' '}
+                      {totalBom === 0 && naBomCount > 0
+                        ? 'All N/A BOM'
+                        : `${receivedBom}/${totalBom} BOM${naBomCount > 0 ? ` (${naBomCount} N/A)` : ''}`}
                     </div>
                   </div>
 

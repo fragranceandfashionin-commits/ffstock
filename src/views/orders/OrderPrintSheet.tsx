@@ -3,6 +3,7 @@ import type {
   Item,
   MaterialAllocation,
   OrderBatchDetail,
+  OrderFollowUpStep,
   Supplier,
   UnifiedProductionOrder,
 } from '@/lib/types/database';
@@ -11,6 +12,7 @@ import {
   formatPrintingSummary,
   isServiceComponent,
   normalizePrintingDetails,
+  resolveStepNotApplicableComponent,
 } from './orderBomUtils';
 import {
   BATCH_VARIANTS_NAME_LABEL,
@@ -36,6 +38,15 @@ const STEP_STATUS_LABEL = {
   no: 'NO',
   pending: 'PENDING',
 } as const;
+
+function formatPrintStepStatus(
+  step: Pick<OrderFollowUpStep, 'step_key' | 'status'>,
+  allocations: ReadonlyArray<MaterialAllocation> | null | undefined
+): string {
+  return resolveStepNotApplicableComponent(step.step_key, allocations)
+    ? 'N/A'
+    : STEP_STATUS_LABEL[step.status];
+}
 
 function renderPrintBomTable(
   allocations: MaterialAllocation[],
@@ -436,7 +447,9 @@ export function OrderPrintSheet({ printJob, suppliers, items, onReady }: OrderPr
                         )}
                       </div>
                       <div className="flex items-center gap-3 font-mono text-[11px]">
-                        <span className="font-bold">{STEP_STATUS_LABEL[st.status]}</span>
+                        <span className="font-bold">
+                          {formatPrintStepStatus(st, order.material_allocations)}
+                        </span>
                         {st.updated_by && (
                           <span className="text-slate-500">
                             {st.updated_by} ({formatDate(st.updated_at)})
@@ -560,7 +573,7 @@ export function OrderPrintSheet({ printJob, suppliers, items, onReady }: OrderPr
                     <td className="p-2 border-r border-slate-200 text-slate-600">{sec.title}</td>
                     <td className="p-2 border-r border-slate-200 font-semibold">{step.label}</td>
                     <td className="p-2 border-r border-slate-200 text-center font-mono font-bold">
-                      {STEP_STATUS_LABEL[step.status]}
+                      {formatPrintStepStatus(step, order.material_allocations)}
                     </td>
                     <td className="p-2 border-r border-slate-200 text-slate-700">
                       {step.custom_message || '-'}

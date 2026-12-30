@@ -5,6 +5,7 @@ import {
   buildUnifiedOrdersCsvRows,
   computeClientOrderCounts,
   computeComponentCategorySummaries,
+  computeOrdersViewFacets,
   computePendingBomOrderCount,
   computeReadinessQuickCounts,
   computeStepBottleneckCounts,
@@ -891,6 +892,100 @@ describe('orderContextualSections', () => {
       const bomCsvRows = csv.rows.filter((r) => r[9] === 'BOM');
       expect(bomCsvRows).toHaveLength(1);
       expect(bomCsvRows[0][11]).toBe('Bottles');
+    });
+
+    it('derives N/A follow-up steps across sections, KPIs, filters, facets, matched context, and CSV export', () => {
+      const order = makeUnifiedOrder('ord-na-steps', {
+        material_allocations: [
+          makeAlloc('a-bot', 'Bottles', 1, { status: 'received' }),
+          makeAlloc('a-coat', 'Coating', 7, { status: 'not_applicable' }),
+          makeAlloc('a-prt', 'Printing', 8, { status: 'not_applicable' }),
+          makeAlloc('a-box', 'Box', 4, { status: 'not_applicable' }),
+          makeAlloc('a-stk', 'Sticker', 3, { status: 'not_applicable' }),
+        ],
+        follow_up_steps: make9CanonicalSteps({
+          order_confirmed: 'yes',
+          box_keyline_received: 'no',
+          box_keyline_sent_to_party: 'pending',
+          box_design_received: 'yes',
+          bottle_colour_approval: 'no',
+          bottle_design_status: 'pending',
+          bottle_printing_positive: 'no',
+          sticker_dimension_to_party: 'pending',
+          sticker_design_received: 'no',
+        }),
+      });
+
+      const grouped = groupOrderIntoContextualSections(
+        order.material_allocations,
+        order.follow_up_steps
+      );
+      const sec1 = grouped.sections.find((s) => s.id === 'bottles_finish')!;
+      expect(sec1.stepsTotalCount).toBe(0);
+      expect(sec1.stepsNotApplicableCount).toBe(3);
+      expect(sec1.stepsNoCount).toBe(0);
+      expect(sec1.hasActionNeeded).toBe(false);
+
+      const sec2 = grouped.sections.find((s) => s.id === 'box_keyline')!;
+      expect(sec2.stepsTotalCount).toBe(0);
+      expect(sec2.stepsNotApplicableCount).toBe(3);
+      expect(sec2.hasActionNeeded).toBe(false);
+
+      // KPIs & readiness filters treat order as fully ready (only order_confirmed is applicable and 'yes')
+      const kpis = computeUnifiedOrderKpis([order], '2026-12-21');
+      expect(kpis.blockedStepsCount).toBe(0);
+
+      expect(filterUnifiedOrders([order], { readiness: 'blocked' })).toHaveLength(0);
+      expect(filterUnifiedOrders([order], { readiness: 'pending' })).toHaveLength(0);
+      expect(filterUnifiedOrders([order], { readiness: 'ready' })).toHaveLength(1);
+      expect(filterUnifiedOrders([order], { stepKey: 'box_keyline_received' })).toHaveLength(0);
+
+      const stages: FollowUpStage[] = make9CanonicalSteps().map((s) => ({
+        id: `st-${s.sort_order}`,
+        step_key: s.step_key,
+        label: s.label,
+        group_name: s.group_name,
+        sort_order: s.sort_order,
+        party_type: s.party_type,
+        is_active: true,
+        created_at: '2026-12-01T00:00:00Z',
+      }));
+
+      const bottlenecks = computeStepBottleneckCounts([order], stages, {});
+      expect(bottlenecks.find((b) => b.stepKey === 'box_keyline_received')!.totalWithStepCount).toBe(0);
+      expect(bottlenecks.find((b) => b.stepKey === 'order_confirmed')!.doneCount).toBe(1);
+
+      const readiness = computeReadinessQuickCounts([order], {});
+      expect(readiness.blocked).toBe(0);
+      expect(readiness.pending).toBe(0);
+      expect(readiness.ready).toBe(1);
+
+      const facets = computeOrdersViewFacets([order], stages, { stepKey: 'box_keyline_received' });
+      expect(facets.filteredOrders).toHaveLength(0);
+      expect(facets.readinessQuickCounts.blocked).toBe(0);
+      expect(
+        facets.stepBottleneckCounts.find((b) => b.stepKey === 'sticker_design_received')!
+          .totalWithStepCount
+      ).toBe(0);
+
+      const matched = extractMatchedOrderContext(order, {
+        readiness: 'blocked',
+        stepKey: 'box_keyline_received',
+      });
+      expect(matched.matchedSteps).toHaveLength(0);
+
+      const matchedPending = extractMatchedOrderContext(order, {
+        readiness: 'pending',
+      });
+      expect(matchedPending.matchedSteps).toHaveLength(0);
+
+      // CSV emits 'not_applicable' for derived-N/A steps while keeping order_confirmed as 'yes'
+      const csv = buildUnifiedOrdersCsvRows([order]);
+      const stepRows = csv.rows.filter((r) => r[9] === 'FOLLOW_UP');
+      expect(stepRows.find((r) => r[11] === 'Order Confirmed')![13]).toBe('yes');
+      expect(stepRows.find((r) => r[11] === 'Box Keyline Received')![13]).toBe('not_applicable');
+      expect(stepRows.find((r) => r[11] === 'Bottle Colour Approval')![13]).toBe('not_applicable');
+      expect(stepRows.find((r) => r[11] === 'Sticker Design Received')![13]).toBe('not_applicable');
     });
   });
 });

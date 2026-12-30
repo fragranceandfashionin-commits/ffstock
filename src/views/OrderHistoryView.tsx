@@ -47,6 +47,7 @@ import {
   isAllocationApplicable,
   isServiceComponent,
   matchesPrintingDetailsQuery,
+  resolveStepNotApplicableComponent,
   sortAllocations,
 } from './orders/orderBomUtils';
 import {
@@ -414,7 +415,10 @@ export function OrderHistoryView({
                 (order.material_allocations ?? []).filter((a) => !isAllocationApplicable(a))
               );
               const followUpSteps = sortFollowUpSteps(order.follow_up_steps);
-              const followUpStats = computeOrderFollowUpStats(followUpSteps);
+              const followUpStats = computeOrderFollowUpStats(
+                followUpSteps,
+                order.material_allocations
+              );
               const receivedBomCount = allocations.filter((a) => a.status === 'received').length;
 
               return (
@@ -862,11 +866,27 @@ export function OrderHistoryView({
                               {followUpStats.pendingCount} Pending
                             </span>
                           </div>
-                          {followUpSteps.some((s) => s.custom_message || s.status === 'no') && (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                              {followUpSteps
-                                .filter((s) => s.custom_message || s.status === 'no')
-                                .map((s) => (
+                          {(() => {
+                            const highlightedSteps = followUpSteps
+                              .map((s) => ({
+                                step: s,
+                                trimmedMessage: s.custom_message?.trim() || '',
+                                naComponent: resolveStepNotApplicableComponent(
+                                  s.step_key,
+                                  order.material_allocations
+                                ),
+                              }))
+                              .filter(({ step, trimmedMessage, naComponent }) =>
+                                naComponent
+                                  ? Boolean(trimmedMessage)
+                                  : Boolean(trimmedMessage) || step.status === 'no'
+                              );
+
+                            if (highlightedSteps.length === 0) return null;
+
+                            return (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                {highlightedSteps.map(({ step: s, trimmedMessage, naComponent }) => (
                                   <div
                                     key={s.id}
                                     className="rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5"
@@ -874,17 +894,22 @@ export function OrderHistoryView({
                                     <span className="font-semibold text-slate-800">{s.label}:</span>{' '}
                                     <span
                                       className={
-                                        s.status === 'no'
+                                        naComponent
+                                          ? 'font-semibold text-slate-600'
+                                          : s.status === 'no'
                                           ? 'font-bold text-rose-700'
                                           : 'text-slate-600'
                                       }
                                     >
-                                      {s.custom_message || s.status.toUpperCase()}
+                                      {naComponent
+                                        ? `N/A — ${trimmedMessage}`
+                                        : trimmedMessage || s.status.toUpperCase()}
                                     </span>
                                   </div>
                                 ))}
-                            </div>
-                          )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       )}
 

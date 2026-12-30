@@ -31,7 +31,10 @@ import {
   fetchFinishingReceiptsForOrders,
 } from '@/lib/queries';
 import { classNames, downloadCSV, getTodayDateString, isValidIsoDateString } from '@/lib/utils';
-import { normalizeFollowUpItems } from './follow-up/followUpUtils';
+import {
+  computeOrderFollowUpStats,
+  normalizeFollowUpItems,
+} from './follow-up/followUpUtils';
 import type { FollowUpReadinessFilter } from './follow-up/followUpUtils';
 import type { OrderPrintJob } from './orders/OrderPrintSheet';
 import type { CoatingBatchOption } from './orders/CoatingSendModal';
@@ -1008,7 +1011,7 @@ export function OrdersView({
       orders.filter(
         (o) =>
           (o.status === 'planning' || o.status === 'in_progress') &&
-          o.follow_up_steps.some((s) => s.status === 'no')
+          computeOrderFollowUpStats(o.follow_up_steps, o.material_allocations).isBlocked
       ).length,
     [orders]
   );

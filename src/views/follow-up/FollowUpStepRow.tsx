@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, XCircle, Clock, Save, Check } from 'lucide-react';
+import { Ban, CheckCircle2, XCircle, Clock, Save, Check } from 'lucide-react';
 import { classNames, formatDate } from '@/lib/utils';
 import type { FollowUpPartyType, FollowUpStatus, OrderFollowUpStep } from '@/lib/types/database';
 
@@ -9,6 +9,7 @@ export type FollowUpStepRowProps = {
   step: OrderFollowUpStep;
   orderId?: string;
   isReadOnly: boolean;
+  notApplicableReason?: string | null;
   compact?: boolean;
   variant?: FollowUpStepRowVariant;
   onStatusChange: (stepId: string, nextStatus: FollowUpStatus, orderId?: string) => void;
@@ -68,11 +69,14 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
   step,
   orderId,
   isReadOnly,
+  notApplicableReason = null,
   compact = false,
   variant,
   onStatusChange,
   onMessageSave,
 }: FollowUpStepRowProps) {
+  const isNotApplicable = Boolean(notApplicableReason);
+  const isEffectiveReadOnly = isReadOnly || isNotApplicable;
   const resolvedVariant: FollowUpStepRowVariant = variant ?? (compact ? 'compact' : 'row');
   const savedMessage = step.custom_message ?? '';
   const [draftMessage, setDraftMessage] = useState(savedMessage);
@@ -93,7 +97,7 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
     savedMessage,
     stepId: step.id,
     orderId,
-    isReadOnly,
+    isReadOnly: isEffectiveReadOnly,
     onMessageSave,
   });
   latestDraftRef.current = {
@@ -101,7 +105,7 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
     savedMessage,
     stepId: step.id,
     orderId,
-    isReadOnly,
+    isReadOnly: isEffectiveReadOnly,
     onMessageSave,
   };
 
@@ -134,7 +138,7 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
   }, []);
 
   const commitMessage = async () => {
-    if (isReadOnly || savingMessage) return;
+    if (isEffectiveReadOnly || savingMessage) return;
 
     const trimmed = draftMessage.trim();
     if (trimmed === lastSyncedSavedRef.current && trimmed === savedMessage) {
@@ -169,7 +173,7 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
   };
 
   const handleStatusClick = (nextStatus: FollowUpStatus) => {
-    if (isReadOnly || step.status === nextStatus) return;
+    if (isEffectiveReadOnly || step.status === nextStatus) return;
     if (orderId !== undefined) {
       onStatusChange(step.id, nextStatus, orderId);
     } else {
@@ -213,7 +217,22 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
     </div>
   );
 
-  const statusControl = (
+  const statusControl = isNotApplicable ? (
+    <div
+      className={classNames(
+        'inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 font-bold text-slate-600 shrink-0',
+        isPopover
+          ? 'px-3 py-1.5 text-xs min-h-[36px] sm:min-h-[32px] w-fit'
+          : isCompact
+            ? 'px-2.5 py-1 text-[11px] min-h-[32px] sm:min-h-[28px]'
+            : 'px-3 py-1 text-[11px] min-h-[34px] sm:min-h-[30px]'
+      )}
+      aria-label={`${step.label} status: Not Applicable (${notApplicableReason})`}
+    >
+      <Ban className={classNames('shrink-0 text-slate-500', isPopover ? 'h-3.5 w-3.5' : 'h-3 w-3')} />
+      <span>N/A</span>
+    </div>
+  ) : (
     <div
       role="radiogroup"
       aria-label={`${step.label} status`}
@@ -235,7 +254,7 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
             type="button"
             role="radio"
             aria-checked={isSelected}
-            disabled={isReadOnly}
+            disabled={isEffectiveReadOnly}
             onClick={() => handleStatusClick(opt.value)}
             className={classNames(
               'inline-flex items-center justify-center gap-1 rounded-lg border font-bold whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 focus-visible:ring-offset-1',
@@ -245,8 +264,8 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
                   ? 'px-2.5 py-1 text-[11px] min-h-[34px] sm:min-h-[30px]'
                   : 'px-2.5 py-1 text-[11px] min-h-[40px] sm:min-h-[34px]',
               isSelected ? opt.activeCls : opt.inactiveCls,
-              !isReadOnly && !isSelected && opt.hoverCls,
-              isReadOnly ? 'opacity-80 cursor-default' : 'cursor-pointer'
+              !isEffectiveReadOnly && !isSelected && opt.hoverCls,
+              isEffectiveReadOnly ? 'opacity-80 cursor-default' : 'cursor-pointer'
             )}
           >
             <Icon className={classNames('shrink-0', isPopover ? 'h-3.5 w-3.5' : 'h-3 w-3')} />
@@ -257,17 +276,40 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
     </div>
   );
 
-  const messageAndAudit = (
+  const hasSavedNote = Boolean(savedMessage.trim());
+  const messageAndAudit = isNotApplicable ? (
+    <div className="space-y-1.5 w-full min-w-0">
+      <p className="text-[11px] leading-snug text-slate-600">
+        Auto-marked <strong className="font-semibold text-slate-700">N/A</strong> because all{' '}
+        <strong className="font-semibold text-slate-700">{notApplicableReason}</strong> component
+        lines are Not Applicable. Restore {notApplicableReason} on the order card to track this
+        step.
+      </p>
+      {hasSavedNote && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 break-words">
+          <span className="font-semibold text-slate-700 mr-1">Saved note:</span>
+          {savedMessage}
+        </div>
+      )}
+      {hasAudit && (
+        <div className="px-0.5 text-[11px] text-slate-500">
+          Updated by{' '}
+          <strong className="font-semibold text-slate-700">{step.updated_by || 'Operator'}</strong>{' '}
+          &bull; {formatDate(step.updated_at)}
+        </div>
+      )}
+    </div>
+  ) : (
     <div className="space-y-1 w-full min-w-0">
       <div className="relative flex items-center">
         <input
           ref={inputRef}
           type="text"
           maxLength={1000}
-          disabled={isReadOnly || savingMessage}
+          disabled={isEffectiveReadOnly || savingMessage}
           value={draftMessage}
           aria-label={`Custom message for ${step.label}`}
-          placeholder={isReadOnly ? 'No custom message' : 'Add custom message / note…'}
+          placeholder={isEffectiveReadOnly ? 'No custom message' : 'Add custom message / note…'}
           onFocus={() => setIsFocused(true)}
           onBlur={() => {
             setIsFocused(false);
@@ -306,8 +348,8 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
               : isCompact
                 ? 'py-1 min-h-[34px] sm:min-h-[30px]'
                 : 'py-1.5 min-h-[40px] sm:min-h-[34px]',
-            !isReadOnly && isDirty ? 'pr-16' : 'pr-2.5',
-            isReadOnly
+            !isEffectiveReadOnly && isDirty ? 'pr-16' : 'pr-2.5',
+            isEffectiveReadOnly
               ? 'border-slate-200 bg-slate-50 text-slate-600 opacity-75 cursor-default'
               : isDirty
                 ? 'border-indigo-400 focus:border-indigo-600'
@@ -315,7 +357,7 @@ export const FollowUpStepRow = memo(function FollowUpStepRow({
           )}
         />
 
-        {!isReadOnly && isDirty && (
+        {!isEffectiveReadOnly && isDirty && (
           <button
             type="button"
             disabled={savingMessage}

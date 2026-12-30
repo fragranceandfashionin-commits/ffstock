@@ -19,7 +19,11 @@ import { classNames } from '@/lib/utils';
 import { FollowUpStepRow } from '../follow-up/FollowUpStepRow';
 import type { FollowUpReadinessFilter } from '../follow-up/followUpUtils';
 import { CoatingStatusBadge } from './CoatingStatusBadge';
-import { isCoatingComponent, isServiceComponent } from './orderBomUtils';
+import {
+  isCoatingComponent,
+  isServiceComponent,
+  resolveStepNotApplicableComponent,
+} from './orderBomUtils';
 import { NotApplicableButton } from './NotApplicableButton';
 import {
   resolveSectionForAllocation,
@@ -209,6 +213,10 @@ export function MatchedOrderContextBody({
               step={step}
               orderId={order.id}
               isReadOnly={isFollowUpReadOnly}
+              notApplicableReason={resolveStepNotApplicableComponent(
+                step.step_key,
+                order.material_allocations
+              )}
               compact
               onStatusChange={onStepStatusChange}
               onMessageSave={onStepMessageSave}

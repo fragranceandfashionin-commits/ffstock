@@ -328,7 +328,10 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
     [allocations]
   );
   const steps = useMemo(() => sortFollowUpSteps(order.follow_up_steps), [order.follow_up_steps]);
-  const followUpStats = useMemo(() => computeOrderFollowUpStats(steps), [steps]);
+  const followUpStats = useMemo(
+    () => computeOrderFollowUpStats(steps, allocations),
+    [steps, allocations]
+  );
 
   const totalBom = applicableAllocations.length;
   const receivedBom = useMemo(
@@ -1213,7 +1216,7 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
                               {section.bomReceivedCount}/{section.bomTotalCount} Received
                             </span>
                           )}
-                          {section.stepsTotalCount > 0 && (
+                          {section.stepsTotalCount > 0 ? (
                             <span
                               className={classNames(
                                 'px-2 py-0.5 rounded-full text-[11px] font-bold border',
@@ -1228,6 +1231,13 @@ export const UnifiedOrderCard = memo(function UnifiedOrderCard({
                                 ? `${section.stepsNoCount} Blocked`
                                 : `${section.stepsYesCount}/${section.stepsTotalCount} Done`}
                             </span>
+                          ) : (
+                            section.stepsNotApplicableCount > 0 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border border-slate-200 bg-slate-100 text-slate-600">
+                                <Ban className="h-3 w-3 text-slate-500" />
+                                Steps N/A
+                              </span>
+                            )
                           )}
                           {isSecCollapsed ? (
                             <ChevronDown className="h-4 w-4 text-slate-500 shrink-0" />

@@ -469,5 +469,135 @@ describe('OrdersView — By Component & Checklist Matrix modes', () => {
       within(within(doneDialog).getByRole('radiogroup')).getByRole('radio', { name: 'No' })
     ).toBeDisabled();
   });
+
+  it('renders derived N/A cells, BOM All N/A / X N/A, missing-step N/A, and explanatory popover in Checklist Matrix', async () => {
+    const partialOrder = makeOrder({
+      id: 'ord-partial',
+      order_no: 'PO-2026-040',
+      material_allocations: [
+        makeAlloc({ id: 'p-bot', order_id: 'ord-partial', component_name: 'Bottles', sort_order: 1, status: 'pending' }),
+        makeAlloc({ id: 'p-box', order_id: 'ord-partial', component_name: 'Box', sort_order: 4, status: 'not_applicable' }),
+        makeAlloc({ id: 'p-stk', order_id: 'ord-partial', component_name: 'Sticker', sort_order: 3, status: 'not_applicable' }),
+      ],
+      follow_up_steps: [
+        {
+          ...makeStep('yes'),
+          id: 'p-s1',
+          order_id: 'ord-partial',
+          step_key: 'order_confirmed',
+          label: 'Order Confirmed',
+          group_name: 'Order Confirmation',
+          sort_order: 1,
+          party_type: 'client',
+        },
+        {
+          ...makeStep('no'),
+          id: 'p-s2',
+          order_id: 'ord-partial',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor',
+          custom_message: 'Old keyline note',
+        },
+        // sticker_dimension_to_party (#8) intentionally omitted while Sticker is N/A -> renders N/A instead of Sync Steps
+      ],
+    });
+
+    const allNaOrder = makeOrder({
+      id: 'ord-all-na',
+      order_no: 'PO-2026-039',
+      material_allocations: [
+        makeAlloc({ id: 'n-box', order_id: 'ord-all-na', component_name: 'Box', sort_order: 4, status: 'not_applicable' }),
+      ],
+      follow_up_steps: [
+        {
+          ...makeStep('pending'),
+          id: 'n-s2',
+          order_id: 'ord-all-na',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor',
+        },
+      ],
+    });
+
+    const hookVal = {
+      ...buildHookValue([partialOrder, allNaOrder]),
+      expandedOrderIds: new Set<string>(),
+      stages: [
+        {
+          id: 'st-1',
+          step_key: 'order_confirmed',
+          label: 'Order Confirmed',
+          group_name: 'Order Confirmation',
+          sort_order: 1,
+          party_type: 'client' as const,
+          is_active: true,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+        {
+          id: 'st-2',
+          step_key: 'box_keyline_received',
+          label: 'Box Keyline Received',
+          group_name: 'Box & Keyline',
+          sort_order: 2,
+          party_type: 'vendor' as const,
+          is_active: true,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+        {
+          id: 'st-8',
+          step_key: 'sticker_dimension_to_party',
+          label: 'Sticker Dimension to Party',
+          group_name: 'Sticker & Labels',
+          sort_order: 8,
+          party_type: 'client' as const,
+          is_active: true,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+    };
+    useUnifiedOrdersDataMock.mockImplementation(() => hookVal);
+
+    render(<OrdersView />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Checklist/i }));
+
+    // Partial order shows 0/1 with "2 N/A"; all-excluded order shows "All N/A"
+    expect(await screen.findByText('2 N/A')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '0/1' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'All N/A' })).toBeInTheDocument();
+
+    // Non-N/A step keeps its Yes chip
+    expect(
+      screen.getByRole('button', { name: /PO-2026-040 · #1 Order Confirmed: Yes/i })
+    ).toBeInTheDocument();
+
+    // Missing step row whose component is N/A renders N/A badge instead of Sync Steps
+    expect(
+      screen.getByLabelText('PO-2026-040 · #8 Sticker Dimension to Party: N/A (Sticker marked Not Applicable)')
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sync Steps' })).not.toBeInTheDocument();
+
+    // Clicking derived-N/A cell opens popover explaining why + read-only historical note + Open Order Card button
+    const naBoxCell = screen.getByRole('button', {
+      name: /PO-2026-040 · #2 Box Keyline Received: N\/A \(Box marked Not Applicable\)/i,
+    });
+    fireEvent.click(naBoxCell);
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Edit Box Keyline Received for PO-2026-040',
+    });
+    expect(
+      within(dialog).getByText(/Auto-marked/i)
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('Old keyline note')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('radiogroup')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Open Order Card' })).toBeInTheDocument();
+  });
 });
 

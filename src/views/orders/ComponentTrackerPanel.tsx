@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   Box,
   Building2,
   Calendar,
@@ -1149,7 +1150,7 @@ export function ComponentTrackerPanel({
                       </span>
                     )}
 
-                    {section.stepsTotalCount > 0 && (
+                    {section.stepsTotalCount > 0 ? (
                       <span
                         className={classNames(
                           'px-2 py-0.5 rounded-full text-[11px] font-bold border inline-flex items-center gap-1',
@@ -1165,6 +1166,13 @@ export function ComponentTrackerPanel({
                           ? `${section.stepsNoCount} Blocked`
                           : `${section.stepsYesCount}/${section.stepsTotalCount} Done`}
                       </span>
+                    ) : (
+                      section.stepsNotApplicableCount > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border border-slate-200 bg-slate-100 text-slate-600">
+                          <Ban className="h-3 w-3 text-slate-500" />
+                          Steps N/A
+                        </span>
+                      )
                     )}
 
                     <button

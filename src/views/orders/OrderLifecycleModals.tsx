@@ -126,7 +126,10 @@ export function OrderLifecycleModals({
           const pendingBomCount = completeModalOrder.material_allocations.filter(
             (a) => a.status === 'pending'
           ).length;
-          const fStats = computeOrderFollowUpStats(completeModalOrder.follow_up_steps);
+          const fStats = computeOrderFollowUpStats(
+            completeModalOrder.follow_up_steps,
+            completeModalOrder.material_allocations
+          );
           const warnings: string[] = [];
           if (pendingBomCount > 0) {
             warnings.push(`${pendingBomCount} material(s) are still pending receipt`);

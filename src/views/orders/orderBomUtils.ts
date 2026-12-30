@@ -26,6 +26,12 @@ export function isServiceComponent(componentName: string): boolean {
   );
 }
 
+export type StepLinkedComponentLabel = 'Box' | 'Coating' | 'Printing' | 'Sticker';
+
+export type StepApplicableAllocation = Pick<MaterialAllocation, 'component_name' | 'status'> & {
+  sort_order?: number;
+};
+
 export function isCoatingComponent(componentName: string): boolean {
   const name = componentName || '';
   return /(coating|colou?ring)/i.test(name) && !/printing/i.test(name);
@@ -33,6 +39,99 @@ export function isCoatingComponent(componentName: string): boolean {
 
 export function isPrintingComponent(componentName: string): boolean {
   return /printing/i.test(componentName || '');
+}
+
+export function isBottlesFinishComponent(componentName: string): boolean {
+  const name = (componentName || '').toLowerCase().trim();
+  return (
+    name === 'bottles' ||
+    name === 'bottle' ||
+    name === 'coating' ||
+    name === 'coloring' ||
+    name === 'colouring' ||
+    name === 'printing' ||
+    name.includes('bottle') ||
+    name.includes('flask') ||
+    name.includes('vial') ||
+    /(coating|colou?ring)/i.test(name) ||
+    name.includes('printing')
+  );
+}
+
+export function isCardsPackagingComponent(componentName: string): boolean {
+  const name = (componentName || '').toLowerCase().trim();
+  return (
+    name === 'inner outer' ||
+    name === 'cellophane' ||
+    name.includes('inner outer') ||
+    name.includes('cellophane') ||
+    name.includes('card')
+  );
+}
+
+export function isCapAtomizerComponent(componentName: string): boolean {
+  const name = (componentName || '').toLowerCase().trim();
+  return (
+    name === 'cap' ||
+    name === 'atomizer' ||
+    name.includes('cap') ||
+    name.includes('closure') ||
+    name.includes('atomizer') ||
+    name.includes('pump')
+  );
+}
+
+export function isBoxComponent(componentName: string): boolean {
+  const name = (componentName || '').toLowerCase().trim();
+  if (isBottlesFinishComponent(name) || isCardsPackagingComponent(name)) return false;
+  return name === 'box' || name.includes('box') || name.includes('carton');
+}
+
+export function isStickerComponent(componentName: string): boolean {
+  const name = (componentName || '').toLowerCase().trim();
+  if (isBoxComponent(name) || isCapAtomizerComponent(name)) {
+    return false;
+  }
+  if (isBottlesFinishComponent(name) || isCardsPackagingComponent(name)) {
+    return false;
+  }
+  return name === 'sticker' || name.includes('sticker') || name.includes('label');
+}
+
+const STEP_LINKED_COMPONENT_MATCHER: Readonly<
+  Record<string, { label: StepLinkedComponentLabel; match: (name: string) => boolean }>
+> = {
+  box_keyline_received: { label: 'Box', match: isBoxComponent },
+  box_keyline_sent_to_party: { label: 'Box', match: isBoxComponent },
+  box_design_received: { label: 'Box', match: isBoxComponent },
+  bottle_colour_approval: { label: 'Coating', match: isCoatingComponent },
+  bottle_design_status: { label: 'Printing', match: isPrintingComponent },
+  bottle_printing_positive: { label: 'Printing', match: isPrintingComponent },
+  sticker_dimension_to_party: { label: 'Sticker', match: isStickerComponent },
+  sticker_design_received: { label: 'Sticker', match: isStickerComponent },
+};
+
+/**
+ * Returns the linked BOM component label ('Box' | 'Coating' | 'Printing' | 'Sticker')
+ * when at least one canonical allocation (sort_order <= 10) matches `stepKey` and
+ * every matching allocation is marked `not_applicable`; otherwise returns `null`.
+ */
+export function resolveStepNotApplicableComponent(
+  stepKey: string,
+  allocations?: ReadonlyArray<StepApplicableAllocation> | null
+): StepLinkedComponentLabel | null {
+  if (!allocations || allocations.length === 0) return null;
+  const spec = STEP_LINKED_COMPONENT_MATCHER[stepKey];
+  if (!spec) return null;
+
+  let matchedCount = 0;
+  for (const alloc of allocations) {
+    if (alloc.sort_order !== undefined && alloc.sort_order > 10) continue;
+    if (!spec.match(alloc.component_name)) continue;
+    matchedCount += 1;
+    if (alloc.status !== 'not_applicable') return null;
+  }
+  return matchedCount > 0 ? spec.label : null;
 }
 
 /**

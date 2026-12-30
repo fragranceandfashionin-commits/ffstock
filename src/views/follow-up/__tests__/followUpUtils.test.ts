@@ -200,6 +200,33 @@ describe('followUpUtils', () => {
       expect(partialStats.isBlocked).toBe(true);
       expect(partialStats.isFullyReady).toBe(false);
     });
+
+    it('excludes derived N/A steps based on allocations and respects sort_order > 10', () => {
+      const steps = makeFull9Steps({
+        order_confirmed: 'yes',
+        box_keyline_received: 'no',
+        box_keyline_sent_to_party: 'pending',
+        box_design_received: 'pending',
+        bottle_colour_approval: 'yes',
+        bottle_design_status: 'yes',
+        bottle_printing_positive: 'yes',
+        sticker_dimension_to_party: 'no',
+        sticker_design_received: 'pending',
+      });
+      const stats = computeOrderFollowUpStats(steps, [
+        { component_name: 'Box', status: 'not_applicable', sort_order: 4 },
+        { component_name: 'Sticker', status: 'not_applicable', sort_order: 3 },
+        { component_name: 'Box', status: 'pending', sort_order: 15 },
+      ]);
+      expect(stats.notApplicableCount).toBe(5);
+      expect(stats.totalSteps).toBe(4);
+      expect(stats.yesCount).toBe(4);
+      expect(stats.noCount).toBe(0);
+      expect(stats.pendingCount).toBe(0);
+      expect(stats.completionPct).toBe(100);
+      expect(stats.isBlocked).toBe(false);
+      expect(stats.isFullyReady).toBe(true);
+    });
   });
 
   describe('computeGlobalFollowUpKpis', () => {
@@ -321,6 +348,33 @@ describe('followUpUtils', () => {
       const msg = buildWhatsAppFollowUpMessage(order);
       expect(msg).toContain('All 9 follow-up milestones are marked Yes');
       expect(msg).toContain('Party: Partner');
+    });
+
+    it('excludes derived N/A steps from WhatsApp blocked/pending lists and all-ready count', () => {
+      const order = {
+        ...makeOrder('103', {
+          follow_up_steps: makeFull9Steps({
+            order_confirmed: 'yes',
+            box_keyline_received: 'no',
+            box_keyline_sent_to_party: 'pending',
+            box_design_received: 'pending',
+            bottle_colour_approval: 'yes',
+            bottle_design_status: 'yes',
+            bottle_printing_positive: 'yes',
+            sticker_dimension_to_party: 'yes',
+            sticker_design_received: 'yes',
+          }),
+        }),
+        material_allocations: [
+          { component_name: 'Box', status: 'not_applicable' as const, sort_order: 4 },
+        ],
+      };
+      const msg = buildWhatsAppFollowUpMessage(order);
+      expect(msg).toContain('Progress: 6/6 steps completed');
+      expect(msg).toContain('All 6 follow-up milestones are marked Yes and ready.');
+      expect(msg).not.toContain('Box Keyline Received');
+      expect(msg).not.toContain('Blocked / Action Needed');
+      expect(msg).not.toContain('Pending Confirmation');
     });
   });
 

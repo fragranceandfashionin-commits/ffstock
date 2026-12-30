@@ -17,7 +17,7 @@ import type {
 import { FollowUpStepRow } from '../follow-up/FollowUpStepRow';
 import { BatchDetailsPanel } from './BatchDetailsPanel';
 import { BomAllocationList } from './BomAllocationList';
-import type { PrintingTrackEntry } from './orderBomUtils';
+import { resolveStepNotApplicableComponent, type PrintingTrackEntry } from './orderBomUtils';
 import type { ContextualSectionGroup } from './orderContextualSections';
 import type { AllocationDraftOverride } from './useUnifiedOrdersData';
 
@@ -263,13 +263,15 @@ export const SectionSlotsBody = memo(function SectionSlotsBody({
         }
 
         if (slot.kind === 'follow_up_step') {
-          if (actionNeededOnly && slot.step.status === 'yes') return null;
+          const naComponent = resolveStepNotApplicableComponent(slot.step.step_key, allocations);
+          if (actionNeededOnly && (slot.step.status === 'yes' || Boolean(naComponent))) return null;
           return (
             <FollowUpStepRow
               key={slot.step.id}
               step={slot.step}
               orderId={order.id}
               isReadOnly={isFollowUpReadOnly}
+              notApplicableReason={naComponent}
               onStatusChange={handleFollowUpStatusChange}
               onMessageSave={handleFollowUpMessageSave}
             />
