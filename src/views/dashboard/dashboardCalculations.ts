@@ -1,4 +1,12 @@
-import type { BatchWithRelations, Dispatch, MovementWithRelations, Stage, ComponentStockSummary, BatchAllocationWithRelations } from '@/lib/supabase';
+import type {
+  BatchWithRelations,
+  Dispatch,
+  MovementWithRelations,
+  Stage,
+  ComponentStockSummary,
+  BatchAllocationWithRelations,
+  ItemStockReceipt,
+} from '@/lib/supabase';
 import type { BatchMatrixRow } from './types';
 
 export function calculateDashboardMetrics({
@@ -8,6 +16,7 @@ export function calculateDashboardMetrics({
   dispatches: rawDispatches,
   componentStocks,
   allocations = [],
+  receipts: rawReceipts = [],
   asOfDate,
 }: {
   stages: Stage[] | null;
@@ -16,6 +25,7 @@ export function calculateDashboardMetrics({
   dispatches: Dispatch[];
   componentStocks: ComponentStockSummary[];
   allocations?: BatchAllocationWithRelations[];
+  receipts?: ItemStockReceipt[];
   asOfDate?: string | null;
 }) {
   if (!stages || !rawBatches) return null;
@@ -32,6 +42,10 @@ export function calculateDashboardMetrics({
   const dispatches = asOfDate
     ? rawDispatches.filter((d) => d.dispatched_on <= asOfDate)
     : rawDispatches;
+
+  const receipts = asOfDate
+    ? rawReceipts.filter((r) => r.received_on <= asOfDate)
+    : rawReceipts;
 
   const rawAllocations = asOfDate
     ? (allocations || []).filter((a) => a.allocated_on <= asOfDate)
@@ -503,7 +517,13 @@ export function calculateDashboardMetrics({
   });
 
   // Overall Factory Hard-Count Metrics
+  // Note: totalReceived tracks inward_batches only (batch-tracked stock, e.g. bottles).
+  // Non-batch direct receipts live in item_stock_receipts and are surfaced separately
+  // so Dashboard and Items & Stock reconcile transparently without double-counting batches.
   const totalReceived = batches.reduce((sum, b) => sum + b.qty_received, 0);
+  const totalDirectReceiptsQty = receipts.reduce((sum, r) => sum + r.qty, 0);
+  const directReceiptsCount = receipts.length;
+  const totalAllInwarded = totalReceived + totalDirectReceiptsQty;
   const totalDispatched = batchMatrix.reduce((sum, bm) => sum + bm.dispatchedQty, 0);
   const totalInsideFactory = batchMatrix.reduce((sum, bm) => sum + bm.inFactoryQty, 0);
   const rawStockTotal = stageBreakdown.find((s) => s.stage.name === 'Raw Stock')?.totalQty ?? 0;
@@ -659,6 +679,9 @@ export function calculateDashboardMetrics({
     batchMatrix,
     stageBreakdown,
     totalReceived,
+    totalDirectReceiptsQty,
+    directReceiptsCount,
+    totalAllInwarded,
     totalDispatched,
     totalInsideFactory,
     rawStockTotal,

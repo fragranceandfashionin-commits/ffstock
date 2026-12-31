@@ -109,6 +109,7 @@ export function DashboardView({
     locations,
     suppliers,
     items,
+    receipts,
     componentStocks,
     allocations,
     finishingLotsByBatchId,
@@ -149,9 +150,10 @@ export function DashboardView({
       dispatches,
       componentStocks,
       allocations,
+      receipts,
       asOfDate: asOfDate || null,
     });
-  }, [stages, batches, movements, dispatches, componentStocks, allocations, asOfDate]);
+  }, [stages, batches, movements, dispatches, componentStocks, allocations, receipts, asOfDate]);
 
   const lastHandledBatchRef = useRef<string | null>(null);
   const lastHandledDispatchRef = useRef<string | null>(null);

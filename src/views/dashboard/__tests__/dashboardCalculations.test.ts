@@ -175,4 +175,39 @@ describe('dashboardCalculations.ts', () => {
     expect(row.stageQuantities['stage-6']).toBe(50);
     expect(row.stageQuantities['stage-1']).toBe(800);
   });
+
+  it('tracks non-batch item_stock_receipts separately and respects asOfDate', () => {
+    const result = calculateDashboardMetrics({
+      stages: mockStages,
+      batches: [mockBatch],
+      movements: [],
+      dispatches: [],
+      componentStocks: [],
+      receipts: [
+        {
+          id: 'rcpt-1',
+          item_id: 'raw-1',
+          qty: 360,
+          received_on: '2026-09-05',
+          created_at: '2026-09-05T00:00:00Z',
+        },
+        {
+          id: 'rcpt-2',
+          item_id: 'raw-2',
+          qty: 360,
+          received_on: '2026-09-10',
+          created_at: '2026-09-10T00:00:00Z',
+        },
+      ],
+      asOfDate: '2026-09-08',
+    });
+
+    expect(result).not.toBeNull();
+    if (!result) return;
+
+    expect(result.totalReceived).toBe(1000);
+    expect(result.directReceiptsCount).toBe(1);
+    expect(result.totalDirectReceiptsQty).toBe(360);
+    expect(result.totalAllInwarded).toBe(1360);
+  });
 });

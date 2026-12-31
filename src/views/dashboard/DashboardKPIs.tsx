@@ -35,6 +35,9 @@ export function DashboardKPIs({
     activeRacksCount,
     totalInsideFactory,
     totalReceived,
+    totalDirectReceiptsQty,
+    directReceiptsCount,
+    totalAllInwarded,
     batchesInFactoryCount,
     productionTotal,
     productionBatchesCount,
@@ -190,7 +193,9 @@ export function DashboardKPIs({
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Total Received</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Total Received (Batches)
+            </span>
             <Box className="h-4 w-4 text-slate-400 group-hover:text-slate-700 transition-colors" />
           </div>
           <p className="mt-2 text-2xl font-black text-slate-900">{formatNumber(totalReceived)}</p>
@@ -200,6 +205,13 @@ export function DashboardKPIs({
               Inspect <ChevronRight className="h-3 w-3" />
             </span>
           </div>
+          {totalDirectReceiptsQty > 0 && (
+            <p className="mt-1.5 pt-1.5 border-t border-slate-100 text-[10px] font-semibold text-indigo-700">
+              +{formatNumber(totalDirectReceiptsQty)} material{' '}
+              {directReceiptsCount === 1 ? 'receipt' : 'receipts'} &bull;{' '}
+              {formatNumber(totalAllInwarded)} all-in
+            </p>
+          )}
         </button>
 
         {/* Live Inside Factory */}
@@ -571,7 +583,11 @@ export function DashboardKPIs({
               </h2>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Progression of all {formatNumber(totalReceived)} units across manufacturing stages to customer delivery.
+              Progression of all {formatNumber(totalReceived)} batch-tracked units across manufacturing stages to customer delivery
+              {totalDirectReceiptsQty > 0
+                ? ` (excludes ${formatNumber(totalDirectReceiptsQty)} direct material ${directReceiptsCount === 1 ? 'receipt' : 'receipts'} tracked under Parts & Components)`
+                : ''}
+              .
             </p>
           </div>
 
@@ -627,6 +643,11 @@ export function DashboardKPIs({
                 View Details <ChevronRight className="h-3 w-3" />
               </span>
             </div>
+            {totalDirectReceiptsQty > 0 && (
+              <p className="mt-1 text-[10px] font-semibold text-indigo-700">
+                +{formatNumber(totalDirectReceiptsQty)} non-batch receipts in catalogue
+              </p>
+            )}
             {kpiFilter === 'RAW' && (
               <div className="absolute top-0 right-0 h-full w-1 bg-slate-800" />
             )}

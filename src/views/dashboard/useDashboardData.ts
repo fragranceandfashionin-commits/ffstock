@@ -355,6 +355,7 @@ export function useDashboardData(
     locations,
     suppliers,
     items,
+    receipts,
     componentStocks,
     allocations,
     finishingLots,
