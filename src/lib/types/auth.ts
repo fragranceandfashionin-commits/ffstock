@@ -16,6 +16,7 @@ export type UserProfile = {
   display_name: string;
   role: UserRole;
   is_active: boolean;
+  can_force_delete?: boolean;
   created_at: string;
 };
 
@@ -122,6 +123,7 @@ export function resolveEffectiveUserProfile(profile: UserProfile): UserProfile {
     return {
       ...profile,
       role: 'viewer',
+      can_force_delete: false,
     };
   }
   return profile;

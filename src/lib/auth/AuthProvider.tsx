@@ -433,6 +433,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return false;
   }, [user, profile, role]);
 
+  const canForceDelete = useMemo(
+    () => Boolean(profile?.is_active !== false && role === 'admin' && profile?.can_force_delete === true),
+    [profile, role]
+  );
+
   const contextValue = useMemo<AuthContextType>(() => {
     const operatorName = profile?.display_name || user?.email?.split('@')[0] || ROLE_DEFINITIONS[role].name;
     return {
@@ -445,6 +450,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loading,
       isAuthenticated,
       isDevMode: Boolean(import.meta.env.DEV),
+      canForceDelete,
       error: authError,
       signIn,
       signOut,
@@ -460,6 +466,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     role,
     loading,
     isAuthenticated,
+    canForceDelete,
     authError,
     signIn,
     signOut,

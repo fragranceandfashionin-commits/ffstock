@@ -367,6 +367,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   display_name text NOT NULL,
   role text NOT NULL,
   is_active boolean NOT NULL DEFAULT true,
+  can_force_delete boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 

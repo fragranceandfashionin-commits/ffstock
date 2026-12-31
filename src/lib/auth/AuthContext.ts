@@ -13,6 +13,7 @@ export type AuthContextType = {
   loading: boolean;
   isAuthenticated: boolean;
   isDevMode: boolean;
+  canForceDelete: boolean;
   error: string | null;
   signIn: (email: string, password?: string) => Promise<void>;
   signOut: () => Promise<void>;

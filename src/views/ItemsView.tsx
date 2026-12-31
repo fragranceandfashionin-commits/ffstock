@@ -17,6 +17,8 @@ import {
   fetchDispatches,
   fetchItemStockReceipts,
   fetchPagedRows,
+  forceDeleteRecord,
+  formatForceDeleteCascadeNote,
 } from '@/lib/queries';
 import { invalidateCache } from '@/lib/cache';
 import { supabase, type Item, type ComponentStockSummary, type Supplier, type BatchWithRelations, type BatchAllocationWithRelations } from '@/lib/supabase';
@@ -49,7 +51,7 @@ export function ItemsView({
   initialActiveTab,
   onViewChange,
 }: ItemsViewProps = {}) {
-  const { canPerform, role } = useAuth();
+  const { canPerform, role, canForceDelete } = useAuth();
   const toast = useToast();
 
   // Navigation Tabs State: 'catalogue' (SKU Master) vs 'batches' (Inward Batches Ledger)
@@ -246,6 +248,18 @@ export function ItemsView({
     setDeletingItem(true);
     try {
       const itemId = deleteModalItem.id;
+
+      if (canForceDelete) {
+        const res = await forceDeleteRecord('items', itemId);
+        toast.success(
+          `Item "${deleteModalItem.name}" force-deleted${formatForceDeleteCascadeNote(res)}.`,
+          'Item Removed'
+        );
+        setDeleteModalItem(null);
+        await load(true);
+        return;
+      }
+
       const summary = stockSummaryMap.get(itemId);
 
       // Check client-side stock summary first
@@ -313,6 +327,28 @@ export function ItemsView({
     setDeletingBatch(true);
     try {
       const batchId = deleteModalBatch.id;
+
+      if (canForceDelete) {
+        if (deleteModalBatch.image_url) {
+          try {
+            const u = new URL(deleteModalBatch.image_url);
+            const parts = u.pathname.split('batch-images/');
+            if (parts[1]) {
+              await supabase.storage.from('batch-images').remove([decodeURIComponent(parts[1])]).catch(() => {});
+            }
+          } catch {
+            // ignore
+          }
+        }
+        const res = await forceDeleteRecord('inward_batches', batchId);
+        toast.success(
+          `Batch "${deleteModalBatch.batch_no}" force-deleted${formatForceDeleteCascadeNote(res)}.`,
+          'Batch Removed'
+        );
+        setDeleteModalBatch(null);
+        await load(true);
+        return;
+      }
 
       // Pre-check for any movements, dispatches, or allocations
       const [moveRes, dispRes, allocRes] = await Promise.all([
@@ -476,6 +512,7 @@ export function ItemsView({
           onOpenEditModal={(item) => setEditingItem(item)}
           onOpenDeleteModal={(item) => setDeleteModalItem(item)}
           onOpenAuditModal={(summary) => setInspectedItemSummary(summary)}
+          canForceDelete={canForceDelete}
         />
       )}
 
@@ -493,6 +530,7 @@ export function ItemsView({
           onOpenAllocateModal={(batch) => setAllocateModalBatch(batch)}
           onViewChange={onViewChange}
           onBatchUpdated={() => load(true)}
+          canForceDelete={canForceDelete}
         />
       )}
 
@@ -574,9 +612,13 @@ export function ItemsView({
           isOpen={Boolean(deleteModalItem)}
           onClose={() => setDeleteModalItem(null)}
           onConfirm={executeDeleteItem}
-          title="Delete Component SKU"
-          message={`Are you sure you want to delete SKU "${deleteModalItem.name}"? If this item is linked to inward batches or movements, the database will block deletion.`}
-          confirmText="Delete SKU"
+          title={canForceDelete ? 'Force Delete Component SKU' : 'Delete Component SKU'}
+          message={
+            canForceDelete
+              ? `Are you sure you want to permanently force-delete SKU "${deleteModalItem.name}"? All linked inward batches, stock receipts, stage movements, and dispatches referencing this SKU will also be permanently deleted. This cannot be undone.`
+              : `Are you sure you want to delete SKU "${deleteModalItem.name}"? If this item is linked to inward batches or movements, the database will block deletion.`
+          }
+          confirmText={canForceDelete ? 'Force Delete SKU' : 'Delete SKU'}
           loading={deletingItem}
           variant="danger"
         />
@@ -588,9 +630,13 @@ export function ItemsView({
           isOpen={Boolean(deleteModalBatch)}
           onClose={() => setDeleteModalBatch(null)}
           onConfirm={executeDeleteBatch}
-          title="Delete Inward Batch"
-          message={`Are you sure you want to delete Batch "${deleteModalBatch.batch_no}" (${deleteModalBatch.item?.name})? Batches with existing stage movements cannot be deleted.`}
-          confirmText="Delete Batch"
+          title={canForceDelete ? 'Force Delete Inward Batch' : 'Delete Inward Batch'}
+          message={
+            canForceDelete
+              ? `Are you sure you want to permanently force-delete Batch "${deleteModalBatch.batch_no}" (${deleteModalBatch.item?.name})? All linked stage movements, dispatches, finishing receipts, and allocations will also be permanently deleted. This cannot be undone.`
+              : `Are you sure you want to delete Batch "${deleteModalBatch.batch_no}" (${deleteModalBatch.item?.name})? Batches with existing stage movements cannot be deleted.`
+          }
+          confirmText={canForceDelete ? 'Force Delete Batch' : 'Delete Batch'}
           loading={deletingBatch}
           variant="danger"
         />

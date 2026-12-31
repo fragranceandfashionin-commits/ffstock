@@ -31,6 +31,7 @@ export type InwardBatchesTabProps = {
   onOpenAllocateModal: (batch: BatchWithRelations) => void;
   onViewChange?: (view: View, context?: NavigationContext) => void;
   onBatchUpdated?: () => void;
+  canForceDelete?: boolean;
 };
 
 export function InwardBatchesTab({
@@ -45,6 +46,7 @@ export function InwardBatchesTab({
   onOpenAllocateModal,
   onViewChange,
   onBatchUpdated,
+  canForceDelete = false,
 }: InwardBatchesTabProps) {
   const [zoomImage, setZoomImage] = useState<{ url: string; title: string; batchNo?: string } | null>(null);
   const [editingBrandBatch, setEditingBrandBatch] = useState<BatchWithRelations | null>(null);
@@ -429,13 +431,19 @@ export function InwardBatchesTab({
                         <button
                           type="button"
                           onClick={() => onOpenDeleteBatchModal(b)}
-                          disabled={isUsed}
+                          disabled={isUsed && !canForceDelete}
                           className={`rounded-xl min-w-[34px] min-h-[34px] flex items-center justify-center border transition ${
-                            isUsed
+                            isUsed && !canForceDelete
                               ? 'opacity-40 cursor-not-allowed text-slate-400 border-slate-200 bg-slate-50'
                               : 'text-rose-600 hover:bg-rose-50 border-rose-200 cursor-pointer'
                           }`}
-                          title={isUsed ? 'Cannot delete batch with movement or allocation history' : 'Delete batch'}
+                          title={
+                            isUsed
+                              ? canForceDelete
+                                ? 'Force delete batch and all linked movements, dispatches, and receipts'
+                                : 'Cannot delete batch with movement or allocation history'
+                              : 'Delete batch'
+                          }
                           aria-label={`Delete batch ${b.batch_no}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -621,13 +629,19 @@ export function InwardBatchesTab({
                               variant="outline"
                               size="sm"
                               onClick={() => onOpenDeleteBatchModal(b)}
-                              disabled={isUsed}
+                              disabled={isUsed && !canForceDelete}
                               className={`text-[11px] py-1 px-2 font-bold shadow-2xs transition ${
-                                isUsed
+                                isUsed && !canForceDelete
                                   ? 'opacity-40 cursor-not-allowed text-slate-400 border-slate-200 bg-slate-50'
                                   : 'text-rose-700 border-rose-300 bg-rose-50/50 hover:bg-rose-100 cursor-pointer'
                               }`}
-                              title={isUsed ? 'Cannot delete batch with movement or allocation history' : 'Delete inward batch'}
+                              title={
+                                isUsed
+                                  ? canForceDelete
+                                    ? 'Force delete inward batch and all linked movements, dispatches, and receipts'
+                                    : 'Cannot delete batch with movement or allocation history'
+                                  : 'Delete inward batch'
+                              }
                             >
                               <Trash2 className="h-3 w-3" />
                             </Button>

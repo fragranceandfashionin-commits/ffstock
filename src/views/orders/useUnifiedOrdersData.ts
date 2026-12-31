@@ -20,6 +20,8 @@ import {
   fetchRecentlyReceivedAllocations,
   fetchSuppliers,
   fetchUnifiedOrders,
+  forceDeleteRecord,
+  formatForceDeleteCascadeNote,
   groupFinishingLotsByAllocationId,
   initOrderFollowUp,
   reopenProductionOrder,
@@ -67,7 +69,7 @@ import type {
 export type { AllocationDraftOverride, ReceiveModalTarget } from './ordersStoreTypes';
 
 export function useUnifiedOrdersData(initialOrderId?: string) {
-  const { canPerform } = useAuth();
+  const { canPerform, canForceDelete } = useAuth();
   const canEditOrders = canPerform('manage_orders');
   const canEditFollowUps = canPerform('manage_follow_ups');
   const canAllocateStockBom = canPerform('allocate_stock_bom');
@@ -953,7 +955,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         return false;
       }
       const targetOrder = ordersRef.current.find((o) => o.id === orderId);
-      if (targetOrder && (targetOrder.status === 'completed' || targetOrder.status === 'cancelled')) {
+      if (targetOrder && !canForceDelete && (targetOrder.status === 'completed' || targetOrder.status === 'cancelled')) {
         toast.error(`Cannot modify archived order ${targetOrder.order_no}.`);
         return false;
       }
@@ -1000,7 +1002,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         release();
       }
     },
-    [canEditOrders, toast, runtime, markLocalMutation, setOrdersAndRef]
+    [canEditOrders, canForceDelete, toast, runtime, markLocalMutation, setOrdersAndRef]
   );
 
   const handleCompleteOrder = useCallback(
@@ -1230,10 +1232,19 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
       }
       const release = runtime.beginMutation([order.id]);
       try {
-        await deleteProductionOrder(order.id);
-        if (!isMountedRef.current) return false;
-        markLocalMutation(order.id);
-        toast.success(`Order ${order.order_no} deleted`);
+        if (canForceDelete) {
+          const res = await forceDeleteRecord('production_orders', order.id);
+          if (!isMountedRef.current) return false;
+          markLocalMutation(order.id);
+          toast.success(
+            `Order ${order.order_no} force-deleted${formatForceDeleteCascadeNote(res)}`
+          );
+        } else {
+          await deleteProductionOrder(order.id);
+          if (!isMountedRef.current) return false;
+          markLocalMutation(order.id);
+          toast.success(`Order ${order.order_no} deleted`);
+        }
         setOrdersAndRef((prev) => prev.filter((o) => o.id !== order.id));
         setRecentlyReceived((prev) => prev.filter((r) => r.order_id !== order.id));
         return true;
@@ -1244,7 +1255,7 @@ export function useUnifiedOrdersData(initialOrderId?: string) {
         release();
       }
     },
-    [canEditOrders, toast, runtime, markLocalMutation, setOrdersAndRef]
+    [canEditOrders, canForceDelete, toast, runtime, markLocalMutation, setOrdersAndRef]
   );
 
   const handleCreateBatchOrders = useCallback(

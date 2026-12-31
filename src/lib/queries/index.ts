@@ -12,3 +12,4 @@ export * from './follow-up';
 export * from './orders-unified';
 export * from './search';
 export * from './finishing';
+export * from './admin';

@@ -14,7 +14,13 @@ import {
   TableScrollContainer,
 } from '@/components/ui';
 import { useToast } from '@/components/Toast';
-import { fetchSuppliers, insertSuppliers, updateSupplierExtended } from '@/lib/queries';
+import {
+  fetchSuppliers,
+  insertSuppliers,
+  updateSupplierExtended,
+  forceDeleteRecord,
+  formatForceDeleteCascadeNote,
+} from '@/lib/queries';
 import { supabase } from '@/lib/supabase';
 import { invalidateCache } from '@/lib/cache';
 import type { Supplier, ExtendedSupplier } from '@/lib/supabase';
@@ -38,7 +44,7 @@ const createEmptySupplierRow = (): MultiSupplierRow => ({
 });
 
 export function SuppliersView({ initialSupplierId }: SuppliersViewProps = {}) {
-  const { canPerform, role } = useAuth();
+  const { canPerform, role, canForceDelete } = useAuth();
   const [suppliers, setSuppliers] = useState<Supplier[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -288,14 +294,22 @@ export function SuppliersView({ initialSupplierId }: SuppliersViewProps = {}) {
     }
     setDeleting(true);
     try {
-      const { error: deleteErr } = await supabase.from('suppliers').delete().eq('id', deleteModalSupplier.id);
-      if (deleteErr) {
-        if ((deleteErr as { code?: string }).code === '23503') {
-          throw new Error('Cannot delete supplier referenced in coating ledger history.');
+      if (canForceDelete) {
+        const res = await forceDeleteRecord('suppliers', deleteModalSupplier.id);
+        toast.success(
+          `Supplier "${deleteModalSupplier.name}" force-deleted${formatForceDeleteCascadeNote(res)}.`,
+          'Supplier Removed'
+        );
+      } else {
+        const { error: deleteErr } = await supabase.from('suppliers').delete().eq('id', deleteModalSupplier.id);
+        if (deleteErr) {
+          if ((deleteErr as { code?: string }).code === '23503') {
+            throw new Error('Cannot delete supplier referenced in coating ledger history.');
+          }
+          throw deleteErr;
         }
-        throw deleteErr;
+        toast.success(`Supplier "${deleteModalSupplier.name}" deleted.`, 'Supplier Removed');
       }
-      toast.success(`Supplier "${deleteModalSupplier.name}" deleted.`, 'Supplier Removed');
       setDeleteModalSupplier(null);
       await load(true);
     } catch (err) {
@@ -780,10 +794,14 @@ export function SuppliersView({ initialSupplierId }: SuppliersViewProps = {}) {
         isOpen={Boolean(deleteModalSupplier)}
         onClose={() => setDeleteModalSupplier(null)}
         onConfirm={executeDelete}
-        title="Delete Supplier"
+        title={canForceDelete ? 'Force Delete Supplier' : 'Delete Supplier'}
         message={`Are you sure you want to delete supplier "${deleteModalSupplier?.name}"?`}
-        details="Note: Deletion will be safely blocked if any existing batches or receipts reference this supplier."
-        confirmText="Yes, Delete Supplier"
+        details={
+          canForceDelete
+            ? 'All linked inward batches, movements, dispatches, and finishing receipts for this supplier will also be permanently deleted.'
+            : 'Note: Deletion will be safely blocked if any existing batches or receipts reference this supplier.'
+        }
+        confirmText={canForceDelete ? 'Yes, Force Delete Supplier' : 'Yes, Delete Supplier'}
         variant="danger"
         loading={deleting}
       />

@@ -247,7 +247,7 @@ export function OrdersView({
   navKey,
   onViewChange,
 }: OrdersViewProps) {
-  const { canPerform, canAccessView, operatorName } = useAuth();
+  const { canPerform, canAccessView, operatorName, canForceDelete } = useAuth();
   const canEditOrders = canPerform('manage_orders');
   const canEditFollowUps = canPerform('manage_follow_ups');
   const canAllocateStockBom = canPerform('allocate_stock_bom');
@@ -2478,6 +2478,7 @@ export function OrdersView({
           deletingBatch={deletingBatch}
           onCloseDeleteBatch={handleCancelDeleteBatch}
           onConfirmDeleteBatch={() => void handleConfirmDeleteBatch()}
+          canForceDelete={canForceDelete}
         />
         )}
         </Suspense>

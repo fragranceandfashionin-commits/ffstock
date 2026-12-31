@@ -57,6 +57,7 @@ export const ordersAuthMock: AuthContextType = {
   loading: false,
   isAuthenticated: true,
   isDevMode: true,
+  canForceDelete: false,
   error: null,
   signIn: vi.fn(async () => {}),
   signOut: vi.fn(async () => {}),

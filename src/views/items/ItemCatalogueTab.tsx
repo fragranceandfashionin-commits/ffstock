@@ -28,6 +28,7 @@ export type ItemCatalogueTabProps = {
   onOpenEditModal: (item: Item) => void;
   onOpenDeleteModal: (item: { id: string; name: string }) => void;
   onOpenAuditModal: (summary: ComponentStockSummary) => void;
+  canForceDelete?: boolean;
 };
 
 export function ItemCatalogueTab({
@@ -43,6 +44,7 @@ export function ItemCatalogueTab({
   onOpenEditModal,
   onOpenDeleteModal,
   onOpenAuditModal,
+  canForceDelete = false,
 }: ItemCatalogueTabProps) {
   const toast = useToast();
 
@@ -460,13 +462,19 @@ export function ItemCatalogueTab({
                         <button
                           type="button"
                           onClick={() => onOpenDeleteModal({ id: i.id, name: i.name })}
-                          disabled={isItemUsed}
+                          disabled={isItemUsed && !canForceDelete}
                           className={`rounded-xl min-w-[36px] min-h-[36px] flex items-center justify-center border transition ${
-                            isItemUsed
+                            isItemUsed && !canForceDelete
                               ? 'opacity-40 cursor-not-allowed text-slate-400 border-slate-200 bg-slate-50'
                               : 'text-rose-600 hover:bg-rose-50 border-rose-200 cursor-pointer'
                           }`}
-                          title={isItemUsed ? 'Cannot delete item with receipt, batch, or assembly history' : 'Delete item'}
+                          title={
+                            isItemUsed
+                              ? canForceDelete
+                                ? 'Force delete item and all linked batches, movements, and dispatches'
+                                : 'Cannot delete item with receipt, batch, or assembly history'
+                              : 'Delete item'
+                          }
                           aria-label={`Delete ${i.name}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -645,13 +653,19 @@ export function ItemCatalogueTab({
                               variant="outline"
                               size="sm"
                               onClick={() => onOpenDeleteModal({ id: i.id, name: i.name })}
-                              disabled={isItemUsed}
+                              disabled={isItemUsed && !canForceDelete}
                               className={`text-[11px] py-1 px-2 font-bold shadow-2xs transition ${
-                                isItemUsed
+                                isItemUsed && !canForceDelete
                                   ? 'opacity-40 cursor-not-allowed text-slate-400 border-slate-200 bg-slate-50'
                                   : 'text-rose-700 border-rose-300 bg-rose-50/50 hover:bg-rose-100 cursor-pointer'
                               }`}
-                              title={isItemUsed ? 'Cannot delete item with receipt, batch, or assembly history' : 'Delete item SKU'}
+                              title={
+                                isItemUsed
+                                  ? canForceDelete
+                                    ? 'Force delete item SKU and all linked batches, movements, and dispatches'
+                                    : 'Cannot delete item with receipt, batch, or assembly history'
+                                  : 'Delete item SKU'
+                              }
                             >
                               <Trash2 className="h-3 w-3" />
                             </Button>

@@ -30,6 +30,8 @@ import {
   reopenProductionOrder,
   deleteProductionOrder,
   fetchClients,
+  forceDeleteRecord,
+  formatForceDeleteCascadeNote,
 } from '@/lib/queries';
 import { supabase } from '@/lib/supabase';
 import type {
@@ -70,7 +72,7 @@ export function OrderHistoryView({
   navKey,
   onViewChange,
 }: OrderHistoryViewProps) {
-  const { canPerform, role, canAccessView } = useAuth();
+  const { canPerform, role, canAccessView, canForceDelete } = useAuth();
   const isDesktop = useMediaQuery('(min-width: 768px)');
   const [orders, setOrders] = useState<UnifiedProductionOrder[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
@@ -246,8 +248,15 @@ export function OrderHistoryView({
     }
     setDeleting(true);
     try {
-      await deleteProductionOrder(deleteModalOrder.id);
-      toast.success(`Order ${deleteModalOrder.order_no} deleted from history`);
+      if (canForceDelete) {
+        const res = await forceDeleteRecord('production_orders', deleteModalOrder.id);
+        toast.success(
+          `Order ${deleteModalOrder.order_no} force-deleted${formatForceDeleteCascadeNote(res)}`
+        );
+      } else {
+        await deleteProductionOrder(deleteModalOrder.id);
+        toast.success(`Order ${deleteModalOrder.order_no} deleted from history`);
+      }
       setDeleteModalOrder(null);
       await loadData();
     } catch (err) {
@@ -1008,7 +1017,7 @@ export function OrderHistoryView({
           const receivedProtectionCount = (deleteModalOrder.material_allocations ?? []).filter(
             (a) => a.status === 'received' || Boolean(a.inward_batch_id || a.receipt_id)
           ).length;
-          const isProtectedByReceived = receivedProtectionCount > 0;
+          const isProtectedByReceived = receivedProtectionCount > 0 && !canForceDelete;
 
           return (
             <ConfirmModal
@@ -1016,11 +1025,15 @@ export function OrderHistoryView({
               title={
                 isProtectedByReceived
                   ? `Cannot Delete ${deleteModalOrder.order_no} Directly`
+                  : canForceDelete && receivedProtectionCount > 0
+                  ? `Force Delete Production Order ${deleteModalOrder.order_no}?`
                   : `Delete Production Order ${deleteModalOrder.order_no}?`
               }
               message={
                 isProtectedByReceived
                   ? `${receivedProtectionCount} BOM component(s) on "${deleteModalOrder.product_name}" have already been received/inwarded into inventory.\n\nTo protect inventory ledger integrity, orders with received components cannot be cascade-deleted. Reopen the order first and revert all received components before deleting.`
+                  : canForceDelete && receivedProtectionCount > 0
+                  ? `Are you sure you want to permanently force-delete order "${deleteModalOrder.product_name}" (${deleteModalOrder.order_no})? All linked BOM allocations, follow-up records, and finishing ledger receipts will also be permanently deleted. This action cannot be undone.`
                   : `Are you sure you want to permanently delete completed order "${deleteModalOrder.product_name}" for client "${deleteModalOrder.client?.name || 'Client'}" (${deleteModalOrder.total_qty.toLocaleString()} units)?\n\nAll pending BOM allocations and follow-up records will be permanently deleted via database cascade. This action cannot be undone.`
               }
               confirmText={

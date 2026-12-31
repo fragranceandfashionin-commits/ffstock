@@ -28,6 +28,8 @@ import {
   createClient,
   updateClient,
   deleteClient,
+  forceDeleteRecord,
+  formatForceDeleteCascadeNote,
 } from '@/lib/queries';
 import { supabase } from '@/lib/supabase';
 import { invalidateCache } from '@/lib/cache';
@@ -43,7 +45,7 @@ export type ClientsViewProps = {
 };
 
 export function ClientsView({ initialClientId, onViewChange }: ClientsViewProps) {
-  const { canPerform, role } = useAuth();
+  const { canPerform, role, canForceDelete } = useAuth();
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -208,8 +210,15 @@ export function ClientsView({ initialClientId, onViewChange }: ClientsViewProps)
     }
     setDeleting(true);
     try {
-      await deleteClient(deleteModalClient.id);
-      toast.success(`Client "${deleteModalClient.name}" deleted`);
+      if (canForceDelete) {
+        const res = await forceDeleteRecord('clients', deleteModalClient.id);
+        toast.success(
+          `Client "${deleteModalClient.name}" force-deleted${formatForceDeleteCascadeNote(res)}`
+        );
+      } else {
+        await deleteClient(deleteModalClient.id);
+        toast.success(`Client "${deleteModalClient.name}" deleted`);
+      }
       setDeleteModalClient(null);
       await loadData();
     } catch (err) {
@@ -451,14 +460,20 @@ export function ClientsView({ initialClientId, onViewChange }: ClientsViewProps)
 
                     <button
                       type="button"
-                      disabled={hasOrders}
+                      disabled={hasOrders && !canForceDelete}
                       className={`p-1.5 rounded-lg transition ${
-                        hasOrders
+                        hasOrders && !canForceDelete
                           ? 'opacity-30 cursor-not-allowed text-slate-300'
                           : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer'
                       }`}
                       onClick={() => setDeleteModalClient(client)}
-                      title={hasOrders ? 'Client has order history. Mark inactive instead to preserve history.' : 'Delete client'}
+                      title={
+                        hasOrders
+                          ? canForceDelete
+                            ? 'Force delete client and all linked production orders'
+                            : 'Client has order history. Mark inactive instead to preserve history.'
+                          : 'Delete client'
+                      }
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -592,9 +607,13 @@ export function ClientsView({ initialClientId, onViewChange }: ClientsViewProps)
       {deleteModalClient && (
         <ConfirmModal
           isOpen={!!deleteModalClient}
-          title={`Delete Client ${deleteModalClient.name}?`}
-          message={`Are you sure you want to delete "${deleteModalClient.name}"? If this client has any associated production orders, deletion will be safely prevented to protect historical records.`}
-          confirmText={deleting ? 'Deleting...' : 'Delete Client'}
+          title={canForceDelete ? `Force Delete Client ${deleteModalClient.name}?` : `Delete Client ${deleteModalClient.name}?`}
+          message={
+            canForceDelete
+              ? `Are you sure you want to permanently force-delete "${deleteModalClient.name}"? All linked production orders, BOM allocations, and finishing records for this client will also be permanently deleted. This cannot be undone.`
+              : `Are you sure you want to delete "${deleteModalClient.name}"? If this client has any associated production orders, deletion will be safely prevented to protect historical records.`
+          }
+          confirmText={deleting ? 'Deleting...' : canForceDelete ? 'Force Delete Client' : 'Delete Client'}
           variant="danger"
           onConfirm={handleConfirmDelete}
           onClose={() => setDeleteModalClient(null)}

@@ -65,6 +65,7 @@ export type OrderLifecycleModalsProps = {
   deletingBatch: boolean;
   onCloseDeleteBatch: () => void;
   onConfirmDeleteBatch: () => void;
+  canForceDelete?: boolean;
 };
 
 export function OrderLifecycleModals({
@@ -104,6 +105,7 @@ export function OrderLifecycleModals({
   deletingBatch,
   onCloseDeleteBatch,
   onConfirmDeleteBatch,
+  canForceDelete = false,
 }: OrderLifecycleModalsProps) {
   return (
     <>
@@ -230,7 +232,7 @@ export function OrderLifecycleModals({
           const receivedProtectionCount = deleteModalOrder.material_allocations.filter(
             (a) => a.status === 'received' || Boolean(a.inward_batch_id || a.receipt_id)
           ).length;
-          const isProtectedByReceived = receivedProtectionCount > 0;
+          const isProtectedByReceived = receivedProtectionCount > 0 && !canForceDelete;
 
           return (
             <ConfirmModal
@@ -238,11 +240,15 @@ export function OrderLifecycleModals({
               title={
                 isProtectedByReceived
                   ? `Cannot Delete ${deleteModalOrder.order_no} Directly`
+                  : canForceDelete && receivedProtectionCount > 0
+                  ? `Force Delete Production Order ${deleteModalOrder.order_no}?`
                   : `Delete Production Order ${deleteModalOrder.order_no}?`
               }
               message={
                 isProtectedByReceived
                   ? `${receivedProtectionCount} material(s) on "${deleteModalOrder.product_name}" have already been received into inventory.\n\nTo protect inventory ledger integrity, orders with received materials cannot be cascade-deleted. Either revert all received materials first, or Cancel this order instead to archive it cleanly.`
+                  : canForceDelete && receivedProtectionCount > 0
+                  ? `Are you sure you want to permanently force-delete order "${deleteModalOrder.product_name}" (${deleteModalOrder.order_no})? All linked BOM allocations, follow-up records, and finishing ledger receipts will also be permanently deleted. This action cannot be undone.`
                   : `Are you sure you want to permanently delete order "${deleteModalOrder.product_name}" for client "${
                       deleteModalOrder.client?.name || 'Client'
                     }" (${deleteModalOrder.total_qty.toLocaleString()} units)?\n\nAll pending material allocations and follow-up records will be permanently deleted via cascade.`
